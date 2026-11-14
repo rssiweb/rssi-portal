@@ -64,7 +64,7 @@ while ($row = pg_fetch_assoc($locations_result)) {
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <?php include 'includes/meta.php' ?>
 
-    
+
 
     <!-- Favicons -->
     <link href="../img/favicon.ico" rel="icon">
@@ -108,6 +108,14 @@ while ($row = pg_fetch_assoc($locations_result)) {
             display: none;
             z-index: 1050;
         }
+
+        #qr-reader {
+            width: 100%;
+            max-width: 450px;
+            /* scanner never exceeds this on desktop */
+            margin: 0 auto;
+            /* centre it */
+        }
     </style>
 
 
@@ -147,11 +155,16 @@ while ($row = pg_fetch_assoc($locations_result)) {
                     <div class="card">
                         <div class="card-body">
                             <br>
-                            <div id="qr-reader" style="width:100%"></div>
+                            <div id="qr-reader"></div>
                             <div id="loading" class="text-center">
                                 <div class="spinner-border" role="status"></div>
                                 <div>Loading</div>
                             </div>
+                            <div class="text-center mt-3">
+                                <label for="qr-file-input" class="form-label mb-1">Or upload a QR code image</label>
+                                <input type="file" id="qr-file-input" accept="image/*" class="form-control mx-auto" style="max-width:450px;">
+                            </div>
+                            <div id="qr-file-reader" style="display:none;"></div>
                             <div id="qr-reader-results"></div>
                             <br>
                             <?php
@@ -253,7 +266,7 @@ while ($row = pg_fetch_assoc($locations_result)) {
                 aspectRatio: width < 600 ?
                     mobileAspectRatio : aspectRatio,
             }
-            qrBoxSize = Math.round(width * 0.5)
+            qrBoxSize = Math.min(250, Math.round(Math.min(width, 450) * 0.6));
             console.log('qrBoxSize', qrBoxSize)
 
             const html5QrCode = new Html5Qrcode("qr-reader", {
@@ -447,25 +460,6 @@ while ($row = pg_fetch_assoc($locations_result)) {
             }
         }
 
-        function playNotificationSound() {
-            var notificationSound = document.getElementById('notification-sound');
-            notificationSound.play();
-        }
-
-        function showSuccessToast(userId, userName) {
-            var successToast = document.getElementById('success-toast');
-            successToast.style.display = 'block';
-            var useridEl = document.getElementById('success-userid');
-            useridEl.innerHTML = userId;
-            var usernameEl = document.getElementById('success-username');
-            usernameEl.innerHTML = userName;
-
-            // Hide the toast after a few seconds (adjust the time as needed)
-            setTimeout(function() {
-                successToast.style.display = 'none';
-            }, 3000); // 3000 milliseconds = 3 seconds (adjust the time as needed)
-        }
-
 
         async function submitAttendance(userId) {
             if (!allowAttendance) {
@@ -560,6 +554,23 @@ while ($row = pg_fetch_assoc($locations_result)) {
             mqttClient.publish(TOPIC, message);
             console.log("MQTT message published on topic:", TOPIC, "message:", message);
         }
+
+        document.getElementById('qr-file-input').addEventListener('change', async function(e) {
+            const file = e.target.files[0];
+            if (!file) return;
+
+            const fileScanner = new Html5Qrcode("qr-file-reader");
+            try {
+                const decodedText = await fileScanner.scanFile(file, false);
+                // Reuse the same handler as the camera
+                onScanSuccess(decodedText, null);
+            } catch (err) {
+                console.error(err);
+                alert("No valid QR code found in this image. Please try a clearer image.");
+            } finally {
+                e.target.value = ""; // allow re-uploading the same file
+            }
+        });
     </script>
 
 </body>
