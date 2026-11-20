@@ -984,6 +984,7 @@ if ($formtype === "attendance") {
     $class = $status_row['class'];
     $engagement = ""; // Assuming engagement is not present in rssimyprofile_student
     $absconding = ""; // Assuming absconding is not present in rssimyprofile_student
+    $mandatory_training_pending = "";
   } else {
     // If no result is found in rssimyprofile_student table, fetch from rssimyaccount_members table
     $select_status_query = 'SELECT filterstatus, fullname, engagement, absconding, mandatory_training_pending FROM rssimyaccount_members WHERE associatenumber = $1 LIMIT 1';

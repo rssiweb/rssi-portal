@@ -85,6 +85,7 @@ while ($row = pg_fetch_assoc($locations_result)) {
         });
     </script>
     <script src="https://unpkg.com/html5-qrcode"></script>
+    <script src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/jquery/3.7.0/jquery.min.js"></script>
     <style>
         .blink-text {
@@ -235,17 +236,22 @@ while ($row = pg_fetch_assoc($locations_result)) {
         var resultContainer = document.getElementById('qr-reader-results');
 
         function onScanSuccess(decodedText, decodedResult) {
-            var diff = (Number(new Date()) - lastScanTime)
+            console.log("scan:", decodedText);
+            var diff = (Number(new Date()) - lastScanTime);
             if (decodedText !== lastResult || diff >= 60000) {
                 lastResult = decodedText;
                 lastScanTime = Number(new Date());
-                var segments = decodedText.split("get_id=");
                 resultContainer.innerHTML = "";
-                if (segments.length > 1) {
-                    submitAttendance(segments[1]);
+
+                var id = null;
+                try {
+                    id = new URL(decodedText).searchParams.get("get_id");
+                } catch (e) {}
+
+                if (id) {
+                    submitAttendance(id);
                 } else {
-                    var html = `<div class="result">User ID not found in QR Code</div>`;
-                    resultContainer.innerHTML = html;
+                    resultContainer.innerHTML = `<div class="result">User ID not found in QR Code</div>`;
                 }
             }
         }
@@ -270,7 +276,10 @@ while ($row = pg_fetch_assoc($locations_result)) {
             console.log('qrBoxSize', qrBoxSize)
 
             const html5QrCode = new Html5Qrcode("qr-reader", {
-                formatsToSupport: [Html5QrcodeSupportedFormats.QR_CODE]
+                formatsToSupport: [Html5QrcodeSupportedFormats.QR_CODE],
+                experimentalFeatures: {
+                    useBarCodeDetectorIfSupported: true
+                }
             });
             const config = {
                 fps: 10,
@@ -555,20 +564,36 @@ while ($row = pg_fetch_assoc($locations_result)) {
             console.log("MQTT message published on topic:", TOPIC, "message:", message);
         }
 
+        async function decodeWithJsQR(file) {
+            const bitmap = await createImageBitmap(file);
+            for (const s of [1, 0.5, 0.35]) {
+                const w = Math.round(bitmap.width * s),
+                    h = Math.round(bitmap.height * s);
+                const canvas = document.createElement('canvas');
+                canvas.width = w;
+                canvas.height = h;
+                const ctx = canvas.getContext('2d');
+                ctx.drawImage(bitmap, 0, 0, w, h);
+                const img = ctx.getImageData(0, 0, w, h);
+                const code = jsQR(img.data, w, h, {
+                    inversionAttempts: 'attemptBoth'
+                });
+                if (code) return code.data;
+            }
+            throw new Error("No QR found");
+        }
+
         document.getElementById('qr-file-input').addEventListener('change', async function(e) {
             const file = e.target.files[0];
             if (!file) return;
-
-            const fileScanner = new Html5Qrcode("qr-file-reader");
             try {
-                const decodedText = await fileScanner.scanFile(file, false);
-                // Reuse the same handler as the camera
+                const decodedText = await decodeWithJsQR(file);
                 onScanSuccess(decodedText, null);
             } catch (err) {
                 console.error(err);
                 alert("No valid QR code found in this image. Please try a clearer image.");
             } finally {
-                e.target.value = ""; // allow re-uploading the same file
+                e.target.value = "";
             }
         });
     </script>
