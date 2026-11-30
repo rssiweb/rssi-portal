@@ -302,7 +302,7 @@ $csrf = $_SESSION['apps_csrf'];
                             <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mt-3 mb-3">
                                 <h5 class="card-title p-0 m-0">Manage RSSI Apps</h5>
                                 <div class="d-flex gap-2">
-                                    <a href="rssi_apps.php" class="btn btn-outline-secondary btn-sm"><i class="bi bi-eye"></i> View App Store</a>
+                                    <a href="app_store.php" class="btn btn-outline-secondary btn-sm"><i class="bi bi-eye"></i> View App Store</a>
                                     <button type="button" class="btn btn-primary btn-sm" id="btnAdd"><i class="bi bi-plus-lg"></i> Add App</button>
                                 </div>
                             </div>

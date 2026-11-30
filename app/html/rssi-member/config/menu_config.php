@@ -985,18 +985,18 @@ class MenuConfig
             ],
 
             // ============ Apps & Tools ============
-            'apps_toolsLink' => [
+            'app_storeLink' => [
                 'section' => 'Apps & Tools',
                 'sidebar_id' => 'apps_tools',
                 'pages' => [
-                    'apps_tools.php' => ['title' => 'App Store', 'show_in_menu' => true]
+                    'app_store.php' => ['title' => 'App Store', 'show_in_menu' => true]
                 ]
             ],
-            'apps_adminLink' => [
+            'app_managementLink' => [
                 'section' => 'Apps & Tools',
                 'sidebar_id' => 'apps_tools',
                 'pages' => [
-                    'apps_admin.php' => ['title' => 'App Management', 'show_in_menu' => true]
+                    'app_management.php' => ['title' => 'App Management', 'show_in_menu' => true]
                 ]
             ]
         ];
