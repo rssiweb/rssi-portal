@@ -982,6 +982,22 @@ class MenuConfig
                     'fetch_listed_products.php' => ['title' => 'Fetch Listed Products', 'show_in_menu' => false],
                     'export_listed_products.php' => ['title' => 'Export Listed Products', 'show_in_menu' => false]
                 ]
+            ],
+
+            // ============ Apps & Tools ============
+            'apps_toolsLink' => [
+                'section' => 'Apps & Tools',
+                'sidebar_id' => 'apps_tools',
+                'pages' => [
+                    'apps_tools.php' => ['title' => 'App Store', 'show_in_menu' => true]
+                ]
+            ],
+            'apps_adminLink' => [
+                'section' => 'Apps & Tools',
+                'sidebar_id' => 'apps_tools',
+                'pages' => [
+                    'apps_admin.php' => ['title' => 'App Management', 'show_in_menu' => true]
+                ]
             ]
         ];
 
