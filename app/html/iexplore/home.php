@@ -3,45 +3,291 @@ require_once __DIR__ . "/../../bootstrap.php";
 include("../../util/login_util_iexplore.php");
 include("../../util/email.php");
 
-// Fetch categories dynamically for filter dropdown
-$categoryQuery = "SELECT id, name FROM test_categories WHERE is_active = true ORDER BY name;";
-$categoryResult = pg_query($con, $categoryQuery);
-
-if (!$categoryResult) {
-    echo "Error fetching categories.";
-    exit;
+/* =====================================================================
+ * Helpers for this page (prefixed xp_ so they never clash with other files)
+ * ===================================================================== */
+function xp_h($s)
+{
+    return htmlspecialchars((string)$s, ENT_QUOTES, 'UTF-8');
 }
 
-$categories = pg_fetch_all($categoryResult);
+// Pick a Bootstrap icon for an exam group from its name
+function xp_icon($name)
+{
+    $n = mb_strtolower((string)$name, 'UTF-8');
+    $map = [
+        '/bank/'                         => 'bi-bank2',
+        '/civil|upsc|\bias\b/'           => 'bi-building',
+        '/\bssc\b/'                      => 'bi-journal-check',
+        '/rail/'                         => 'bi-train-front',
+        '/defen[cs]e|army|navy|police/'  => 'bi-shield-check',
+        '/teach|ctet|education/'         => 'bi-easel',
+        '/\bai\b|artificial|machine|data/' => 'bi-cpu',
+        '/\bit\b|software|tech|coding|program/' => 'bi-laptop',
+        '/medical|nurs|health/'          => 'bi-heart-pulse',
+        '/law|judic/'                    => 'bi-briefcase',
+        '/other/'                        => 'bi-collection',
+    ];
+    foreach ($map as $pattern => $icon) {
+        if (preg_match($pattern . 'u', $n)) {
+            return $icon;
+        }
+    }
+    return 'bi-mortarboard';
+}
 
-// Fetch exams from the database
+/* =====================================================================
+ * Load all active exams with their group / master / categories
+ * ===================================================================== */
 $query = "
-SELECT 
+SELECT
     e.id AS exam_id,
     e.name AS exam_name,
     e.total_duration AS duration,
     e.total_questions AS total_questions,
     e.created_at AS created_date,
-    STRING_AGG(c.name, ', ') AS categories
-FROM 
-    test_exams e
-LEFT JOIN test_exam_categories ec ON ec.exam_id = e.id 
+    e.language,
+    e.show_answer,
+    e.is_restricted,
+    e.is_paid,
+    tem.id AS master_id,
+    tem.exam_name AS master_name,
+    teg.id AS group_id,
+    teg.group_name,
+    COALESCE(
+        JSON_AGG(JSON_BUILD_OBJECT('id', c.id, 'name', c.name, 'count', ec.question_count) ORDER BY c.name)
+        FILTER (WHERE c.id IS NOT NULL), '[]'
+    ) AS cats
+FROM test_exams e
+LEFT JOIN test_exam_master tem ON tem.id = e.exam_master_id
+LEFT JOIN test_exam_groups teg ON teg.id = tem.group_id
+LEFT JOIN test_exam_categories ec ON ec.exam_id = e.id
 LEFT JOIN test_categories c ON c.id = ec.category_id
-WHERE e.is_active=true
-GROUP BY 
-    e.id, e.name, e.total_duration, e.total_questions, e.created_at
-ORDER BY 
-    e.created_at DESC;
+WHERE e.is_active = true
+GROUP BY e.id, tem.id, teg.id
+ORDER BY e.created_at DESC;
 ";
 
 $result = pg_query($con, $query);
-
 if (!$result) {
     echo "Error fetching exams.";
     exit;
 }
+$rows = pg_fetch_all($result) ?: [];
 
-$exams = pg_fetch_all($result);
+$exams = [];        // everything the cards need
+$groupMap = [];     // group -> masters -> counts (for filters / tiles)
+$catMap = [];       // category -> count
+$langMap = [];      // language -> count
+$totalQuestions = 0;
+
+foreach ($rows as $r) {
+    $gid = (int)($r['group_id'] ?? 0);
+    $gname = $r['group_name'] ?: 'Other tests';
+    $mid = (int)($r['master_id'] ?? 0);
+    $mname = $r['master_name'] ?: 'Other tests';
+
+    $cats = json_decode($r['cats'], true);
+    if (!is_array($cats)) {
+        $cats = [];
+    }
+    $langs = array_values(array_filter(array_map('trim', explode(',', (string)$r['language'])), 'strlen'));
+    $paid = ($r['is_paid'] === 't');
+    $restricted = ($r['is_restricted'] === 't');
+    $showAnswer = ($r['show_answer'] === 't');
+    $ts = strtotime($r['created_date']);
+
+    $exams[] = [
+        'id'         => (int)$r['exam_id'],
+        'name'       => $r['exam_name'],
+        'group_id'   => $gid,
+        'group'      => $gname,
+        'master_id'  => $mid,
+        'master'     => $mname,
+        'duration'   => (int)$r['duration'],
+        'questions'  => (int)$r['total_questions'],
+        'cats'       => $cats,
+        'langs'      => $langs,
+        'paid'       => $paid,
+        'restricted' => $restricted,
+        'showAnswer' => $showAnswer,
+        'created'    => $ts ? date('d M Y', $ts) : '',
+        'ts'         => (int)$ts,
+        'isNew'      => $ts && $ts > (time() - 14 * 86400),
+    ];
+
+    $totalQuestions += (int)$r['total_questions'];
+
+    if (!isset($groupMap[$gid])) {
+        $groupMap[$gid] = ['id' => $gid, 'name' => $gname, 'count' => 0, 'masters' => []];
+    }
+    $groupMap[$gid]['count']++;
+    if (!isset($groupMap[$gid]['masters'][$mid])) {
+        $groupMap[$gid]['masters'][$mid] = ['id' => $mid, 'name' => $mname, 'count' => 0];
+    }
+    $groupMap[$gid]['masters'][$mid]['count']++;
+
+    foreach ($cats as $c) {
+        $cid = (int)$c['id'];
+        if (!isset($catMap[$cid])) {
+            $catMap[$cid] = ['id' => $cid, 'name' => $c['name'], 'count' => 0];
+        }
+        $catMap[$cid]['count']++;
+    }
+    foreach ($langs as $l) {
+        $langMap[$l] = ($langMap[$l] ?? 0) + 1;
+    }
+}
+
+// Sort: groups by name ("Other" last), masters by number of tests, categories by name
+uasort($groupMap, function ($a, $b) {
+    if ($a['id'] === 0) return 1;
+    if ($b['id'] === 0) return -1;
+    return strcasecmp($a['name'], $b['name']);
+});
+foreach ($groupMap as &$g) {
+    uasort($g['masters'], function ($a, $b) {
+        return $b['count'] <=> $a['count'] ?: strcasecmp($a['name'], $b['name']);
+    });
+    $g['masters'] = array_values($g['masters']);
+}
+unset($g);
+$groupList = array_values($groupMap);
+usort($catMap, function ($a, $b) {
+    return strcasecmp($a['name'], $b['name']);
+});
+ksort($langMap);
+
+$totalExams = count($exams);
+$masterTotal = 0;
+foreach ($groupList as $g) {
+    if ($g['id'] !== 0) {
+        $masterTotal += count($g['masters']);
+    }
+}
+$groupTotal = count(array_filter($groupList, function ($g) {
+    return $g['id'] !== 0;
+}));
+
+/* =====================================================================
+ * SEO: title / description / canonical depend on ?group= and ?master=
+ * ===================================================================== */
+$selGroup = (int)($_GET['group'] ?? 0);
+$selMaster = (int)($_GET['master'] ?? 0);
+$selGroupName = '';
+$selMasterName = '';
+foreach ($groupList as $g) {
+    if ($g['id'] === $selGroup) {
+        $selGroupName = $g['name'];
+    }
+    foreach ($g['masters'] as $m) {
+        if ($m['id'] === $selMaster && $selMaster > 0) {
+            $selMasterName = $m['name'];
+            if (!$selGroupName) {
+                $selGroup = $g['id'];
+                $selGroupName = $g['name'];
+            }
+        }
+    }
+}
+if (!$selMasterName) {
+    $selMaster = 0;
+}
+if (!$selGroupName) {
+    $selGroup = 0;
+}
+
+if ($selMasterName) {
+    $topic = $selMasterName;
+    $pageTitle = $selMasterName . " Mock Tests & Practice Exams | Exam Portal";
+    $h1 = $selMasterName . " mock tests & practice exams";
+} elseif ($selGroupName) {
+    $topic = $selGroupName . " exams";
+    $pageTitle = $selGroupName . " Mock Tests & Practice Exams | Exam Portal";
+    $h1 = $selGroupName . " mock tests & practice exams";
+} else {
+    $topic = "competitive exams, IT and AI";
+    $pageTitle = "Online Mock Tests & Practice Exams for Every Exam | Exam Portal";
+    $h1 = "Practice tests for every exam, in one place";
+}
+$metaDescription = "Practise online tests for " . $topic . ". See the duration, number of questions and topics covered before you start. "
+    . $totalExams . " tests across " . max($groupTotal, 1) . " exam groups.";
+
+$host = preg_replace('/[^a-z0-9\.\-:]/i', '', $_SERVER['HTTP_HOST'] ?? '');
+$basePath = strtok($_SERVER['SCRIPT_NAME'] ?? '', '?');
+$canonicalParams = [];
+if ($selGroup) {
+    $canonicalParams['group'] = $selGroup;
+}
+if ($selMaster) {
+    $canonicalParams['master'] = $selMaster;
+}
+$canonical = 'https://' . $host . $basePath . ($canonicalParams ? '?' . http_build_query($canonicalParams) : '');
+
+// Structured data: list of tests + FAQ
+$ldItems = [];
+$pos = 1;
+foreach ($exams as $e) {
+    if ($selMaster && $e['master_id'] !== $selMaster) continue;
+    if ($selGroup && $e['group_id'] !== $selGroup) continue;
+    $ldItems[] = [
+        '@type' => 'ListItem',
+        'position' => $pos++,
+        'name' => $e['name'],
+        'url' => 'https://' . $host . $basePath . '#exam-' . $e['id'],
+    ];
+    if ($pos > 30) break;
+}
+$faq = [
+    ['How do I take a test?', 'Choose an exam group and exam, open a test to read its details and instructions, tick the agreement box and press Start. The timer begins when the test opens.'],
+    ['Do I need to log in?', 'You may be asked to log in or create an account before a test starts. Use the Login option in the page header.'],
+    ['How long does a test take?', 'Every test shows its own duration and number of questions on the card and in the details window. The timer starts when you begin and keeps running.'],
+    ['Can I pause or refresh during a test?', 'Please complete each test in one session. Do not refresh the page or close the tab while the test is running.'],
+    ['Will I see the correct answers afterwards?', 'It depends on the test. The details window tells you whether answers are shown after you finish.'],
+    ['Are all tests free?', 'Each test is marked Free or Paid. Use the Free / Paid filter to see only the ones you want.'],
+];
+$ld = [
+    '@context' => 'https://schema.org',
+    '@graph' => [
+        [
+            '@type' => 'ItemList',
+            'name' => $h1,
+            'itemListElement' => $ldItems,
+        ],
+        [
+            '@type' => 'FAQPage',
+            'mainEntity' => array_map(function ($f) {
+                return [
+                    '@type' => 'Question',
+                    'name' => $f[0],
+                    'acceptedAnswer' => ['@type' => 'Answer', 'text' => $f[1]],
+                ];
+            }, $faq),
+        ],
+    ],
+];
+
+// Data for the details window (JavaScript)
+$jsExams = [];
+foreach ($exams as $e) {
+    $jsExams[$e['id']] = [
+        'id' => $e['id'],
+        'name' => $e['name'],
+        'group' => $e['group'],
+        'master' => $e['master'],
+        'duration' => $e['duration'],
+        'questions' => $e['questions'],
+        'cats' => array_map(function ($c) {
+            return ['name' => $c['name'], 'count' => (int)$c['count']];
+        }, $e['cats']),
+        'langs' => $e['langs'],
+        'paid' => $e['paid'],
+        'restricted' => $e['restricted'],
+        'showAnswer' => $e['showAnswer'],
+        'created' => $e['created'],
+    ];
+}
+$jsFlags = JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES;
 ?>
 <?php
 
@@ -205,6 +451,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['login'])) {
 if (isLoggedIn("eid")) {
     afterLogin($con, $date);
 }
+$xp_loggedIn = (bool)isLoggedIn("eid");
 ?>
 <?php
 // Check if the form is submitted with the correct identifier
@@ -283,12 +530,25 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['form_identifier']) &&
     </script>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>Exam Portal | Test Your Skills</title>
+    <title><?= xp_h($pageTitle) ?></title>
+    <meta name="description" content="<?= xp_h($metaDescription) ?>">
+    <link rel="canonical" href="<?= xp_h($canonical) ?>">
+    <meta property="og:type" content="website">
+    <meta property="og:title" content="<?= xp_h($pageTitle) ?>">
+    <meta property="og:description" content="<?= xp_h($metaDescription) ?>">
+    <meta property="og:url" content="<?= xp_h($canonical) ?>">
+    <meta name="twitter:card" content="summary">
+    <meta name="twitter:title" content="<?= xp_h($pageTitle) ?>">
+    <meta name="twitter:description" content="<?= xp_h($metaDescription) ?>">
+    <script type="application/ld+json">
+        <?= json_encode($ld, $jsFlags) ?>
+    </script>
+
     <!-- Favicons -->
     <link href="../img/favicon.ico" rel="icon">
     <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css">
-    <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@300;400;500;600&display=swap" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@300;400;500;600;700&display=swap" rel="stylesheet">
     <script src="https://cdn.jsdelivr.net/gh/manucaralmo/GlowCookies@3.0.1/src/glowCookies.min.js"></script>
     <!-- Glow Cookies v3.0.1 -->
     <script>
@@ -298,220 +558,1275 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['form_identifier']) &&
             policyLink: 'https://www.rssi.in/disclaimer'
         });
     </script>
+
+    <style>
+        :root {
+            --xp-primary: #4f46e5;
+            --xp-primary-dark: #3730a3;
+            --xp-ink: #111827;
+            --xp-muted: #6b7280;
+            --xp-line: #e5e7eb;
+            --xp-soft: #f5f6fb;
+            --xp-green: #059669;
+            --xp-amber: #b45309;
+        }
+
+        body {
+            font-family: 'Poppins', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+            color: var(--xp-ink);
+        }
+
+        /* ---------- Hero ---------- */
+        .xp-hero {
+            background: linear-gradient(135deg, #1e1b4b 0%, #3730a3 55%, #4f46e5 100%);
+            color: #fff;
+            padding: 3rem 0 2.5rem;
+        }
+
+        .xp-hero h1 {
+            font-weight: 700;
+            font-size: clamp(1.75rem, 4vw, 2.6rem);
+            line-height: 1.2;
+        }
+
+        .xp-hero .lead {
+            color: #e0e7ff;
+            font-weight: 300;
+            max-width: 46rem;
+        }
+
+        .xp-search {
+            background: #fff;
+            border-radius: 999px;
+            padding: .35rem .35rem .35rem 1.1rem;
+            display: flex;
+            align-items: center;
+            gap: .5rem;
+            box-shadow: 0 10px 30px rgba(17, 24, 39, .25);
+            max-width: 40rem;
+        }
+
+        .xp-search i {
+            color: var(--xp-muted);
+        }
+
+        .xp-search input {
+            border: 0;
+            outline: 0;
+            flex: 1;
+            min-width: 0;
+            font-size: 1rem;
+            padding: .5rem 0;
+            background: transparent;
+        }
+
+        .xp-stats {
+            display: flex;
+            flex-wrap: wrap;
+            gap: .5rem 1.75rem;
+            margin-top: 1.25rem;
+            color: #c7d2fe;
+            font-size: .9rem;
+        }
+
+        .xp-stats strong {
+            color: #fff;
+            font-size: 1.15rem;
+            margin-right: .25rem;
+        }
+
+        .xp-tiles-title {
+            margin: 2rem 0 .75rem;
+            font-size: .85rem;
+            letter-spacing: .06em;
+            text-transform: uppercase;
+            color: #c7d2fe;
+        }
+
+        .xp-tiles {
+            display: grid;
+            grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+            gap: .75rem;
+        }
+
+        .xp-tile {
+            background: rgba(255, 255, 255, .1);
+            border: 1px solid rgba(255, 255, 255, .22);
+            color: #fff;
+            border-radius: 14px;
+            padding: .85rem 1rem;
+            text-align: left;
+            transition: background .15s, transform .15s;
+        }
+
+        .xp-tile:hover {
+            background: rgba(255, 255, 255, .2);
+            transform: translateY(-2px);
+        }
+
+        .xp-tile.active {
+            background: #fff;
+            color: var(--xp-primary-dark);
+        }
+
+        .xp-tile i {
+            font-size: 1.4rem;
+            display: block;
+            margin-bottom: .25rem;
+        }
+
+        .xp-tile .name {
+            font-weight: 600;
+            font-size: .95rem;
+            line-height: 1.2;
+        }
+
+        .xp-tile .count {
+            font-size: .78rem;
+            opacity: .8;
+        }
+
+        /* ---------- How it works ---------- */
+        .xp-steps {
+            background: var(--xp-soft);
+            border-bottom: 1px solid var(--xp-line);
+        }
+
+        .xp-step {
+            display: flex;
+            gap: .85rem;
+            align-items: flex-start;
+            padding: 1rem 0;
+        }
+
+        .xp-step .num {
+            flex: 0 0 2.2rem;
+            height: 2.2rem;
+            border-radius: 50%;
+            background: var(--xp-primary);
+            color: #fff;
+            display: grid;
+            place-items: center;
+            font-weight: 600;
+        }
+
+        .xp-step h2 {
+            font-size: 1rem;
+            margin: 0 0 .15rem;
+            font-weight: 600;
+        }
+
+        .xp-step p {
+            margin: 0;
+            font-size: .88rem;
+            color: var(--xp-muted);
+        }
+
+        /* ---------- Results area ---------- */
+        .xp-section {
+            padding: 2.25rem 0;
+            scroll-margin-top: 70px;
+        }
+
+        .xp-filter-card {
+            background: #fff;
+            border: 1px solid var(--xp-line);
+            border-radius: 16px;
+            padding: 1.1rem;
+        }
+
+        @media (min-width: 992px) {
+            #xpFilters {
+                position: sticky;
+                top: 80px;
+            }
+        }
+
+        .xp-filter-card h3 {
+            font-size: .82rem;
+            text-transform: uppercase;
+            letter-spacing: .05em;
+            color: var(--xp-muted);
+            margin: 1.1rem 0 .5rem;
+        }
+
+        .xp-filter-card h3:first-child {
+            margin-top: 0;
+        }
+
+        .xp-scroll {
+            max-height: 190px;
+            overflow: auto;
+            padding-right: .25rem;
+        }
+
+        .xp-check-count {
+            color: var(--xp-muted);
+            font-size: .78rem;
+            margin-left: .25rem;
+        }
+
+        .xp-toolbar {
+            display: flex;
+            flex-wrap: wrap;
+            gap: .75rem;
+            align-items: center;
+            justify-content: space-between;
+            margin-bottom: .75rem;
+        }
+
+        .xp-chips {
+            display: flex;
+            flex-wrap: wrap;
+            gap: .4rem;
+            margin-bottom: 1rem;
+        }
+
+        .xp-chip {
+            display: inline-flex;
+            align-items: center;
+            gap: .35rem;
+            background: #eef2ff;
+            color: var(--xp-primary-dark);
+            border: 0;
+            border-radius: 999px;
+            padding: .25rem .7rem;
+            font-size: .82rem;
+        }
+
+        .xp-chip:hover {
+            background: #e0e7ff;
+        }
+
+        .xp-master-chip {
+            border: 1px solid var(--xp-line);
+            background: #fff;
+            border-radius: 999px;
+            padding: .3rem .85rem;
+            font-size: .85rem;
+            color: var(--xp-ink);
+        }
+
+        .xp-master-chip:hover {
+            border-color: var(--xp-primary);
+            color: var(--xp-primary);
+        }
+
+        .xp-master-chip.active {
+            background: var(--xp-primary);
+            border-color: var(--xp-primary);
+            color: #fff;
+        }
+
+        .xp-master-chip small {
+            opacity: .7;
+        }
+
+        /* ---------- Exam card ---------- */
+        .xp-card {
+            height: 100%;
+            display: flex;
+            flex-direction: column;
+            background: #fff;
+            border: 1px solid var(--xp-line);
+            border-radius: 16px;
+            padding: 1.1rem;
+            transition: box-shadow .15s, transform .15s, border-color .15s;
+        }
+
+        .xp-card:hover {
+            box-shadow: 0 10px 28px rgba(79, 70, 229, .12);
+            border-color: #c7d2fe;
+            transform: translateY(-2px);
+        }
+
+        .xp-pills {
+            display: flex;
+            flex-wrap: wrap;
+            gap: .35rem;
+            margin-bottom: .6rem;
+        }
+
+        .xp-pill {
+            font-size: .72rem;
+            font-weight: 500;
+            padding: .15rem .55rem;
+            border-radius: 999px;
+            background: #eef2ff;
+            color: var(--xp-primary-dark);
+            white-space: nowrap;
+        }
+
+        .xp-pill.master {
+            background: #ecfeff;
+            color: #0e7490;
+        }
+
+        .xp-pill.free {
+            background: #ecfdf5;
+            color: var(--xp-green);
+        }
+
+        .xp-pill.paid {
+            background: #fffbeb;
+            color: var(--xp-amber);
+        }
+
+        .xp-pill.new {
+            background: #fef2f2;
+            color: #b91c1c;
+        }
+
+        .xp-pill.lang {
+            background: #f3f4f6;
+            color: #374151;
+        }
+
+        .xp-title {
+            font-size: 1.05rem;
+            font-weight: 600;
+            line-height: 1.35;
+            margin: 0 0 .75rem;
+        }
+
+        .xp-meta {
+            display: flex;
+            gap: 1.1rem;
+            list-style: none;
+            padding: 0;
+            margin: 0 0 .75rem;
+            font-size: .88rem;
+            color: #374151;
+        }
+
+        .xp-meta i {
+            color: var(--xp-primary);
+            margin-right: .3rem;
+        }
+
+        .xp-topics {
+            font-size: .8rem;
+            color: var(--xp-muted);
+            margin-bottom: 1rem;
+            flex: 1;
+        }
+
+        .btn-xp {
+            background: var(--xp-primary);
+            border-color: var(--xp-primary);
+            color: #fff;
+            font-weight: 500;
+            border-radius: 10px;
+        }
+
+        .btn-xp:hover {
+            background: var(--xp-primary-dark);
+            border-color: var(--xp-primary-dark);
+            color: #fff;
+        }
+
+        .xp-empty {
+            text-align: center;
+            padding: 3rem 1rem;
+            color: var(--xp-muted);
+        }
+
+        .xp-empty i {
+            font-size: 3rem;
+            color: #c7d2fe;
+        }
+
+        /* ---------- Details window ---------- */
+        .xp-modal-head {
+            background: linear-gradient(135deg, #3730a3, #4f46e5);
+            color: #fff;
+        }
+
+        .xp-fact {
+            border: 1px solid var(--xp-line);
+            border-radius: 12px;
+            padding: .7rem .5rem;
+            text-align: center;
+            height: 100%;
+        }
+
+        .xp-fact .label {
+            font-size: .75rem;
+            color: var(--xp-muted);
+        }
+
+        .xp-fact .value {
+            font-weight: 600;
+            font-size: 1.05rem;
+        }
+
+        .xp-bar {
+            height: 6px;
+            border-radius: 99px;
+            background: #eef2ff;
+            overflow: hidden;
+        }
+
+        .xp-bar span {
+            display: block;
+            height: 100%;
+            background: var(--xp-primary);
+        }
+
+        .xp-instr h4 {
+            font-size: .95rem;
+            font-weight: 600;
+            margin: 1rem 0 .4rem;
+        }
+
+        .xp-instr ul {
+            padding-left: 1.1rem;
+            margin: 0;
+            font-size: .9rem;
+            color: #374151;
+        }
+
+        .xp-instr li {
+            margin-bottom: .25rem;
+        }
+
+        /* ---------- FAQ ---------- */
+        .xp-faq .accordion-button {
+            font-weight: 500;
+        }
+
+        .xp-faq .accordion-button:not(.collapsed) {
+            background: #eef2ff;
+            color: var(--xp-primary-dark);
+        }
+    </style>
 </head>
 
 <body>
     <?php include 'header.php'; ?>
-    <?php include 'banner.php'; ?>
-    <main class="container py-5">
-        <div class="row g-4">
-            <!-- Enhanced Filter Section -->
-            <div class="col-lg-3">
-                <div class="filter-card">
-                    <h5 class="mb-3"><i class="bi bi-funnel me-2"></i>Filters</h5>
-                    <div class="mb-4">
-                        <label class="form-label text-muted">Categories</label>
-                        <select id="categoryFilter" class="form-select" multiple style="height: 150px;">
-                            <?php foreach ($categories as $category) : ?>
-                                <option value="<?= $category['name'] ?>"><?= $category['name'] ?></option>
-                            <?php endforeach; ?>
-                        </select>
+
+    <!-- ============================ HERO ============================ -->
+    <section class="xp-hero" aria-labelledby="xpTitle">
+        <div class="container">
+            <h1 id="xpTitle"><?= xp_h($h1) ?></h1>
+            <p class="lead mb-4">
+                Pick your exam, see exactly what a test contains &mdash; duration, number of questions and topics &mdash; and start practising in a few clicks.
+            </p>
+
+            <form class="xp-search" role="search" onsubmit="return false;">
+                <i class="bi bi-search"></i>
+                <input type="search" id="heroSearch" placeholder="Search an exam, e.g. SBI PO, UPSC, SSC CGL, reasoning..." aria-label="Search tests" autocomplete="off">
+                <button type="button" class="btn btn-xp rounded-pill px-4" id="heroSearchBtn">Search</button>
+            </form>
+
+            <div class="xp-stats" aria-label="Portal at a glance">
+                <span><strong><?= (int)$totalExams ?></strong>practice tests</span>
+                <span><strong><?= (int)$masterTotal ?></strong>exams</span>
+                <span><strong><?= (int)$groupTotal ?></strong>exam groups</span>
+                <span><strong><?= number_format($totalQuestions) ?></strong>questions</span>
+            </div>
+
+            <?php if ($groupList) : ?>
+                <p class="xp-tiles-title">Browse by exam group</p>
+                <div class="xp-tiles">
+                    <?php foreach ($groupList as $g) : ?>
+                        <button type="button" class="xp-tile" data-group="<?= (int)$g['id'] ?>" aria-pressed="false">
+                            <i class="bi <?= xp_icon($g['name']) ?>"></i>
+                            <span class="name"><?= xp_h($g['name']) ?></span>
+                            <span class="count d-block"><?= (int)$g['count'] ?> test<?= $g['count'] == 1 ? '' : 's' ?></span>
+                        </button>
+                    <?php endforeach; ?>
+                </div>
+            <?php endif; ?>
+        </div>
+    </section>
+
+    <!-- ======================== HOW IT WORKS ======================== -->
+    <section class="xp-steps" aria-label="How it works">
+        <div class="container">
+            <div class="row">
+                <div class="col-md-4">
+                    <div class="xp-step">
+                        <span class="num">1</span>
+                        <div>
+                            <h2>Find your exam</h2>
+                            <p>Search or use the filters: exam group, exam, topic, language, duration, free or paid.</p>
+                        </div>
                     </div>
-                    <div class="mb-3">
-                        <label class="form-label text-muted">Search Exams</label>
-                        <div class="input-group">
-                            <span class="input-group-text"><i class="bi bi-search"></i></span>
-                            <input type="text" id="searchInput" class="form-control" placeholder="Exam name...">
+                </div>
+                <div class="col-md-4">
+                    <div class="xp-step">
+                        <span class="num">2</span>
+                        <div>
+                            <h2>Read the details</h2>
+                            <p>Open a test to see its duration, questions, topic split and the rules before you begin.</p>
+                        </div>
+                    </div>
+                </div>
+                <div class="col-md-4">
+                    <div class="xp-step">
+                        <span class="num">3</span>
+                        <div>
+                            <h2>Start the test</h2>
+                            <p>Agree to the rules and press Start. The timer begins as soon as the test opens.</p>
                         </div>
                     </div>
                 </div>
             </div>
+        </div>
+    </section>
 
-            <!-- Modern Exam Grid -->
-            <div class="col-lg-9">
-                <div class="row row-cols-1 row-cols-md-2 row-cols-lg-3 g-4" id="examContainer">
-                    <?php if ($exams) : ?>
-                        <?php foreach ($exams as $exam) : ?>
-                            <div class="col exam-card" data-categories="<?= strtolower($exam['categories']) ?>" data-name="<?= strtolower($exam['exam_name']) ?>">
-                                <div class="card h-100">
-                                    <div class="card-body">
-                                        <div class="d-flex justify-content-between align-items-start mb-3">
-                                            <h5 class="card-title mb-0"><?= $exam['exam_name'] ?></h5>
-                                            <div class="category-container">
-                                                <?php
-                                                $categories = explode(', ', $exam['categories']);
-                                                $maxVisible = 2; // Number of categories to show before truncating
-                                                $totalCategories = count($categories);
+    <!-- ========================= RESULTS ========================= -->
+    <main class="container xp-section" id="tests">
+        <div class="row g-4">
 
-                                                foreach (array_slice($categories, 0, $maxVisible) as $category) :
-                                                    if (!empty(trim($category))) :
-                                                ?>
-                                                        <span class="category-badge" data-bs-toggle="tooltip" title="<?= trim($category) ?>">
-                                                            <?= trim($category) ?>
-                                                        </span>
-                                                    <?php
-                                                    endif;
-                                                endforeach;
+            <!-- Filters (sidebar on desktop, slide-in panel on mobile) -->
+            <div class="col-lg-3">
+                <button class="btn btn-outline-secondary d-lg-none w-100 mb-1" type="button" data-bs-toggle="offcanvas" data-bs-target="#xpFilters" aria-controls="xpFilters">
+                    <i class="bi bi-funnel me-1"></i> Filters <span class="badge text-bg-primary ms-1" id="xpFilterCount" hidden></span>
+                </button>
 
-                                                if ($totalCategories > $maxVisible) :
-                                                    $remaining = $totalCategories - $maxVisible;
-                                                    ?>
-                                                    <span class="category-more-badge"
-                                                        data-bs-toggle="popover"
-                                                        data-bs-html="true"
-                                                        data-bs-content="<?= htmlspecialchars(implode('<br>', $categories)) ?>">
-                                                        +<?= $remaining ?> more
-                                                    </span>
-                                                <?php endif; ?>
-                                            </div>
-                                        </div>
-                                        <div class="exam-stats">
-                                            <div class="stat-item">
-                                                <i class="bi bi-clock-history text-primary"></i>
-                                                <span><?= $exam['duration'] ?>m</span>
-                                            </div>
-                                            <div class="stat-item">
-                                                <i class="bi bi-question-circle text-primary"></i>
-                                                <span><?= $exam['total_questions'] ?> Qs</span>
-                                            </div>
-                                        </div>
-                                        <button class="btn btn-gradient w-100" data-bs-toggle="modal" data-bs-target="#examModal<?= $exam['exam_id'] ?>">
-                                            Start Assessment <i class="bi bi-arrow-right ms-2"></i>
-                                        </button>
-                                    </div>
-                                </div>
+                <aside class="offcanvas-lg offcanvas-start" tabindex="-1" id="xpFilters" aria-labelledby="xpFiltersLabel">
+                    <div class="offcanvas-header">
+                        <h2 class="offcanvas-title h5" id="xpFiltersLabel">Filters</h2>
+                        <button type="button" class="btn-close" data-bs-dismiss="offcanvas" data-bs-target="#xpFilters" aria-label="Close"></button>
+                    </div>
+                    <div class="offcanvas-body d-block">
+                        <div class="xp-filter-card">
+                            <div class="d-flex justify-content-between align-items-center">
+                                <strong><i class="bi bi-funnel me-2"></i>Filters</strong>
+                                <button type="button" class="btn btn-link btn-sm p-0" id="xpClearAll">Clear all</button>
                             </div>
 
-                            <!-- Enhanced Modal -->
-                            <div class="modal fade" id="examModal<?= $exam['exam_id'] ?>" tabindex="-1">
-                                <div class="modal-dialog modal-dialog-centered">
-                                    <div class="modal-content">
-                                        <div class="modal-header">
-                                            <h5 class="modal-title">Assessment Details</h5>
-                                            <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
-                                        </div>
-                                        <div class="modal-body">
-                                            <div class="alert alert-primary">
-                                                <i class="bi bi-info-circle me-2"></i>
-                                                Complete this assessment in one session - timer starts when you begin
-                                            </div>
+                            <h3>Exam group</h3>
+                            <select id="fGroup" class="form-select form-select-sm" aria-label="Exam group"></select>
 
-                                            <div class="row g-3 mb-4">
-                                                <div class="col-6">
-                                                    <div class="border p-3 rounded text-center">
-                                                        <div class="text-muted small">Duration</div>
-                                                        <div class="h5 mb-0"><?= $exam['duration'] ?> mins</div>
-                                                    </div>
-                                                </div>
-                                                <div class="col-6">
-                                                    <div class="border p-3 rounded text-center">
-                                                        <div class="text-muted small">Questions</div>
-                                                        <div class="h5 mb-0"><?= $exam['total_questions'] ?></div>
-                                                    </div>
-                                                </div>
-                                            </div>
+                            <h3>Exam</h3>
+                            <select id="fMaster" class="form-select form-select-sm" aria-label="Exam"></select>
 
-                                            <h6 class="mb-3"><i class="bi bi-list-task me-2"></i>Instructions</h6>
-                                            <ul class="list-unstyled">
-                                                <li class="mb-2"><i class="bi bi-check-circle me-2 text-success"></i>Stable internet required</li>
-                                                <li class="mb-2"><i class="bi bi-check-circle me-2 text-success"></i>No page refresh during test</li>
-                                                <li class="mb-2"><i class="bi bi-check-circle me-2 text-success"></i>Read questions carefully</li>
-                                            </ul>
-
-                                            <div class="form-check mt-4">
-                                                <input class="form-check-input" type="checkbox" id="agreeCheck<?= $exam['exam_id'] ?>">
-                                                <label class="form-check-label" for="agreeCheck<?= $exam['exam_id'] ?>">
-                                                    I agree to the assessment rules
-                                                </label>
-                                            </div>
+                            <?php if ($catMap) : ?>
+                                <h3>Topics</h3>
+                                <div class="xp-scroll">
+                                    <?php foreach ($catMap as $c) : ?>
+                                        <div class="form-check">
+                                            <input class="form-check-input xp-cat" type="checkbox" value="<?= (int)$c['id'] ?>" id="cat<?= (int)$c['id'] ?>">
+                                            <label class="form-check-label" for="cat<?= (int)$c['id'] ?>"><?= xp_h($c['name']) ?><span class="xp-check-count">(<?= (int)$c['count'] ?>)</span></label>
                                         </div>
-                                        <div class="modal-footer">
-                                            <button type="button" class="btn btn-light" data-bs-dismiss="modal">Close</button>
-                                            <button type="button" class="btn btn-primary proceed-btn" disabled data-exam-id="<?= $exam['exam_id'] ?>">
-                                                Start Now <i class="bi bi-arrow-right ms-2"></i>
-                                            </button>
-                                        </div>
-                                    </div>
+                                    <?php endforeach; ?>
                                 </div>
-                            </div>
-                        <?php endforeach; ?>
-                    <?php else : ?>
-                        <div class="col-12 text-center py-5">
-                            <img src="placeholder-empty-state.svg" alt="No exams" class="mb-3" style="height: 150px;">
-                            <h5 class="text-muted">No assessments available at the moment</h5>
+                            <?php endif; ?>
+
+                            <?php if ($langMap) : ?>
+                                <h3>Language</h3>
+                                <?php $li = 0;
+                                foreach ($langMap as $lang => $cnt) : $li++; ?>
+                                    <div class="form-check">
+                                        <input class="form-check-input xp-lang" type="checkbox" value="<?= xp_h($lang) ?>" id="lang<?= $li ?>">
+                                        <label class="form-check-label" for="lang<?= $li ?>"><?= xp_h($lang) ?><span class="xp-check-count">(<?= (int)$cnt ?>)</span></label>
+                                    </div>
+                                <?php endforeach; ?>
+                            <?php endif; ?>
+
+                            <h3>Price</h3>
+                            <div class="form-check"><input class="form-check-input" type="radio" name="xpPrice" id="priceAll" value="" checked><label class="form-check-label" for="priceAll">All</label></div>
+                            <div class="form-check"><input class="form-check-input" type="radio" name="xpPrice" id="priceFree" value="free"><label class="form-check-label" for="priceFree">Free</label></div>
+                            <div class="form-check"><input class="form-check-input" type="radio" name="xpPrice" id="pricePaid" value="paid"><label class="form-check-label" for="pricePaid">Paid</label></div>
+
+                            <h3>Duration</h3>
+                            <div class="form-check"><input class="form-check-input" type="radio" name="xpDur" id="durAll" value="" checked><label class="form-check-label" for="durAll">Any</label></div>
+                            <div class="form-check"><input class="form-check-input" type="radio" name="xpDur" id="durLe30" value="le30"><label class="form-check-label" for="durLe30">Up to 30 min</label></div>
+                            <div class="form-check"><input class="form-check-input" type="radio" name="xpDur" id="dur60" value="m60"><label class="form-check-label" for="dur60">31 - 60 min</label></div>
+                            <div class="form-check"><input class="form-check-input" type="radio" name="xpDur" id="dur120" value="m120"><label class="form-check-label" for="dur120">61 - 120 min</label></div>
+                            <div class="form-check"><input class="form-check-input" type="radio" name="xpDur" id="durGt120" value="gt120"><label class="form-check-label" for="durGt120">More than 120 min</label></div>
                         </div>
-                    <?php endif; ?>
+
+                        <button type="button" class="btn btn-xp w-100 mt-3 d-lg-none" data-bs-dismiss="offcanvas" data-bs-target="#xpFilters">Show results</button>
+                    </div>
+                </aside>
+            </div>
+
+            <!-- Results -->
+            <div class="col-lg-9">
+                <div class="xp-toolbar">
+                    <div>
+                        <h2 class="h4 mb-0" id="xpResultsTitle">All tests</h2>
+                        <div class="text-muted small" id="xpCount" aria-live="polite"></div>
+                    </div>
+                    <div class="d-flex gap-2 flex-wrap">
+                        <div class="input-group input-group-sm" style="max-width: 15rem;">
+                            <span class="input-group-text"><i class="bi bi-search"></i></span>
+                            <input type="search" id="searchInput" class="form-control" placeholder="Search tests" aria-label="Search tests" autocomplete="off">
+                        </div>
+                        <select id="xpSort" class="form-select form-select-sm" style="width:auto;" aria-label="Sort tests">
+                            <option value="new">Newest first</option>
+                            <option value="name">Name A - Z</option>
+                            <option value="dur">Shortest first</option>
+                            <option value="qs">Most questions</option>
+                        </select>
+                    </div>
+                </div>
+
+                <div class="d-flex flex-wrap gap-2 mb-3" id="masterChips" aria-label="Popular exams"></div>
+                <div class="xp-chips" id="activeChips"></div>
+
+                <div class="row row-cols-1 row-cols-md-2 row-cols-xl-3 g-3" id="examContainer">
+                    <?php foreach ($exams as $e) :
+                        $catNames = array_map(function ($c) {
+                            return $c['name'];
+                        }, $e['cats']);
+                        $search = mb_strtolower($e['name'] . ' ' . $e['master'] . ' ' . $e['group'] . ' ' . implode(' ', $catNames) . ' ' . implode(' ', $e['langs']), 'UTF-8');
+                        $catIds = implode(',', array_map(function ($c) {
+                            return (int)$c['id'];
+                        }, $e['cats']));
+                    ?>
+                        <article class="col xp-item" id="exam-<?= $e['id'] ?>"
+                            data-id="<?= $e['id'] ?>"
+                            data-group="<?= $e['group_id'] ?>"
+                            data-master="<?= $e['master_id'] ?>"
+                            data-cats="<?= xp_h($catIds) ?>"
+                            data-langs="<?= xp_h(implode('|', $e['langs'])) ?>"
+                            data-paid="<?= $e['paid'] ? 'true' : 'false' ?>"
+                            data-duration="<?= $e['duration'] ?>"
+                            data-questions="<?= $e['questions'] ?>"
+                            data-created="<?= $e['ts'] ?>"
+                            data-name="<?= xp_h(mb_strtolower($e['name'], 'UTF-8')) ?>"
+                            data-search="<?= xp_h($search) ?>">
+                            <div class="xp-card">
+                                <div class="xp-pills">
+                                    <span class="xp-pill"><?= xp_h($e['group']) ?></span>
+                                    <?php if ($e['master_id']) : ?><span class="xp-pill master"><?= xp_h($e['master']) ?></span><?php endif; ?>
+                                    <span class="xp-pill <?= $e['paid'] ? 'paid' : 'free' ?>"><?= $e['paid'] ? 'Paid' : 'Free' ?></span>
+                                    <?php if ($e['isNew']) : ?><span class="xp-pill new">New</span><?php endif; ?>
+                                </div>
+
+                                <h3 class="xp-title"><?= xp_h($e['name']) ?></h3>
+
+                                <ul class="xp-meta" aria-label="Test summary">
+                                    <li><i class="bi bi-clock-history"></i><?= (int)$e['duration'] ?> min</li>
+                                    <li><i class="bi bi-question-circle"></i><?= (int)$e['questions'] ?> questions</li>
+                                    <?php if ($e['langs']) : ?><li><i class="bi bi-translate"></i><?= xp_h(implode(', ', $e['langs'])) ?></li><?php endif; ?>
+                                </ul>
+
+                                <p class="xp-topics">
+                                    <?php if ($catNames) : ?>
+                                        <strong>Topics:</strong> <?= xp_h(implode(', ', array_slice($catNames, 0, 3))) ?><?= count($catNames) > 3 ? ' +' . (count($catNames) - 3) . ' more' : '' ?>
+                                    <?php else : ?>
+                                        &nbsp;
+                                    <?php endif; ?>
+                                </p>
+
+                                <button type="button" class="btn btn-xp w-100 xp-open" data-exam-id="<?= $e['id'] ?>">
+                                    View details &amp; start <i class="bi bi-arrow-right ms-1"></i>
+                                </button>
+                            </div>
+                        </article>
+                    <?php endforeach; ?>
+                </div>
+
+                <!-- Empty state -->
+                <div class="xp-empty" id="xpEmpty" hidden>
+                    <i class="bi bi-search"></i>
+                    <h3 class="h5 mt-2" id="xpEmptyTitle">No tests match your filters</h3>
+                    <p class="mb-3">Try removing a filter or searching with a different word.</p>
+                    <button type="button" class="btn btn-xp" id="xpEmptyClear">Clear all filters</button>
+                </div>
+
+                <div class="text-center mt-4">
+                    <button type="button" class="btn btn-outline-primary px-4" id="xpMore" hidden>Show more tests</button>
                 </div>
             </div>
         </div>
     </main>
 
+    <!-- =========================== FAQ =========================== -->
+    <section class="xp-section bg-light xp-faq" aria-labelledby="faqTitle">
+        <div class="container" style="max-width: 860px;">
+            <h2 class="h4 mb-3" id="faqTitle">Frequently asked questions</h2>
+            <div class="accordion" id="faqAccordion">
+                <?php foreach ($faq as $i => $f) : ?>
+                    <div class="accordion-item">
+                        <h3 class="accordion-header">
+                            <button class="accordion-button <?= $i ? 'collapsed' : '' ?>" type="button" data-bs-toggle="collapse" data-bs-target="#faq<?= $i ?>" aria-expanded="<?= $i ? 'false' : 'true' ?>" aria-controls="faq<?= $i ?>">
+                                <?= xp_h($f[0]) ?>
+                            </button>
+                        </h3>
+                        <div id="faq<?= $i ?>" class="accordion-collapse collapse <?= $i ? '' : 'show' ?>" data-bs-parent="#faqAccordion">
+                            <div class="accordion-body"><?= xp_h($f[1]) ?></div>
+                        </div>
+                    </div>
+                <?php endforeach; ?>
+            </div>
+        </div>
+    </section>
+
     <?php include 'footer.php'; ?>
 
-    <!-- Keep existing JavaScript functionality -->
+    <!-- ===================== TEST DETAILS WINDOW ===================== -->
+    <div class="modal fade" id="xpExamModal" tabindex="-1" aria-labelledby="xpExamTitle" aria-hidden="true">
+        <div class="modal-dialog modal-dialog-centered modal-lg modal-dialog-scrollable">
+            <div class="modal-content">
+                <div class="modal-header xp-modal-head">
+                    <div>
+                        <div class="small opacity-75" id="xpExamCrumb"></div>
+                        <h2 class="modal-title h5 mb-0" id="xpExamTitle"></h2>
+                    </div>
+                    <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal" aria-label="Close"></button>
+                </div>
+                <div class="modal-body">
+                    <div class="row g-2 mb-3" id="xpFacts"></div>
+
+                    <div id="xpNotes"></div>
+
+                    <div id="xpCatsWrap" class="mb-3">
+                        <h3 class="h6"><i class="bi bi-diagram-3 me-2"></i>What the test covers</h3>
+                        <div id="xpCats"></div>
+                    </div>
+
+                    <div class="xp-instr">
+                        <h3 class="h6"><i class="bi bi-list-task me-2"></i>Instructions</h3>
+                        <h4>Before you start</h4>
+                        <ul>
+                            <li>Use a stable internet connection and keep your device charged.</li>
+                            <li>Choose a quiet place. Complete the test in one session.</li>
+                            <li>Keep this window open; the timer starts the moment the test begins.</li>
+                        </ul>
+                        <h4>During the test</h4>
+                        <ul>
+                            <li>Do not refresh the page, press the back button or close the tab.</li>
+                            <li>Read every question and all options carefully before answering.</li>
+                            <li>Keep an eye on the timer and submit before the time is over.</li>
+                        </ul>
+                        <h4>After the test</h4>
+                        <ul id="xpAfter"></ul>
+                    </div>
+
+                    <div class="form-check mt-4">
+                        <input class="form-check-input" type="checkbox" id="xpAgree">
+                        <label class="form-check-label" for="xpAgree">I have read the instructions and agree to the assessment rules.</label>
+                    </div>
+                    <div class="small text-muted mt-2" id="xpLoginHint" hidden>
+                        You may be asked to log in before the test starts.
+                        <a href="#" id="xpLoginLink">Log in now</a>
+                    </div>
+                </div>
+                <div class="modal-footer justify-content-between">
+                    <button type="button" class="btn btn-light" id="xpShare"><i class="bi bi-share me-1"></i><span id="xpShareText">Share</span></button>
+                    <div class="d-flex gap-2">
+                        <button type="button" class="btn btn-light" data-bs-dismiss="modal">Close</button>
+                        <button type="button" class="btn btn-xp" id="xpStart" disabled>Start test <i class="bi bi-arrow-right ms-1"></i></button>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
+
+    <!-- ============================ PAGE SCRIPT ============================ -->
     <script>
-        document.addEventListener("DOMContentLoaded", function() {
-            // Filter by category and search by exam name
-            const categoryFilter = document.getElementById("categoryFilter");
-            const searchInput = document.getElementById("searchInput");
-            const examCards = document.querySelectorAll(".exam-card");
+        (function() {
+            const EXAMS = <?= json_encode($jsExams, $jsFlags) ?>;
+            const GROUPS = <?= json_encode($groupList, $jsFlags) ?>;
+            const LOGGED_IN = <?= $xp_loggedIn ? 'true' : 'false' ?>;
+            const PAGE_SIZE = 12;
 
-            function filterExams() {
-                const selectedCategories = Array.from(categoryFilter.selectedOptions).map(option => option.value.toLowerCase());
-                const searchQuery = searchInput.value.toLowerCase();
+            const $ = (s, r) => (r || document).querySelector(s);
+            const $$ = (s, r) => Array.from((r || document).querySelectorAll(s));
+            const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({
+                '&': '&amp;',
+                '<': '&lt;',
+                '>': '&gt;',
+                '"': '&quot;',
+                "'": '&#39;'
+            } [c]));
 
-                examCards.forEach(card => {
-                    const cardCategories = card.dataset.categories.split(", ");
-                    const cardName = card.dataset.name;
-                    const categoryMatch = selectedCategories.length === 0 || selectedCategories.some(cat => cardCategories.includes(cat));
-                    const searchMatch = cardName.includes(searchQuery);
+            const items = $$('.xp-item');
+            const container = $('#examContainer');
+            const allMasters = [];
+            GROUPS.forEach(g => g.masters.forEach(m => allMasters.push({
+                id: String(m.id),
+                name: m.name,
+                count: m.count,
+                group: String(g.id)
+            })));
 
-                    card.style.display = categoryMatch && searchMatch ? "block" : "none";
+            const state = {
+                q: '',
+                group: '',
+                master: '',
+                cats: new Set(),
+                langs: new Set(),
+                price: '',
+                dur: '',
+                sort: 'new'
+            };
+            let shown = PAGE_SIZE;
+
+            const DUR_LABEL = {
+                le30: 'Up to 30 min',
+                m60: '31 - 60 min',
+                m120: '61 - 120 min',
+                gt120: 'More than 120 min'
+            };
+
+            // ---------- helpers ----------
+            function groupName(id) {
+                const g = GROUPS.find(x => String(x.id) === String(id));
+                return g ? g.name : '';
+            }
+
+            function masterName(id) {
+                const m = allMasters.find(x => x.id === String(id));
+                return m ? m.name : '';
+            }
+
+            function durOk(n) {
+                switch (state.dur) {
+                    case 'le30':
+                        return n <= 30;
+                    case 'm60':
+                        return n > 30 && n <= 60;
+                    case 'm120':
+                        return n > 60 && n <= 120;
+                    case 'gt120':
+                        return n > 120;
+                    default:
+                        return true;
+                }
+            }
+
+            function matches(el) {
+                const d = el.dataset;
+                if (state.group && d.group !== state.group) return false;
+                if (state.master && d.master !== state.master) return false;
+                if (state.cats.size) {
+                    const c = d.cats.split(',').filter(Boolean);
+                    if (!Array.from(state.cats).some(x => c.includes(x))) return false;
+                }
+                if (state.langs.size) {
+                    const l = d.langs.split('|').filter(Boolean);
+                    if (!Array.from(state.langs).some(x => l.includes(x))) return false;
+                }
+                if (state.price && d.paid !== (state.price === 'paid' ? 'true' : 'false')) return false;
+                if (!durOk(parseInt(d.duration, 10))) return false;
+                if (state.q) {
+                    const terms = state.q.toLowerCase().split(/\s+/).filter(Boolean);
+                    if (!terms.every(t => d.search.includes(t))) return false;
+                }
+                return true;
+            }
+
+            function sorter() {
+                switch (state.sort) {
+                    case 'name':
+                        return (a, b) => a.dataset.name.localeCompare(b.dataset.name);
+                    case 'dur':
+                        return (a, b) => a.dataset.duration - b.dataset.duration || a.dataset.name.localeCompare(b.dataset.name);
+                    case 'qs':
+                        return (a, b) => b.dataset.questions - a.dataset.questions;
+                    default:
+                        return (a, b) => b.dataset.created - a.dataset.created;
+                }
+            }
+
+            // ---------- filter UI ----------
+            function fillGroupSelect() {
+                const s = $('#fGroup');
+                s.innerHTML = '<option value="">All exam groups</option>' +
+                    GROUPS.map(g => `<option value="${g.id}">${esc(g.name)} (${g.count})</option>`).join('');
+                s.value = state.group;
+            }
+
+            function fillMasterSelect() {
+                const s = $('#fMaster');
+                let html = '<option value="">All exams</option>';
+                if (state.group) {
+                    const g = GROUPS.find(x => String(x.id) === state.group);
+                    if (g) html += g.masters.map(m => `<option value="${m.id}">${esc(m.name)} (${m.count})</option>`).join('');
+                } else {
+                    html += GROUPS.map(g => `<optgroup label="${esc(g.name)}">` +
+                        g.masters.map(m => `<option value="${m.id}">${esc(m.name)} (${m.count})</option>`).join('') + '</optgroup>').join('');
+                }
+                s.innerHTML = html;
+                s.value = state.master;
+            }
+
+            function renderMasterChips() {
+                const box = $('#masterChips');
+                let list;
+                let label;
+                if (state.group) {
+                    const g = GROUPS.find(x => String(x.id) === state.group);
+                    list = g ? g.masters.map(m => ({
+                        id: String(m.id),
+                        name: m.name,
+                        count: m.count
+                    })) : [];
+                    label = 'Exams in ' + groupName(state.group);
+                } else {
+                    list = allMasters.filter(m => m.id !== '0').sort((a, b) => b.count - a.count).slice(0, 10);
+                    label = 'Popular exams';
+                }
+                if (list.length < 2) {
+                    box.innerHTML = '';
+                    return;
+                }
+                box.innerHTML = '<span class="text-muted small align-self-center me-1">' + esc(label) + ':</span>' +
+                    list.map(m => `<button type="button" class="xp-master-chip ${state.master === m.id ? 'active' : ''}" data-master="${m.id}">${esc(m.name)} <small>${m.count}</small></button>`).join('');
+            }
+
+            function renderTiles() {
+                $$('.xp-tile').forEach(t => {
+                    const on = t.dataset.group === state.group;
+                    t.classList.toggle('active', on);
+                    t.setAttribute('aria-pressed', on ? 'true' : 'false');
                 });
             }
 
-            categoryFilter.addEventListener("change", filterExams);
-            searchInput.addEventListener("input", filterExams);
-
-            // Enable proceed button only when terms checkbox is checked
-            document.querySelectorAll(".form-check-input").forEach(function(checkbox) {
-                checkbox.addEventListener("change", function() {
-                    const proceedButton = this.closest(".modal-content").querySelector(".proceed-btn");
-                    proceedButton.disabled = !this.checked;
+            function renderActiveChips() {
+                const chips = [];
+                if (state.group) chips.push(['group', 'Group: ' + groupName(state.group)]);
+                if (state.master) chips.push(['master', 'Exam: ' + masterName(state.master)]);
+                state.cats.forEach(c => {
+                    const l = $('label[for="cat' + c + '"]');
+                    chips.push(['cat:' + c, 'Topic: ' + (l ? l.firstChild.textContent : c)]);
                 });
+                state.langs.forEach(l => chips.push(['lang:' + l, 'Language: ' + l]));
+                if (state.price) chips.push(['price', state.price === 'paid' ? 'Paid' : 'Free']);
+                if (state.dur) chips.push(['dur', DUR_LABEL[state.dur]]);
+                if (state.q) chips.push(['q', 'Search: "' + state.q + '"']);
+
+                $('#activeChips').innerHTML = chips.map(c =>
+                    `<button type="button" class="xp-chip" data-remove="${esc(c[0])}" aria-label="Remove filter ${esc(c[1])}">${esc(c[1])} <i class="bi bi-x-lg"></i></button>`).join('');
+
+                const badge = $('#xpFilterCount');
+                const n = chips.filter(c => c[0] !== 'q').length;
+                badge.textContent = n;
+                badge.hidden = n === 0;
+                return chips.length;
+            }
+
+            // ---------- main render ----------
+            function apply(resetPage) {
+                if (resetPage) shown = PAGE_SIZE;
+                const matched = items.filter(matches).sort(sorter());
+                const matchedSet = new Set(matched);
+
+                // keep DOM order = sort order (matching first)
+                const frag = document.createDocumentFragment();
+                matched.forEach(el => frag.appendChild(el));
+                items.filter(el => !matchedSet.has(el)).forEach(el => frag.appendChild(el));
+                container.appendChild(frag);
+
+                matched.forEach((el, i) => el.classList.toggle('d-none', i >= shown));
+                items.forEach(el => {
+                    if (!matchedSet.has(el)) el.classList.add('d-none');
+                });
+
+                const visible = Math.min(shown, matched.length);
+                $('#xpCount').textContent = matched.length ?
+                    `Showing ${visible} of ${matched.length} test${matched.length === 1 ? '' : 's'}` :
+                    'No tests found';
+                $('#xpMore').hidden = matched.length <= shown;
+                $('#xpEmpty').hidden = matched.length !== 0;
+
+                let title = 'All tests';
+                if (state.master) title = masterName(state.master) + ' tests';
+                else if (state.group) title = groupName(state.group) + ' tests';
+                $('#xpResultsTitle').textContent = title;
+
+                renderTiles();
+                renderMasterChips();
+                renderActiveChips();
+                writeUrl();
+            }
+
+            // ---------- URL (shareable filters) ----------
+            function writeUrl() {
+                const p = new URLSearchParams();
+                if (state.group) p.set('group', state.group);
+                if (state.master) p.set('master', state.master);
+                if (state.cats.size) p.set('cat', Array.from(state.cats).join(','));
+                if (state.langs.size) p.set('lang', Array.from(state.langs).join(','));
+                if (state.price) p.set('price', state.price);
+                if (state.dur) p.set('dur', state.dur);
+                if (state.q) p.set('q', state.q);
+                if (state.sort !== 'new') p.set('sort', state.sort);
+                const qs = p.toString();
+                history.replaceState(null, '', location.pathname + (qs ? '?' + qs : '') + location.hash);
+            }
+
+            function readUrl() {
+                const p = new URLSearchParams(location.search);
+                const m = p.get('master') || '';
+                const g = p.get('group') || '';
+                if (m && allMasters.some(x => x.id === m)) {
+                    state.master = m;
+                    state.group = allMasters.find(x => x.id === m).group;
+                } else if (g && GROUPS.some(x => String(x.id) === g)) {
+                    state.group = g;
+                }
+                (p.get('cat') || '').split(',').filter(Boolean).forEach(c => state.cats.add(c));
+                (p.get('lang') || '').split(',').filter(Boolean).forEach(l => state.langs.add(l));
+                state.price = ['free', 'paid'].includes(p.get('price')) ? p.get('price') : '';
+                state.dur = DUR_LABEL[p.get('dur')] ? p.get('dur') : '';
+                state.q = p.get('q') || '';
+                state.sort = ['new', 'name', 'dur', 'qs'].includes(p.get('sort')) ? p.get('sort') : 'new';
+            }
+
+            function syncInputs() {
+                fillGroupSelect();
+                fillMasterSelect();
+                $$('.xp-cat').forEach(i => i.checked = state.cats.has(i.value));
+                $$('.xp-lang').forEach(i => i.checked = state.langs.has(i.value));
+                $$('input[name="xpPrice"]').forEach(i => i.checked = i.value === state.price);
+                $$('input[name="xpDur"]').forEach(i => i.checked = i.value === state.dur);
+                $('#searchInput').value = state.q;
+                $('#heroSearch').value = state.q;
+                $('#xpSort').value = state.sort;
+            }
+
+            function clearAll() {
+                state.q = '';
+                state.group = '';
+                state.master = '';
+                state.cats.clear();
+                state.langs.clear();
+                state.price = '';
+                state.dur = '';
+                syncInputs();
+                apply(true);
+            }
+
+            function scrollToResults() {
+                $('#tests').scrollIntoView({
+                    behavior: 'smooth',
+                    block: 'start'
+                });
+            }
+
+            // ---------- events ----------
+            $('#fGroup').addEventListener('change', function() {
+                state.group = this.value;
+                state.master = '';
+                fillMasterSelect();
+                apply(true);
+            });
+            $('#fMaster').addEventListener('change', function() {
+                state.master = this.value;
+                if (state.master) {
+                    const m = allMasters.find(x => x.id === state.master);
+                    if (m && state.group !== m.group) {
+                        state.group = m.group;
+                        $('#fGroup').value = state.group;
+                    }
+                }
+                apply(true);
+            });
+            $$('.xp-cat').forEach(i => i.addEventListener('change', function() {
+                this.checked ? state.cats.add(this.value) : state.cats.delete(this.value);
+                apply(true);
+            }));
+            $$('.xp-lang').forEach(i => i.addEventListener('change', function() {
+                this.checked ? state.langs.add(this.value) : state.langs.delete(this.value);
+                apply(true);
+            }));
+            $$('input[name="xpPrice"]').forEach(i => i.addEventListener('change', function() {
+                state.price = this.value;
+                apply(true);
+            }));
+            $$('input[name="xpDur"]').forEach(i => i.addEventListener('change', function() {
+                state.dur = this.value;
+                apply(true);
+            }));
+            $('#xpSort').addEventListener('change', function() {
+                state.sort = this.value;
+                apply(true);
             });
 
-            // Proceed button click to navigate
-            document.querySelectorAll(".proceed-btn").forEach(function(button) {
-                button.addEventListener("click", function() {
-                    const examId = this.dataset.examId;
-                    window.location.href = "exam.php?exam_id=" + examId;
-                });
+            let timer;
+
+            function onSearch(value, from) {
+                clearTimeout(timer);
+                timer = setTimeout(() => {
+                    state.q = value.trim();
+                    if (from !== 'hero') $('#heroSearch').value = value;
+                    if (from !== 'toolbar') $('#searchInput').value = value;
+                    apply(true);
+                }, 150);
+            }
+            $('#searchInput').addEventListener('input', e => onSearch(e.target.value, 'toolbar'));
+            $('#heroSearch').addEventListener('input', e => onSearch(e.target.value, 'hero'));
+            $('#heroSearch').addEventListener('keydown', e => {
+                if (e.key === 'Enter') {
+                    e.preventDefault();
+                    state.q = e.target.value.trim();
+                    $('#searchInput').value = e.target.value;
+                    apply(true);
+                    scrollToResults();
+                }
             });
-        });
+            $('#heroSearchBtn').addEventListener('click', () => {
+                state.q = $('#heroSearch').value.trim();
+                $('#searchInput').value = $('#heroSearch').value;
+                apply(true);
+                scrollToResults();
+            });
+
+            $$('.xp-tile').forEach(t => t.addEventListener('click', function() {
+                state.group = state.group === this.dataset.group ? '' : this.dataset.group;
+                state.master = '';
+                fillGroupSelect();
+                fillMasterSelect();
+                apply(true);
+                scrollToResults();
+            }));
+
+            $('#masterChips').addEventListener('click', function(e) {
+                const b = e.target.closest('[data-master]');
+                if (!b) return;
+                const id = b.dataset.master;
+                if (state.master === id) {
+                    state.master = '';
+                } else {
+                    state.master = id;
+                    state.group = allMasters.find(x => x.id === id).group;
+                }
+                fillGroupSelect();
+                fillMasterSelect();
+                apply(true);
+            });
+
+            $('#activeChips').addEventListener('click', function(e) {
+                const b = e.target.closest('[data-remove]');
+                if (!b) return;
+                const k = b.dataset.remove;
+                if (k === 'group') {
+                    state.group = '';
+                    state.master = '';
+                } else if (k === 'master') state.master = '';
+                else if (k.startsWith('cat:')) state.cats.delete(k.slice(4));
+                else if (k.startsWith('lang:')) state.langs.delete(k.slice(5));
+                else if (k === 'price') state.price = '';
+                else if (k === 'dur') state.dur = '';
+                else if (k === 'q') state.q = '';
+                syncInputs();
+                apply(true);
+            });
+
+            $('#xpClearAll').addEventListener('click', clearAll);
+            $('#xpEmptyClear').addEventListener('click', clearAll);
+            $('#xpMore').addEventListener('click', function() {
+                shown += PAGE_SIZE;
+                apply(false);
+            });
+
+            // ---------- details window ----------
+            const modalEl = $('#xpExamModal');
+            const modal = new bootstrap.Modal(modalEl);
+            let current = null;
+
+            function openExam(id, updateHash) {
+                const e = EXAMS[id];
+                if (!e) return;
+                current = e;
+
+                $('#xpExamCrumb').textContent = [e.group, e.master].filter(v => v && v !== 'Other tests').join(' > ');
+                $('#xpExamTitle').textContent = e.name;
+
+                const fact = (label, value, icon) => `<div class="col-6 col-md-3"><div class="xp-fact"><div class="label"><i class="bi ${icon} me-1"></i>${label}</div><div class="value">${value}</div></div></div>`;
+                $('#xpFacts').innerHTML =
+                    fact('Duration', esc(e.duration) + ' min', 'bi-clock-history') +
+                    fact('Questions', esc(e.questions), 'bi-question-circle') +
+                    fact('Language', e.langs.length ? esc(e.langs.join(', ')) : '-', 'bi-translate') +
+                    fact('Price', e.paid ? 'Paid' : 'Free', 'bi-tag');
+
+                const notes = [];
+                if (e.paid) notes.push(['warning', 'bi-currency-rupee', 'This is a paid test. You may need to complete enrolment or payment before you can start.']);
+                if (e.restricted) notes.push(['info', 'bi-lock', 'Access to this test is restricted. It may only be available to eligible users.']);
+                $('#xpNotes').innerHTML = notes.map(n => `<div class="alert alert-${n[0]} py-2 small"><i class="bi ${n[1]} me-2"></i>${esc(n[2])}</div>`).join('');
+
+                const total = e.cats.reduce((s, c) => s + (parseInt(c.count, 10) || 0), 0);
+                $('#xpCatsWrap').hidden = e.cats.length === 0;
+                $('#xpCats').innerHTML = e.cats.map(c => {
+                    const n = parseInt(c.count, 10) || 0;
+                    const pct = total ? Math.round(n * 100 / total) : 0;
+                    return `<div class="mb-2"><div class="d-flex justify-content-between small"><span>${esc(c.name)}</span><span class="text-muted">${n} question${n === 1 ? '' : 's'}</span></div><div class="xp-bar"><span style="width:${pct}%"></span></div></div>`;
+                }).join('');
+
+                $('#xpAfter').innerHTML = (e.showAnswer ?
+                        '<li>The correct answers are shown after you finish the test, so you can review your mistakes.</li>' :
+                        '<li>The correct answers are not shown after this test.</li>') +
+                    '<li>You can come back and attempt other tests at any time.</li>';
+
+                $('#xpAgree').checked = false;
+                $('#xpStart').disabled = true;
+                $('#xpLoginHint').hidden = LOGGED_IN;
+                $('#xpShareText').textContent = 'Share';
+
+                if (updateHash !== false) history.replaceState(null, '', location.pathname + location.search + '#exam-' + e.id);
+                modal.show();
+            }
+
+            container.addEventListener('click', function(ev) {
+                const b = ev.target.closest('.xp-open');
+                if (b) openExam(b.dataset.examId);
+            });
+
+            $('#xpAgree').addEventListener('change', function() {
+                $('#xpStart').disabled = !this.checked;
+            });
+            $('#xpStart').addEventListener('click', function() {
+                if (current && $('#xpAgree').checked) window.location.href = 'exam.php?exam_id=' + encodeURIComponent(current.id);
+            });
+
+            modalEl.addEventListener('hidden.bs.modal', function() {
+                if (location.hash.startsWith('#exam-')) history.replaceState(null, '', location.pathname + location.search);
+            });
+
+            $('#xpShare').addEventListener('click', function() {
+                if (!current) return;
+                const url = location.origin + location.pathname + '#exam-' + current.id;
+                const title = current.name;
+                if (navigator.share) {
+                    navigator.share({
+                        title: title,
+                        url: url
+                    }).catch(() => {});
+                } else if (navigator.clipboard) {
+                    navigator.clipboard.writeText(url).then(() => {
+                        $('#xpShareText').textContent = 'Link copied';
+                    });
+                } else {
+                    window.prompt('Copy this link', url);
+                }
+            });
+
+            $('#xpLoginLink').addEventListener('click', function(ev) {
+                ev.preventDefault();
+                modalEl.addEventListener('hidden.bs.modal', function once() {
+                    modalEl.removeEventListener('hidden.bs.modal', once);
+                    const lm = document.getElementById('loginModal');
+                    if (lm) bootstrap.Modal.getOrCreateInstance(lm).show();
+                });
+                modal.hide();
+            });
+
+            // ---------- start ----------
+            readUrl();
+            syncInputs();
+            apply(true);
+
+            // open a test straight from a shared link (#exam-123)
+            if (location.hash.startsWith('#exam-')) {
+                const id = location.hash.replace('#exam-', '');
+                if (EXAMS[id]) {
+                    // make sure the test is not hidden by a filter
+                    openExam(id, false);
+                }
+            }
+        })();
     </script>
-    <script>
-        // Initialize Bootstrap components
-        document.addEventListener('DOMContentLoaded', function() {
-            // Tooltips for individual categories
-            var tooltipTriggerList = [].slice.call(document.querySelectorAll('[data-bs-toggle="tooltip"]'));
-            var tooltipList = tooltipTriggerList.map(function(tooltipTriggerEl) {
-                return new bootstrap.Tooltip(tooltipTriggerEl, {
-                    boundary: 'window'
-                });
-            });
-
-            // Popover for "more" categories
-            var popoverTriggerList = [].slice.call(document.querySelectorAll('[data-bs-toggle="popover"]'));
-            var popoverList = popoverTriggerList.map(function(popoverTriggerEl) {
-                return new bootstrap.Popover(popoverTriggerEl, {
-                    trigger: 'hover focus',
-                    placement: 'left'
-                });
-            });
-        });
-    </script>
-    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
 
     <!-- Login Modal -->
     <div class="modal fade" id="loginModal" tabindex="-1" aria-labelledby="loginModalLabel" aria-hidden="true">

@@ -301,11 +301,19 @@ class MenuConfig
                 ]
             ],
 
-            'manage_category' => [
+            'manage_question_category' => [
                 'section' => 'iExplore Edge',
                 'sidebar_id' => 'iexploreedge',
                 'pages' => [
-                    'manage_category.php' => ['title' => 'Manage Category', 'show_in_menu' => true]
+                    'manage_question_category.php' => ['title' => 'Manage Question Category', 'show_in_menu' => true]
+                ]
+            ],
+
+            'exam_groups_masters' => [
+                'section' => 'iExplore Edge',
+                'sidebar_id' => 'iexploreedge',
+                'pages' => [
+                    'exam_groups_masters.php' => ['title' => 'Exam Groups Masters', 'show_in_menu' => true]
                 ]
             ],
 
