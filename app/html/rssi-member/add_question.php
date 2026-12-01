@@ -22,74 +22,260 @@ if (!$result) {
 }
 
 $categories = [];
+$categoryNames = [];
 while ($row = pg_fetch_assoc($result)) {
     $categories[] = $row;
+    $categoryNames[$row['id']] = $row['name'];
 }
 ?>
 <?php
+/* =====================================================================
+ * Duplicate detection helpers
+ * A question is a DUPLICATE only when ALL of these are identical:
+ *   - category
+ *   - question text   (ignoring case and extra spaces)
+ *   - set of options  (ignoring case, extra spaces and option order)
+ * Same text with different options, or a different category, is allowed.
+ * ===================================================================== */
+
+function h($s)
+{
+    return htmlspecialchars((string)$s, ENT_QUOTES, 'UTF-8');
+}
+
+function normText($s)
+{
+    $s = (string)$s;
+    $t = preg_replace('/[\s\x{00A0}]+/u', ' ', $s);
+    if ($t === null) {
+        $t = $s;
+    }
+    return mb_strtolower(trim($t), 'UTF-8');
+}
+
+function optionSetKey(array $texts)
+{
+    $n = array_map('normText', $texts);
+    sort($n, SORT_STRING);
+    return json_encode($n, JSON_UNESCAPED_UNICODE);
+}
+
+/**
+ * Look for an identical question (same category + text + options) already in the DB.
+ * Inactive questions are included, so a deactivated question cannot be re-added.
+ * To ignore inactive ones, add "AND is_active = true" to the query below.
+ */
+function findExistingDuplicate($con, $categoryId, $text, array $optTexts)
+{
+    $nText  = normText($text);
+    $optKey = optionSetKey($optTexts);
+
+    $res = pg_query_params(
+        $con,
+        "SELECT id, question_text, correct_option, is_active
+         FROM test_questions
+         WHERE category_id = $1
+           AND lower(btrim(regexp_replace(question_text, '[\\s\\u00a0]+', ' ', 'g'))) = $2",
+        [$categoryId, $nText]
+    );
+    if (!$res) {
+        return null;
+    }
+
+    while ($row = pg_fetch_assoc($res)) {
+        if (normText($row['question_text']) !== $nText) {
+            continue;
+        }
+        $optRes = pg_query_params(
+            $con,
+            "SELECT option_key, option_text FROM test_options WHERE question_id = $1 ORDER BY option_key",
+            [$row['id']]
+        );
+        $existing = $optRes ? pg_fetch_all($optRes) : [];
+        if (!$existing) {
+            $existing = [];
+        }
+        if (optionSetKey(array_column($existing, 'option_text')) === $optKey) {
+            return [
+                'id'             => (int)$row['id'],
+                'is_active'      => ($row['is_active'] === 't'),
+                'correct_option' => $row['correct_option'],
+                'question_text'  => $row['question_text'],
+                'options'        => $existing,
+            ];
+        }
+    }
+    return null;
+}
+
+/**
+ * Flatten the submitted form into a list of questions (in the order the user entered them)
+ * and mark each one as duplicate / not duplicate.
+ */
+function analyzeUpload($con, $questionSets, array $categoryNames)
+{
+    $items = [];
+    $seen  = [];   // duplicates inside the same upload
+    $si = 0;
+
+    foreach ((array)$questionSets as $set) {
+        $category = $set['category'] ?? '';
+        $language = $set['language'] ?? '';
+        $qi = 0;
+
+        foreach ((array)($set['questions'] ?? []) as $question) {
+            $text = (string)($question['text'] ?? '');
+
+            // Options in entered order; remember which form number maps to which position
+            $options = [];
+            $posByKey = [];
+            $pos = 0;
+            foreach ((array)($question['options'] ?? []) as $k => $o) {
+                $options[] = (string)($o['text'] ?? '');
+                $posByKey[(string)$k] = $pos++;
+            }
+            $correctRaw = isset($question['correct']) ? (string)$question['correct'] : null;
+            $correctPos = ($correctRaw !== null && isset($posByKey[$correctRaw])) ? $posByKey[$correctRaw] : null;
+
+            $item = [
+                'set'           => $si + 1,
+                'q'             => $qi + 1,
+                'category'      => $category,
+                'category_name' => $categoryNames[$category] ?? $category,
+                'language'      => $language,
+                'text'          => $text,
+                'options'       => $options,
+                'correct_pos'   => $correctPos,
+                'dup'           => null,
+            ];
+
+            $batchKey = md5($category . '|' . normText($text) . '|' . optionSetKey($options));
+            if (isset($seen[$batchKey])) {
+                $item['dup'] = [
+                    'type'    => 'batch',
+                    'ref_set' => $seen[$batchKey]['set'],
+                    'ref_q'   => $seen[$batchKey]['q'],
+                ];
+            } else {
+                $seen[$batchKey] = ['set' => $si + 1, 'q' => $qi + 1];
+                $existing = findExistingDuplicate($con, $category, $text, $options);
+                if ($existing) {
+                    $item['dup'] = ['type' => 'existing'] + $existing;
+                }
+            }
+
+            $items[] = $item;
+            $qi++;
+        }
+        $si++;
+    }
+    return $items;
+}
+
+/* ---------------------------------------------------------------------
+ * 1) AJAX endpoint used by the preview: only CHECKS, saves nothing
+ * --------------------------------------------------------------------- */
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'check_duplicates') {
+    header('Content-Type: application/json; charset=utf-8');
+    $items = analyzeUpload($con, $_POST['questionSets'] ?? [], $categoryNames);
+    $out = [];
+    foreach ($items as $item) {
+        if ($item['dup']) {
+            $out[($item['set'] - 1) . '-' . ($item['q'] - 1)] = $item['dup'];
+        }
+    }
+    echo json_encode(['duplicates' => $out], JSON_UNESCAPED_UNICODE);
+    exit;
+}
+
+/* ---------------------------------------------------------------------
+ * 2) Real submit: save new questions, skip duplicates, remember a report
+ * --------------------------------------------------------------------- */
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
-    // Start a transaction
     pg_query($con, "BEGIN");
 
     try {
-        $questionSets = $_POST['questionSets'];
+        // Serialise bulk uploads so two people cannot insert the same question at the same time
+        pg_query($con, "SELECT pg_advisory_xact_lock(727001)");
 
-        foreach ($questionSets as $set) {
-            $category = $set['category'];
-            $language = $set['language'];
-            $questions = $set['questions'];
+        $items   = analyzeUpload($con, $_POST['questionSets'] ?? [], $categoryNames);
+        $saved   = 0;
+        $skipped = [];
 
-            foreach ($questions as $question) {
-                $text = $question['text'];
-                $correctOptionIndex = $question['correct']; // Correct option index (e.g., 1, 2, 3)
+        foreach ($items as $item) {
+            if ($item['dup']) {
+                $skipped[] = $item;   // not inserted
+                continue;
+            }
+            if (count($item['options']) < 1 || $item['correct_pos'] === null) {
+                throw new Exception("Set {$item['set']}, Question {$item['q']}: please select the correct option.");
+            }
 
-                // Convert the correct option index to its corresponding key (A, B, C, D)
-                $correctOptionKey = chr(64 + $correctOptionIndex); // 1 -> A, 2 -> B, etc.
+            $correctOptionKey = chr(65 + $item['correct_pos']); // 0 -> A, 1 -> B ...
 
-                // Insert the question into the database with the correct_option
-                $query = "INSERT INTO test_questions (question_text, category_id, correct_option, created_by, q_language) VALUES ($1, $2, $3, $4, $5) RETURNING id";
-                $result = pg_query_params($con, $query, array($text, $category, $correctOptionKey, $associatenumber, $language));
-                if (!$result) {
-                    throw new Exception("Error inserting question: " . pg_last_error($con));
-                }
+            $result = pg_query_params(
+                $con,
+                "INSERT INTO test_questions (question_text, category_id, correct_option, created_by, q_language)
+                 VALUES ($1, $2, $3, $4, $5) RETURNING id",
+                [$item['text'], $item['category'], $correctOptionKey, $associatenumber, $item['language']]
+            );
+            if (!$result) {
+                throw new Exception("Error inserting question: " . pg_last_error($con));
+            }
+            $questionId = pg_fetch_result($result, 0, 'id');
 
-                $questionId = pg_fetch_result($result, 0, 'id');
-
-                // Insert options into the database
-                foreach ($question['options'] as $key => $option) {
-                    $optionText = $option['text'];
-                    $optionKey = chr(64 + $key); // Converts 1, 2, 3... to A, B, C...
-
-                    $optionQuery = "INSERT INTO test_options (question_id, option_key, option_text) VALUES ($1, $2, $3)";
-                    $insertOptionResult = pg_query_params($con, $optionQuery, array($questionId, $optionKey, $optionText));
-
-                    if (!$insertOptionResult) {
-                        throw new Exception("Error inserting option: " . pg_last_error($con));
-                    }
+            foreach ($item['options'] as $pos => $optionText) {
+                $ok = pg_query_params(
+                    $con,
+                    "INSERT INTO test_options (question_id, option_key, option_text) VALUES ($1, $2, $3)",
+                    [$questionId, chr(65 + $pos), $optionText]
+                );
+                if (!$ok) {
+                    throw new Exception("Error inserting option: " . pg_last_error($con));
                 }
             }
+            $saved++;
         }
 
-        // Commit the transaction if all queries succeed
         pg_query($con, "COMMIT");
-
-        // Show success message
-        echo "<script>
-            alert('Questions have been saved.');
-            if (window.history.replaceState) {
-                window.history.replaceState(null, null, window.location.href);
-            }
-            window.location.reload();
-        </script>";
+        $_SESSION['qb_report'] = ['saved' => $saved, 'total' => count($items), 'skipped' => $skipped];
     } catch (Exception $e) {
-        // Rollback the transaction if any query fails
         pg_query($con, "ROLLBACK");
-
-        // Show error message
-        echo "<script>
-            alert('Error: " . addslashes($e->getMessage()) . "');
-        </script>";
+        $_SESSION['qb_report'] = ['error' => $e->getMessage()];
     }
+
+    // Post/Redirect/Get: prevents re-submission on refresh and lets us show the report
+    header("Location: " . $_SERVER['REQUEST_URI']);
+    exit;
+}
+
+// Read (and clear) the report from the previous submit
+$report = $_SESSION['qb_report'] ?? null;
+unset($_SESSION['qb_report']);
+
+/* ---------------------------------------------------------------------
+ * Small render helpers for the report
+ * --------------------------------------------------------------------- */
+function renderYourOptions(array $item)
+{
+    $html = '<ul class="list-unstyled mb-0">';
+    foreach ($item['options'] as $pos => $text) {
+        $isCorrect = ($item['correct_pos'] === $pos);
+        $html .= '<li>' . chr(65 + $pos) . ': ' . h($text)
+            . ($isCorrect ? ' <span class="text-success">(Correct)</span>' : '') . '</li>';
+    }
+    return $html . '</ul>';
+}
+
+function renderExistingOptions(array $dup)
+{
+    $html = '<ul class="list-unstyled mb-0">';
+    foreach ($dup['options'] as $o) {
+        $isCorrect = ($o['option_key'] === $dup['correct_option']);
+        $html .= '<li>' . h($o['option_key']) . ': ' . h($o['option_text'])
+            . ($isCorrect ? ' <span class="text-success">(Correct)</span>' : '') . '</li>';
+    }
+    return $html . '</ul>';
 }
 ?>
 <!DOCTYPE html>
@@ -111,7 +297,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <?php include 'includes/meta.php' ?>
-    
+
     <!-- Favicons -->
     <link href="../img/favicon.ico" rel="icon">
     <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.2.3/dist/css/bootstrap.min.css" rel="stylesheet" integrity="sha384-rbsA2VBKQhggwzxH7pPCaAqO46MgnOM80zW1RWuH61DGLwZJEdK2Kadq2F9CUG65" crossorigin="anonymous">
@@ -146,6 +332,65 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
                 <!-- Reports -->
                 <div class="col-12">
+
+                    <?php if ($report) : ?>
+                        <!-- ===== Result of the previous submit ===== -->
+                        <?php if (isset($report['error'])) : ?>
+                            <div class="alert alert-danger">
+                                <strong>Nothing was saved.</strong> <?php echo h($report['error']); ?>
+                            </div>
+                        <?php else : ?>
+                            <div class="alert alert-success">
+                                <strong><?php echo (int)$report['saved']; ?> of <?php echo (int)$report['total']; ?> question(s) saved.</strong>
+                            </div>
+
+                            <?php if (!empty($report['skipped'])) : ?>
+                                <div class="alert alert-warning mb-3">
+                                    <strong><?php echo count($report['skipped']); ?> question(s) were NOT saved because they are duplicates.</strong>
+                                    Compare them below. If one is not really a duplicate, change its text or options and add it again.
+                                </div>
+
+                                <?php foreach ($report['skipped'] as $item) : ?>
+                                    <div class="card border-warning mb-3">
+                                        <div class="card-header bg-warning-subtle">
+                                            Set <?php echo (int)$item['set']; ?>, Question <?php echo (int)$item['q']; ?>
+                                            &middot; Category: <?php echo h($item['category_name']); ?>
+                                            &middot; <?php echo h($item['language']); ?>
+                                        </div>
+                                        <div class="card-body">
+                                            <div class="row">
+                                                <div class="col-md-6">
+                                                    <h6 class="text-muted">You submitted (not saved)</h6>
+                                                    <p><?php echo nl2br(h($item['text'])); ?></p>
+                                                    <?php echo renderYourOptions($item); ?>
+                                                </div>
+                                                <div class="col-md-6 border-start">
+                                                    <?php if ($item['dup']['type'] === 'existing') : ?>
+                                                        <h6 class="text-muted">
+                                                            Already in question bank &middot; ID <?php echo (int)$item['dup']['id']; ?>
+                                                            <span class="badge <?php echo $item['dup']['is_active'] ? 'bg-success' : 'bg-secondary'; ?>">
+                                                                <?php echo $item['dup']['is_active'] ? 'Active' : 'Inactive'; ?>
+                                                            </span>
+                                                        </h6>
+                                                        <p><?php echo nl2br(h($item['dup']['question_text'])); ?></p>
+                                                        <?php echo renderExistingOptions($item['dup']); ?>
+                                                    <?php else : ?>
+                                                        <h6 class="text-muted">Repeated in this upload</h6>
+                                                        <p class="mb-0">
+                                                            Same as <strong>Set <?php echo (int)$item['dup']['ref_set']; ?>,
+                                                                Question <?php echo (int)$item['dup']['ref_q']; ?></strong>
+                                                            of this upload (that one was saved).
+                                                        </p>
+                                                    <?php endif; ?>
+                                                </div>
+                                            </div>
+                                        </div>
+                                    </div>
+                                <?php endforeach; ?>
+                            <?php endif; ?>
+                        <?php endif; ?>
+                    <?php endif; ?>
+
                     <div class="card">
 
                         <div class="card-body">
@@ -174,7 +419,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             <div class="modal-content">
                 <div class="modal-header">
                     <h5 class="modal-title" id="previewModalLabel">Preview Questions</h5>
-                    <!-- <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button> -->
                 </div>
                 <div class="modal-body" id="previewModalBody">
                     <!-- Preview content will be dynamically inserted here -->
@@ -191,20 +435,39 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.2.3/dist/js/bootstrap.bundle.min.js" integrity="sha384-kenU1KFdBIe4zVF0s0G1M5b4hcpxyD9F7jL+jjXkk+Q2h455rYXK/7HAuoJl+0I4" crossorigin="anonymous"></script>
 
     <!-- Template Main JS File -->
-      <script src="../assets_new/js/main.js"></script>
-  
+    <script src="../assets_new/js/main.js"></script>
+
     <script>
+        // Counters only ever go up, so element ids / field names never collide after removals
         let questionSetCount = 0;
+        const questionCounters = {}; // setId -> last question id used
+        const optionCounters = {}; // "setId-questionId" -> last option id used
+        let previewRefs = []; // [setIndex][questionIndex] -> {setEl, qEl}
         const categories = <?php echo json_encode($categories); ?>;
 
-        // Add new question set
+        function esc(s) {
+            return String(s).replace(/[&<>"']/g, c => ({
+                '&': '&amp;',
+                '<': '&lt;',
+                '>': '&gt;',
+                '"': '&quot;',
+                "'": '&#39;'
+            } [c]));
+        }
+
+        function nl2br(text) {
+            return text.replace(/\n/g, '<br>');
+        }
+
+        // ---------- Question sets ----------
         document.getElementById('addQuestionSetBtn').addEventListener('click', () => {
             questionSetCount++;
-            const categoryOptions = categories.map(category => `<option value="${category.id}">${category.name}</option>`).join('');
+            questionCounters[questionSetCount] = 0;
+            const categoryOptions = categories.map(category => `<option value="${category.id}">${esc(category.name)}</option>`).join('');
             const questionSetTemplate = `
             <div class="card mb-4" id="questionSet-${questionSetCount}">
                 <div class="card-header d-flex justify-content-between align-items-center">
-                    <span>Question Set ${questionSetCount}</span>
+                    <span>Question Set</span>
                     <button type="button" class="btn btn-danger btn-sm" onclick="removeQuestionSet(${questionSetCount})">Remove</button>
                 </div>
                 <div class="card-body">
@@ -232,299 +495,346 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         `;
             document.getElementById('questionSetsContainer').insertAdjacentHTML('beforeend', questionSetTemplate);
             addQuestion(questionSetCount); // Add the first question by default
-            toggleSaveButton(); // Check visibility
+            renumberSets();
+            toggleSaveButton();
         });
 
-        // Remove question set
-        function removeQuestionSet(questionSetId) {
-            // Remove the set
-            const setToRemove = document.getElementById(`questionSet-${questionSetId}`);
-            if (setToRemove) {
-                setToRemove.remove();
-            }
-
-            // Update the numbering for remaining sets (visual only)
-            const questionSetElements = document.querySelectorAll('#questionSetsContainer > .card');
-            questionSetElements.forEach((setElement, index) => {
-                const setHeader = setElement.querySelector('.card-header span');
-                if (setHeader) {
-                    setHeader.textContent = `Question Set ${index + 1}`; // Update the visual text
-                }
+        function renumberSets() {
+            document.querySelectorAll('#questionSetsContainer > .card').forEach((setElement, index) => {
+                const header = setElement.querySelector('.card-header span');
+                if (header) header.textContent = `Question Set ${index + 1}`;
             });
-
-            // Update the global questionSetCount
-            questionSetCount = questionSetElements.length;
-
-            toggleSaveButton(); // Check visibility
         }
 
-        // Add new question to a question set
-        function addQuestion(questionSetId) {
-            toggleSaveButton(); // Check visibility
+        function removeQuestionSet(questionSetId) {
+            const setToRemove = document.getElementById(`questionSet-${questionSetId}`);
+            if (setToRemove) setToRemove.remove();
+            renumberSets();
+            toggleSaveButton();
+        }
 
-            // Get the questions container for this set
+        // ---------- Questions ----------
+        function addQuestion(questionSetId) {
+            toggleSaveButton();
+
             const questionsContainer = document.getElementById(`questionsContainer-${questionSetId}`);
-            const questionCount = questionsContainer.querySelectorAll('.card.mb-4').length + 1; // Number of questions in this set + 1
+            questionCounters[questionSetId] = (questionCounters[questionSetId] || 0) + 1;
+            const questionId = questionCounters[questionSetId];
 
             const questionTemplate = `
-            <div class="card mb-4" id="question-${questionSetId}-${questionCount}">
+            <div class="card mb-4" id="question-${questionSetId}-${questionId}">
                 <div class="card-header d-flex justify-content-between align-items-center">
-                    <span>Question ${questionCount}</span>
-                    <button type="button" class="btn btn-danger btn-sm" onclick="removeQuestion(${questionSetId}, ${questionCount})">Remove</button>
+                    <span>Question</span>
+                    <button type="button" class="btn btn-danger btn-sm" onclick="removeQuestion(${questionSetId}, ${questionId})">Remove</button>
                 </div>
                 <div class="card-body">
                     <div class="mb-3">
-    <label for="questionText-${questionSetId}-${questionCount}" class="form-label">Question Text</label>
-    <textarea class="form-control" id="questionText-${questionSetId}-${questionCount}" 
-              name="questionSets[${questionSetId}][questions][${questionCount}][text]" 
-              placeholder="Enter the question" required rows="3"></textarea>
-</div>
+                        <label for="questionText-${questionSetId}-${questionId}" class="form-label">Question Text</label>
+                        <textarea class="form-control" id="questionText-${questionSetId}-${questionId}"
+                                  name="questionSets[${questionSetId}][questions][${questionId}][text]"
+                                  placeholder="Enter the question" required rows="3"></textarea>
+                    </div>
                     <div class="mb-3">
                         <label class="form-label">Options</label>
-                        <div id="optionsContainer-${questionSetId}-${questionCount}">
+                        <div id="optionsContainer-${questionSetId}-${questionId}">
                             <!-- Dynamic Options will be added here -->
                         </div>
-                        <button type="button" class="btn btn-secondary btn-sm mt-2" onclick="addOption(${questionSetId}, ${questionCount})">+ Add Option</button>
+                        <button type="button" class="btn btn-secondary btn-sm mt-2" onclick="addOption(${questionSetId}, ${questionId})">+ Add Option</button>
                     </div>
                 </div>
             </div>
         `;
             questionsContainer.insertAdjacentHTML('beforeend', questionTemplate);
-            addOption(questionSetId, questionCount); // Add the first option by default
+            addOption(questionSetId, questionId); // Add the first option by default
+            renumberQuestions(questionSetId);
         }
 
-        // Remove question
+        function renumberQuestions(questionSetId) {
+            const container = document.getElementById(`questionsContainer-${questionSetId}`);
+            if (!container) return;
+            container.querySelectorAll('.card.mb-4').forEach((el, index) => {
+                const header = el.querySelector('.card-header span');
+                if (header) header.textContent = `Question ${index + 1}`;
+            });
+        }
+
         function removeQuestion(questionSetId, questionId) {
-            // Find the questions container for this set
             const questionsContainer = document.getElementById(`questionsContainer-${questionSetId}`);
-            if (questionsContainer) {
-                const questionElements = questionsContainer.querySelectorAll('.card.mb-4');
+            if (!questionsContainer) return;
 
-                // Prevent deletion if this is the last question
-                if (questionElements.length === 1) {
-                    alert("A question set must have at least one question.");
-                    return;
-                }
-
-                // Remove the question
-                const questionToRemove = document.getElementById(`question-${questionSetId}-${questionId}`);
-                if (questionToRemove) {
-                    questionToRemove.remove();
-                }
-
-                // Renumber the remaining questions in the set (visual only)
-                const remainingQuestions = questionsContainer.querySelectorAll('.card.mb-4');
-                remainingQuestions.forEach((questionElement, index) => {
-                    const newQuestionId = index + 1;
-
-                    // Update the question number in the header (visual only)
-                    const questionHeader = questionElement.querySelector('.card-header span');
-                    if (questionHeader) {
-                        questionHeader.textContent = `Question ${newQuestionId}`;
-                    }
-                });
+            if (questionsContainer.querySelectorAll('.card.mb-4').length === 1) {
+                alert("A question set must have at least one question.");
+                return;
             }
+            const questionToRemove = document.getElementById(`question-${questionSetId}-${questionId}`);
+            if (questionToRemove) questionToRemove.remove();
 
-            toggleSaveButton(); // Check visibility
+            renumberQuestions(questionSetId);
+            toggleSaveButton();
         }
 
-        // Toggle visibility of the "Save Questions" button
         function toggleSaveButton() {
-            const questionSetsContainer = document.getElementById('questionSetsContainer');
-            const saveButton = document.getElementById('saveQuestionsBtn');
-            if (questionSetsContainer.children.length > 0) {
-                saveButton.style.display = 'inline-block'; // Show the button
-            } else {
-                saveButton.style.display = 'none'; // Hide the button
-            }
+            const hasSets = document.getElementById('questionSetsContainer').children.length > 0;
+            document.getElementById('saveQuestionsBtn').style.display = hasSets ? 'inline-block' : 'none';
         }
 
-        // Add new option to a question
+        // ---------- Options ----------
         function addOption(questionSetId, questionId) {
             const optionContainer = document.getElementById(`optionsContainer-${questionSetId}-${questionId}`);
-            const optionCount = optionContainer.childElementCount + 1;
+            const counterKey = `${questionSetId}-${questionId}`;
+            optionCounters[counterKey] = (optionCounters[counterKey] || 0) + 1;
+            const optionId = optionCounters[counterKey];
+            const position = optionContainer.querySelectorAll('.input-group.mb-2').length + 1;
+
             const optionTemplate = `
-            <div class="input-group mb-2" id="question-${questionSetId}-${questionId}-option-${optionCount}">
-                <input type="text" class="form-control" name="questionSets[${questionSetId}][questions][${questionId}][options][${optionCount}][text]" placeholder="Enter option ${optionCount}" required>
+            <div class="input-group mb-2" id="question-${questionSetId}-${questionId}-option-${optionId}">
+                <input type="text" class="form-control" name="questionSets[${questionSetId}][questions][${questionId}][options][${optionId}][text]" placeholder="Enter option ${position}" required>
                 <label class="input-group-text" style="cursor: pointer;">
-                    <input style="cursor: pointer;" type="radio" name="questionSets[${questionSetId}][questions][${questionId}][correct]" value="${optionCount}" required>
+                    <input style="cursor: pointer;" type="radio" name="questionSets[${questionSetId}][questions][${questionId}][correct]" value="${optionId}" required>
                 </label>
-                <button type="button" class="btn btn-danger btn-sm" onclick="removeOption(${questionSetId}, ${questionId}, ${optionCount})">Remove</button>
+                <button type="button" class="btn btn-danger btn-sm" onclick="removeOption(${questionSetId}, ${questionId}, ${optionId})">Remove</button>
             </div>
         `;
             optionContainer.insertAdjacentHTML('beforeend', optionTemplate);
         }
 
-        // Remove option
         function removeOption(questionSetId, questionId, optionId) {
             const optionContainer = document.getElementById(`optionsContainer-${questionSetId}-${questionId}`);
-            if (optionContainer) {
-                const optionElements = optionContainer.querySelectorAll('.input-group.mb-2');
+            if (!optionContainer) return;
 
-                // Prevent deletion if this is the last option
-                if (optionElements.length === 1) {
-                    alert("A question must have at least one option.");
-                    return;
-                }
-
-                // Remove the option
-                const optionToRemove = document.getElementById(`question-${questionSetId}-${questionId}-option-${optionId}`);
-                if (optionToRemove) {
-                    optionToRemove.remove();
-                }
-
-                // Renumber the remaining options (visual only)
-                const remainingOptions = optionContainer.querySelectorAll('.input-group.mb-2');
-                remainingOptions.forEach((optionElement, index) => {
-                    const newOptionId = index + 1;
-
-                    // Update the placeholder text (visual only)
-                    const optionTextInput = optionElement.querySelector('input[type="text"]');
-                    if (optionTextInput) {
-                        optionTextInput.placeholder = `Enter option ${newOptionId}`;
-                    }
-                });
+            if (optionContainer.querySelectorAll('.input-group.mb-2').length === 1) {
+                alert("A question must have at least one option.");
+                return;
             }
+            const optionToRemove = document.getElementById(`question-${questionSetId}-${questionId}-option-${optionId}`);
+            if (optionToRemove) optionToRemove.remove();
+
+            optionContainer.querySelectorAll('.input-group.mb-2').forEach((el, index) => {
+                const input = el.querySelector('input[type="text"]');
+                if (input) input.placeholder = `Enter option ${index + 1}`;
+            });
         }
 
-        // Form submission and validation
-        document.getElementById('questionsForm').addEventListener('submit', function(event) {
-            event.preventDefault(); // Prevent the form from submitting immediately
-
-            // Validate question sets
-            const questionSetElements = document.querySelectorAll('#questionSetsContainer > .card');
+        // ---------- Validation + reading the form ----------
+        function validateForm() {
             let isValid = true;
+            const setElements = document.querySelectorAll('#questionSetsContainer > .card');
 
-            questionSetElements.forEach((setElement) => {
-                const setId = setElement.id.split('-')[1]; // Extract the set ID from the element's ID
-                const questionsContainer = setElement.querySelector(`#questionsContainer-${setId}`);
-                const questionElements = questionsContainer?.querySelectorAll('.card.mb-4');
-
-                // Check if the set has at least one question
-                if (!questionElements || questionElements.length === 0) {
-                    alert(`Question Set ${setId} must have at least one question.`);
+            setElements.forEach((setElement, setIndex) => {
+                const questionElements = setElement.querySelectorAll('[id^="questionsContainer-"] > .card.mb-4');
+                if (questionElements.length === 0) {
+                    alert(`Question Set ${setIndex + 1} must have at least one question.`);
                     isValid = false;
                     return;
                 }
-
-                // Check if each question has at least one option
-                questionElements.forEach((questionElement) => {
-                    const optionElements = questionElement.querySelectorAll('.input-group.mb-2');
-                    if (optionElements.length === 0) {
-                        const questionId = questionElement.id.split('-')[2]; // Extract the question ID from the element's ID
-                        alert(`Question ${questionId} in Question Set ${setId} must have at least one option.`);
+                questionElements.forEach((questionElement, qIndex) => {
+                    if (questionElement.querySelectorAll('.input-group.mb-2').length === 0) {
+                        alert(`Question ${qIndex + 1} in Question Set ${setIndex + 1} must have at least one option.`);
                         isValid = false;
-                        return;
                     }
                 });
             });
+            return isValid;
+        }
 
-            // If validation fails, stop submission
-            if (!isValid) {
-                return;
-            }
-
-            // Proceed with capturing form data and showing the preview modal
-            const questionSets = [];
-            questionSetElements.forEach((setElement) => {
-                const setId = setElement.id.split('-')[1]; // Extract the set ID from the element's ID
+        function collectQuestionSets() {
+            const sets = [];
+            document.querySelectorAll('#questionSetsContainer > .card').forEach((setElement) => {
                 const category = setElement.querySelector('select[name$="[category]"]').value;
                 const language = setElement.querySelector('select[name$="[language]"]').value;
                 const questions = [];
 
-                const questionElements = setElement.querySelectorAll('.card.mb-4');
-                questionElements.forEach((questionElement) => {
-                    const questionText = questionElement.querySelector('textarea[name$="[text]"]').value;
+                setElement.querySelectorAll('[id^="questionsContainer-"] > .card.mb-4').forEach((questionElement) => {
+                    const text = questionElement.querySelector('textarea[name$="[text]"]').value;
                     const options = [];
-                    let correctOption = null;
+                    let correct = null;
 
-                    const optionElements = questionElement.querySelectorAll('.input-group.mb-2');
-                    optionElements.forEach((optionElement, oIndex) => {
-                        const optionText = optionElement.querySelector('input[type="text"]').value;
+                    questionElement.querySelectorAll('.input-group.mb-2').forEach((optionElement, oIndex) => {
                         const isCorrect = optionElement.querySelector('input[type="radio"]').checked;
-
                         options.push({
-                            text: optionText,
+                            text: optionElement.querySelector('input[type="text"]').value,
                             isCorrect: isCorrect
                         });
-
-                        if (isCorrect) {
-                            correctOption = oIndex + 1; // Correct option index (1-based)
-                        }
+                        if (isCorrect) correct = oIndex + 1;
                     });
 
                     questions.push({
-                        text: questionText,
-                        options: options,
-                        correct: correctOption
+                        text,
+                        options,
+                        correct,
+                        qEl: questionElement
                     });
                 });
 
-                questionSets.push({
-                    category: category,
-                    language: language,
-                    questions: questions
+                sets.push({
+                    category,
+                    language,
+                    questions,
+                    setEl: setElement
                 });
             });
+            return sets;
+        }
 
-            // Generate the preview content
-            let previewContent = '';
-            questionSets.forEach((set, setIndex) => {
-                const categoryName = categories.find(cat => cat.id == set.category).name;
-                previewContent += `<h5>Question Set ${setIndex + 1}</h5>`;
-                previewContent += `<p><strong>Category:</strong> ${categoryName}</p>`;
-                previewContent += `<p><strong>Language:</strong> ${set.language}</p>`;
+        // ---------- Preview with duplicate check ----------
+        const previewModalEl = document.getElementById('previewModal');
 
-                set.questions.forEach((question, qIndex) => {
-                    previewContent += `<div class="card mb-3">
-                    <div class="card-body">
-                        <h6>Question ${qIndex + 1}: ${nl2br(question.text)}</h6>
-                        <div class="options-list">`;
-
-                    question.options.forEach((option, oIndex) => {
-                        const optionLabel = String.fromCharCode(65 + oIndex); // Convert index to A, B, C, etc.
-                        previewContent += `<div class="option-item">
-                        ${optionLabel}: ${option.text} 
-                        ${option.isCorrect ? '<span class="text-success">(Correct)</span>' : ''}
-                    </div>`;
-                    });
-
-                    previewContent += `</div></div></div>`;
-                });
-            });
-
-            // Insert the preview content into the modal
-            document.getElementById('previewModalBody').innerHTML = previewContent;
-
-            // Show the modal
-            const previewModal = new bootstrap.Modal(document.getElementById('previewModal'));
-            previewModal.show();
+        document.getElementById('questionsForm').addEventListener('submit', function(event) {
+            event.preventDefault();
+            showPreview();
         });
 
-        // Handle the "Submit" button in the modal
+        async function showPreview() {
+            if (document.querySelectorAll('#questionSetsContainer > .card').length === 0) {
+                const inst = bootstrap.Modal.getInstance(previewModalEl);
+                if (inst) inst.hide();
+                return;
+            }
+            if (!validateForm()) return;
+
+            const sets = collectQuestionSets();
+            const saveBtn = document.getElementById('saveQuestionsBtn');
+            saveBtn.disabled = true;
+            saveBtn.textContent = 'Checking for duplicates...';
+
+            let dups = {};
+            let checkFailed = false;
+            try {
+                const fd = new FormData(document.getElementById('questionsForm'));
+                fd.append('action', 'check_duplicates');
+                const resp = await fetch(window.location.href, {
+                    method: 'POST',
+                    body: fd,
+                    credentials: 'same-origin'
+                });
+                if (!resp.ok) throw new Error('HTTP ' + resp.status);
+                const json = await resp.json();
+                dups = json.duplicates || {};
+            } catch (err) {
+                checkFailed = true; // the server still skips duplicates when you submit
+            } finally {
+                saveBtn.disabled = false;
+                saveBtn.textContent = 'Preview and Submit';
+            }
+
+            renderPreview(sets, dups, checkFailed);
+            bootstrap.Modal.getOrCreateInstance(previewModalEl).show();
+        }
+
+        function renderOptionsUser(question) {
+            return question.options.map((o, i) =>
+                `<div>${String.fromCharCode(65 + i)}: ${esc(o.text)} ${o.isCorrect ? '<span class="text-success">(Correct)</span>' : ''}</div>`
+            ).join('');
+        }
+
+        function renderOptionsExisting(dup) {
+            return dup.options.map(o =>
+                `<div>${esc(o.option_key)}: ${esc(o.option_text)} ${o.option_key === dup.correct_option ? '<span class="text-success">(Correct)</span>' : ''}</div>`
+            ).join('');
+        }
+
+        function renderPreview(sets, dups, checkFailed) {
+            previewRefs = sets.map(s => s.questions.map(q => ({
+                setEl: s.setEl,
+                qEl: q.qEl
+            })));
+
+            let total = 0,
+                dupCount = 0;
+            let html = '';
+
+            sets.forEach((set, si) => {
+                const cat = categories.find(c => c.id == set.category);
+                html += `<h5>Question Set ${si + 1}</h5>`;
+                html += `<p><strong>Category:</strong> ${esc(cat ? cat.name : '')} &nbsp; <strong>Language:</strong> ${esc(set.language)}</p>`;
+
+                set.questions.forEach((question, qi) => {
+                    total++;
+                    const dup = dups[`${si}-${qi}`];
+                    if (dup) dupCount++;
+
+                    html += `<div class="card mb-3 ${dup ? 'border-danger' : ''}"><div class="card-body">`;
+                    html += `<h6>Question ${qi + 1}: ${nl2br(esc(question.text))}
+                         ${dup ? '<span class="badge bg-danger ms-2">Duplicate - will NOT be submitted</span>' : ''}</h6>`;
+
+                    if (!dup) {
+                        html += `<div class="options-list">${renderOptionsUser(question)}</div>`;
+                    } else {
+                        html += `<div class="row mt-2">
+                        <div class="col-md-6">
+                            <div class="text-muted small mb-1">Your question</div>
+                            ${renderOptionsUser(question)}
+                        </div>
+                        <div class="col-md-6 border-start">`;
+                        if (dup.type === 'existing') {
+                            html += `<div class="text-muted small mb-1">Already in question bank &middot; ID ${dup.id}
+                                <span class="badge ${dup.is_active ? 'bg-success' : 'bg-secondary'}">${dup.is_active ? 'Active' : 'Inactive'}</span></div>
+                                <div class="mb-1">${nl2br(esc(dup.question_text))}</div>
+                                ${renderOptionsExisting(dup)}`;
+                        } else {
+                            html += `<div class="text-muted small mb-1">Repeated in this upload</div>
+                                Same as <strong>Set ${dup.ref_set}, Question ${dup.ref_q}</strong> of this upload.`;
+                        }
+                        html += `</div></div>
+                        <button type="button" class="btn btn-outline-danger btn-sm mt-3" onclick="removeFromUpload(${si}, ${qi})">
+                            Remove this question from the upload
+                        </button>`;
+                    }
+                    html += `</div></div>`;
+                });
+            });
+
+            const newCount = total - dupCount;
+            let summary = '';
+            if (checkFailed) {
+                summary = `<div class="alert alert-secondary">Could not check for duplicates right now. Duplicates (if any) are still skipped automatically when you submit.</div>`;
+            } else if (dupCount > 0) {
+                summary = `<div class="alert alert-warning"><strong>${dupCount} of ${total} question(s) are duplicates and will NOT be submitted.</strong>
+                       ${newCount > 0 ? `The other ${newCount} will be submitted.` : 'Nothing new to submit.'}
+                       You can remove the duplicates below, or just submit and the duplicates will be skipped.</div>`;
+            } else {
+                summary = `<div class="alert alert-success">No duplicates found. ${total} question(s) will be submitted.</div>`;
+            }
+
+            document.getElementById('previewModalBody').innerHTML = summary + html;
+
+            const confirmBtn = document.getElementById('confirmSubmitBtn');
+            confirmBtn.disabled = (!checkFailed && newCount === 0);
+            confirmBtn.textContent = checkFailed ? 'Submit' : `Submit ${newCount} new question(s)`;
+        }
+
+        // Remove a duplicate question from the form, then refresh the preview
+        function removeFromUpload(si, qi) {
+            const ref = previewRefs[si] && previewRefs[si][qi];
+            if (!ref) return;
+
+            const setId = ref.setEl.id.split('-')[1];
+            const questionId = ref.qEl.id.split('-')[2];
+            const questionsInSet = ref.setEl.querySelectorAll('[id^="questionsContainer-"] > .card.mb-4').length;
+
+            if (questionsInSet <= 1) {
+                removeQuestionSet(setId); // last question in the set -> remove the whole set
+            } else {
+                removeQuestion(setId, questionId);
+            }
+            showPreview();
+        }
+
+        // ---------- Final submit from the modal ----------
         document.getElementById('confirmSubmitBtn').addEventListener('click', function(event) {
-            // Prevent the default form submission (if needed)
             event.preventDefault();
 
-            // Disable both buttons
             document.getElementById('backAndEditButton').disabled = true;
             document.getElementById('confirmSubmitBtn').disabled = true;
 
-            // Change the text of the Submit button to "Submitting..." and add a spinner
-            const submitButton = document.getElementById('confirmSubmitBtn');
-            submitButton.innerHTML = `
-        <span class="spinner-border spinner-border-sm" role="status" aria-hidden="true"></span>
-        Submitting...
-    `;
+            document.getElementById('confirmSubmitBtn').innerHTML = `
+                <span class="spinner-border spinner-border-sm" role="status" aria-hidden="true"></span>
+                Submitting...
+            `;
 
-            // Submit the form programmatically
+            // Plain form post; the server skips duplicates and shows a report afterwards
             document.getElementById('questionsForm').submit();
         });
-    </script>
-    <script>
-        function nl2br(text) {
-            return text.replace(/\n/g, '<br>');
-        }
     </script>
 </body>
 

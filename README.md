@@ -88,3 +88,30 @@ For API add - for local use add it in .env file under services and update docker
 For production - update publish.yml file as well under service and update in git under code>settings > Security> Secrets and variables and update key there.
 
 cd D:\RSSILogin\app - our composer is here.
+
+
+SELECT
+    q.id AS question_id,
+    q.question_text AS question,
+    q.q_language,
+    jsonb_agg(
+        jsonb_build_object(
+            'option_key', o.option_key,
+            'option_text', o.option_text
+        )
+        ORDER BY o.option_key
+    ) FILTER (WHERE o.id IS NOT NULL) AS options,
+    q.correct_option,
+    MAX(o.option_text) FILTER (
+        WHERE o.option_key = q.correct_option
+    ) AS correct_answer
+FROM test_questions q
+LEFT JOIN test_options o
+    ON o.question_id = q.id
+WHERE q.is_active = TRUE
+GROUP BY
+    q.id,
+    q.question_text,
+    q.q_language,
+    q.correct_option
+ORDER BY q.id;
