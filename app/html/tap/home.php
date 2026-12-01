@@ -118,7 +118,8 @@ if (!function_exists('makeClickableLinks')) {
 <html lang="en">
 
 <head>
-    <!-- Google tag (gtag.js) -->
+
+    <!-- Google Ads Tracking -->
     <script async src="https://www.googletagmanager.com/gtag/js?id=AW-11316670180"></script>
     <script>
         window.dataLayer = window.dataLayer || [];
@@ -127,30 +128,101 @@ if (!function_exists('makeClickableLinks')) {
             dataLayer.push(arguments);
         }
         gtag('js', new Date());
-
         gtag('config', 'AW-11316670180');
     </script>
+
+    <!-- Essential Meta Tags -->
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#ffffff">
 
-    <title>Home</title>
+    <!-- Primary SEO -->
+    <title>Online Mock Tests & Competitive Exam Preparation | RSSI</title>
+
+    <meta name="description" content="Prepare for UPSC, SSC, Banking, Railway, Defence, Government Jobs, IT Placements and AI Certifications with online mock tests, MCQs and practice exams at RSSI.">
+
+    <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1">
+
+    <link rel="canonical" href="https://www.rssi.in/">
+
+    <meta name="author" content="Rina Shiksha Sahayak Foundation">
+
+    <meta name="language" content="English">
+
+    <!-- Open Graph / Facebook / LinkedIn -->
+    <meta property="og:type" content="website">
+    <meta property="og:site_name" content="RSSI">
+    <meta property="og:locale" content="en_IN">
+    <meta property="og:url" content="https://www.rssi.in/">
+    <meta property="og:title" content="RSSI – Online Mock Tests & Competitive Exam Preparation">
+    <meta property="og:description" content="Your preparation destination for Indian Government Exams, Banking, SSC, Railways, IT Company Recruitment, Coding Tests and Artificial Intelligence Certifications.">
+    <meta property="og:image" content="https://www.rssi.in/img/og_banner.png">
+    <meta property="og:image:alt" content="RSSI Online Examination and Competitive Exam Preparation Platform">
+
+    <!-- Twitter / X -->
+    <meta name="twitter:card" content="summary_large_image">
+    <meta name="twitter:title" content="RSSI – Online Mock Tests & Competitive Exam Preparation">
+    <meta name="twitter:description" content="Prepare for Government Jobs, Bank PO, SSC, Railway, IT Placements, Coding Assessments and AI Certifications with RSSI.">
+    <meta name="twitter:image" content="https://www.rssi.in/img/og_banner.png">
+
+    <!-- Structured Data: Organization + Website -->
+    <script type="application/ld+json">
+        {
+            "@context": "https://schema.org",
+            "@graph": [{
+                    "@type": "Organization",
+                    "@id": "https://www.rssi.in/#organization",
+                    "name": "Rina Shiksha Sahayak Foundation",
+                    "alternateName": "RSSI",
+                    "url": "https://www.rssi.in/",
+                    "logo": {
+                        "@type": "ImageObject",
+                        "url": "https://www.rssi.in/img/logo.png"
+                    }
+                },
+                {
+                    "@type": "WebSite",
+                    "@id": "https://www.rssi.in/#website",
+                    "url": "https://www.rssi.in/",
+                    "name": "RSSI Online Exam Preparation",
+                    "alternateName": "RSSI",
+                    "description": "Online mock tests, competitive examination preparation, government job practice tests, private sector recruitment assessments, IT placement tests and AI learning assessments.",
+                    "publisher": {
+                        "@id": "https://www.rssi.in/#organization"
+                    },
+                    "inLanguage": "en-IN"
+                }
+            ]
+        }
+    </script>
 
     <!-- Favicons -->
-    <link href="../img/favicon.ico" rel="icon">
-    <!-- Vendor CSS Files -->
-    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.2.3/dist/css/bootstrap.min.css" rel="stylesheet" integrity="sha384-rbsA2VBKQhggwzxH7pPCaAqO46MgnOM80zW1RWuH61DGLwZJEdK2Kadq2F9CUG65" crossorigin="anonymous">
+    <link href="/img/favicon.ico" rel="icon">
+    <link href="/img/apple-touch-icon.png" rel="apple-touch-icon">
+
+    <!-- Performance: Preconnect to CDN -->
+    <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
+
+    <!-- Vendor CSS -->
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.2.3/dist/css/bootstrap.min.css" rel="stylesheet"
+        integrity="sha384-rbsA2VBKQhggwzxH7pPCaAqO46MgnOM80z1W1RWuH61DGLwZJEdK2Kadq2F9CUG65"
+        crossorigin="anonymous">
+
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css">
 
-    <!-- Template Main CSS File -->
-    <link href="../assets_new/css/style.css?v=1.1.0" rel="stylesheet">
+    <!-- Main CSS -->
+    <link href="/assets_new/css/style.css?v=1.1.0" rel="stylesheet">
 
-    <script src="https://cdn.jsdelivr.net/gh/manucaralmo/GlowCookies@3.0.1/src/glowCookies.min.js"></script>
-    <!-- Glow Cookies v3.0.1 -->
+    <!-- Cookie Consent -->
+    <script defer src="https://cdn.jsdelivr.net/gh/manucaralmo/GlowCookies@3.0.1/src/glowCookies.min.js"></script>
     <script>
-        glowCookies.start('en', {
-            analytics: 'G-S25QWTFJ2S',
-            //facebookPixel: '',
-            policyLink: 'https://www.rssi.in/disclaimer'
+        window.addEventListener('load', function() {
+            if (typeof glowCookies === 'function') {
+                glowCookies.start('en', {
+                    analytics: 'G-S25QWTFJ2S',
+                    policyLink: 'https://www.rssi.in/disclaimer'
+                });
+            }
         });
     </script>
     <style>
