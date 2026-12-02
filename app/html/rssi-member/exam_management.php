@@ -68,9 +68,11 @@ if ($_SERVER["REQUEST_METHOD"] === "POST" && isset($_POST['bulk_update'])) {
 
     // Yes / No flags (stored the same way as the single-exam form: 'true' / 'false')
     $flagFields = [
-        'bulk_show_answer'   => ['show_answer', 'show answers'],
-        'bulk_is_restricted' => ['is_restricted', 'restricted'],
-        'bulk_is_paid'       => ['is_paid', 'paid'],
+        'bulk_show_answer'             => ['show_answer', 'show answers'],
+        'bulk_is_restricted'           => ['is_restricted', 'restricted'],
+        'bulk_is_paid'                 => ['is_paid', 'paid'],
+        'bulk_section_wise'            => ['section_wise', 'section-wise'],
+        'bulk_is_certification_course' => ['is_certification_course', 'certification course'],
     ];
     foreach ($flagFields as $post => $info) {
         $v = $_POST[$post] ?? '';
@@ -91,6 +93,21 @@ if ($_SERVER["REQUEST_METHOD"] === "POST" && isset($_POST['bulk_update'])) {
         $params[] = $dur;
         $sets[] = 'total_duration = $' . count($params);
         $labels[] = 'duration';
+    }
+
+    // Mastery Score (set numeric value or explicitly clear to NULL)
+    $clearMastery = isset($_POST['bulk_clear_mastery_score']) && $_POST['bulk_clear_mastery_score'] === '1';
+    $msRaw = trim((string)($_POST['bulk_mastery_score'] ?? ''));
+    if ($clearMastery) {
+        $sets[] = 'mastery_score = NULL';
+        $labels[] = 'mastery score (cleared)';
+    } elseif ($msRaw !== '') {
+        if (!is_numeric($msRaw) || (float)$msRaw < 0 || (float)$msRaw > 999.99) {
+            examFlash('danger', 'Mastery score must be between 0 and 999.99.');
+        }
+        $params[] = number_format((float)$msRaw, 2, '.', '');
+        $sets[] = 'mastery_score = $' . count($params);
+        $labels[] = 'mastery score';
     }
 
     // Languages (replace); only values that really exist in the question bank are accepted
@@ -130,7 +147,8 @@ unset($_SESSION['exam_flash']);
 <?php
 // Fetch exams with their exam master + exam group, and category question counts
 $query = "
-    SELECT te.id AS exam_id, te.name AS exam_name, te.total_questions, te.total_duration, te.is_active, te.created_at, te.language, te.show_answer, te.is_restricted, te.is_paid, te.course_id,
+    SELECT te.id AS exam_id, te.name AS exam_name, te.total_questions, te.total_duration, te.is_active, te.created_at, te.language,
+           te.show_answer, te.is_restricted, te.is_paid, te.section_wise, te.mastery_score, te.is_certification_course, te.course_id,
            tem.id AS exam_master_id, tem.exam_name AS master_name,
            teg.id AS group_id, teg.group_name,
            STRING_AGG(tc.name, ', ') AS categories, 
@@ -268,6 +286,19 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && !isset($_POST['delete_exam'])) {
     $show_answer = isset($_POST['show_answer']) && $_POST['show_answer'] == '1' ? 'true' : 'false';
     $is_restricted = isset($_POST['is_restricted']) && $_POST['is_restricted'] == '1' ? 'true' : 'false';
     $is_paid = isset($_POST['is_paid']) && $_POST['is_paid'] == '1' ? 'true' : 'false';
+    $section_wise = isset($_POST['section_wise']) && $_POST['section_wise'] == '1' ? 'true' : 'false';
+    $is_certification_course = isset($_POST['is_certification_course']) && $_POST['is_certification_course'] == '1' ? 'true' : 'false';
+
+    // Handle optional mastery_score (NUMERIC(5,2), NULL when blank)
+    $masteryRaw = trim((string)($_POST['mastery_score'] ?? ''));
+    if ($masteryRaw === '') {
+        $mastery_score = null;
+    } else {
+        if (!is_numeric($masteryRaw) || (float)$masteryRaw < 0 || (float)$masteryRaw > 999.99) {
+            die("Mastery score must be a valid number between 0 and 999.99.");
+        }
+        $mastery_score = number_format((float)$masteryRaw, 2, '.', '');
+    }
 
     if ($id) {
         // Update existing exam
@@ -284,6 +315,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && !isset($_POST['delete_exam'])) {
                 is_paid = $8,
                 course_id = $10,
                 exam_master_id = $11,
+                section_wise = $12,
+                mastery_score = $13,
+                is_certification_course = $14,
                 created_at = CURRENT_TIMESTAMP
             WHERE id = $9
         ";
@@ -299,7 +333,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && !isset($_POST['delete_exam'])) {
             $is_paid,
             $id,
             $courseId,
-            $examMasterId
+            $examMasterId,
+            $section_wise,
+            $mastery_score,
+            $is_certification_course
         ]);
 
         if (!$updateExamResult) {
@@ -323,9 +360,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && !isset($_POST['delete_exam'])) {
                 is_paid, 
                 created_at,
                 course_id,
-                exam_master_id
+                exam_master_id,
+                section_wise,
+                mastery_score,
+                is_certification_course
             )
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, CURRENT_TIMESTAMP, $9, $10)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, CURRENT_TIMESTAMP, $9, $10, $11, $12, $13)
             RETURNING id
         ";
 
@@ -339,7 +379,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && !isset($_POST['delete_exam'])) {
             $is_restricted,
             $is_paid,
             $courseId,
-            $examMasterId
+            $examMasterId,
+            $section_wise,
+            $mastery_score,
+            $is_certification_course
         ]);
 
         if (!$insertExamResult) {
@@ -523,6 +566,22 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && !isset($_POST['delete_exam'])) {
                                                 <option value="false">No</option>
                                             </select>
                                         </div>
+                                        <div class="col-6 col-md-3">
+                                            <label class="form-label" for="fSectionWise">Section-wise</label>
+                                            <select id="fSectionWise" class="form-select form-select-sm">
+                                                <option value="">All</option>
+                                                <option value="true">Yes</option>
+                                                <option value="false">No</option>
+                                            </select>
+                                        </div>
+                                        <div class="col-6 col-md-3">
+                                            <label class="form-label" for="fCertification">Certification Course</label>
+                                            <select id="fCertification" class="form-select form-select-sm">
+                                                <option value="">All</option>
+                                                <option value="true">Yes</option>
+                                                <option value="false">No</option>
+                                            </select>
+                                        </div>
                                     </div>
                                     <div class="text-end mt-2">
                                         <button type="button" class="btn btn-outline-secondary btn-sm" id="clearFiltersBtn">Clear filters</button>
@@ -572,12 +631,19 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && !isset($_POST['delete_exam'])) {
                                                 <th>Show Ans.</th>
                                                 <th>Res.</th>
                                                 <th>Paid</th>
+                                                <th>Section-wise</th>
+                                                <th>Mastery Score</th>
+                                                <th>Certification</th>
                                                 <th>Created At</th>
                                                 <th>Actions</th>
                                             </tr>
                                         </thead>
                                         <tbody>
-                                            <?php while ($row = pg_fetch_assoc($result)): ?>
+                                            <?php while ($row = pg_fetch_assoc($result)):
+                                                $msDisplay = ($row['mastery_score'] !== null && $row['mastery_score'] !== '')
+                                                    ? rtrim(rtrim(number_format((float)$row['mastery_score'], 2, '.', ''), '0'), '.')
+                                                    : '';
+                                            ?>
                                                 <tr data-group-id="<?= htmlspecialchars($row['group_id'] ?? '') ?>"
                                                     data-master-id="<?= htmlspecialchars($row['exam_master_id'] ?? '') ?>"
                                                     data-category-ids="<?= htmlspecialchars($row['category_ids'] ?? '') ?>"
@@ -585,7 +651,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && !isset($_POST['delete_exam'])) {
                                                     data-status="<?= $row['is_active'] === 't' ? 'true' : 'false' ?>"
                                                     data-paid="<?= $row['is_paid'] === 't' ? 'true' : 'false' ?>"
                                                     data-restricted="<?= $row['is_restricted'] === 't' ? 'true' : 'false' ?>"
-                                                    data-show-answer-flag="<?= $row['show_answer'] === 't' ? 'true' : 'false' ?>">
+                                                    data-show-answer-flag="<?= $row['show_answer'] === 't' ? 'true' : 'false' ?>"
+                                                    data-section-wise="<?= $row['section_wise'] === 't' ? 'true' : 'false' ?>"
+                                                    data-certification="<?= $row['is_certification_course'] === 't' ? 'true' : 'false' ?>">
                                                     <td><input type="checkbox" class="form-check-input row-check" value="<?= $row['exam_id'] ?>"></td>
                                                     <td><?= $row['exam_id'] ?></td>
                                                     <td><?= $row['course_id'] ?></td>
@@ -600,6 +668,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && !isset($_POST['delete_exam'])) {
                                                     <td><?= $row['show_answer'] ?></td>
                                                     <td><?= $row['is_restricted'] ?></td>
                                                     <td><?= $row['is_paid'] ?></td>
+                                                    <td><?= $row['section_wise'] === 't' ? 'Yes' : 'No' ?></td>
+                                                    <td><?= $msDisplay !== '' ? htmlspecialchars($msDisplay) : '<span class="text-muted">-</span>' ?></td>
+                                                    <td><?= $row['is_certification_course'] === 't' ? 'Yes' : 'No' ?></td>
                                                     <td><?= date("d/m/Y h:i A", strtotime($row['created_at'])) ?></td>
                                                     <td>
                                                         <button class="btn btn-warning btn-sm me-2 edit-exam"
@@ -616,7 +687,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && !isset($_POST['delete_exam'])) {
                                                             data-language="<?= htmlspecialchars($row['language'] ?? '') ?>"
                                                             data-show-answer="<?= $row['show_answer'] === 't' ? 'true' : 'false' ?>"
                                                             data-is-restricted="<?= $row['is_restricted'] === 't' ? 'true' : 'false' ?>"
-                                                            data-is-paid="<?= $row['is_paid'] === 't' ? 'true' : 'false' ?>">
+                                                            data-is-paid="<?= $row['is_paid'] === 't' ? 'true' : 'false' ?>"
+                                                            data-section-wise="<?= $row['section_wise'] === 't' ? 'true' : 'false' ?>"
+                                                            data-mastery-score="<?= htmlspecialchars($msDisplay) ?>"
+                                                            data-is-certification-course="<?= $row['is_certification_course'] === 't' ? 'true' : 'false' ?>">
                                                             Edit
                                                         </button>
 
@@ -704,6 +778,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && !isset($_POST['delete_exam'])) {
                 if (rs && ds.restricted !== rs) return false;
                 const sa = $('#fShowAnswer').val();
                 if (sa && ds.showAnswerFlag !== sa) return false;
+                const sw = $('#fSectionWise').val();
+                if (sw && ds.sectionWise !== sw) return false;
+                const ct = $('#fCertification').val();
+                if (ct && ds.certification !== ct) return false;
 
                 return true;
             });
@@ -712,7 +790,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && !isset($_POST['delete_exam'])) {
                 "order": [], // Disable initial sorting
                 "pageLength": 25,
                 "columnDefs": [{
-                    targets: [0, 15], // checkbox + actions columns
+                    targets: [0, -1], // checkbox + actions columns
                     orderable: false,
                     searchable: false
                 }]
@@ -761,11 +839,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && !isset($_POST['delete_exam'])) {
                 buildMasterFilter();
                 table.draw();
             });
-            $('#fMaster, #fCategory, #fLanguage, #fStatus, #fPaid, #fRestricted, #fShowAnswer').on('change', function() {
+            $('#fMaster, #fCategory, #fLanguage, #fStatus, #fPaid, #fRestricted, #fShowAnswer, #fSectionWise, #fCertification').on('change', function() {
                 table.draw();
             });
             $('#clearFiltersBtn').on('click', function() {
-                $('#fGroup, #fMaster, #fCategory, #fLanguage, #fStatus, #fPaid, #fRestricted, #fShowAnswer').val('');
+                $('#fGroup, #fMaster, #fCategory, #fLanguage, #fStatus, #fPaid, #fRestricted, #fShowAnswer, #fSectionWise, #fCertification').val('');
                 buildMasterFilter();
                 table.search('').draw();
             });
@@ -881,6 +959,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && !isset($_POST['delete_exam'])) {
             const bulkForm = document.getElementById('bulkForm');
             const bulkGroup = document.getElementById('bulkGroup');
             const bulkMaster = document.getElementById('bulkMaster');
+            const bulkMasteryInput = document.getElementById('bulkMasteryScore');
+            const bulkClearMastery = document.getElementById('bulkClearMastery');
+
+            bulkClearMastery.addEventListener('change', function() {
+                bulkMasteryInput.disabled = this.checked;
+                if (this.checked) bulkMasteryInput.value = '';
+            });
 
             function buildBulkGroups() {
                 bulkGroup.innerHTML = '';
@@ -900,6 +985,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && !isset($_POST['delete_exam'])) {
             document.getElementById('bulkUpdateBtn').addEventListener('click', function() {
                 if (!selected.size) return;
                 bulkForm.reset();
+                bulkMasteryInput.disabled = false;
                 buildBulkGroups();
                 buildBulkMasters();
                 document.getElementById('bulkSubmitBtn').disabled = false;
@@ -930,8 +1016,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && !isset($_POST['delete_exam'])) {
                 pick('bulkShowAnswer', 'Show answers');
                 pick('bulkRestricted', 'Restricted');
                 pick('bulkPaid', 'Paid');
+                pick('bulkSectionWise', 'Section-wise');
+                pick('bulkCertification', 'Certification course');
                 const dur = document.getElementById('bulkDuration').value.trim();
                 if (dur !== '') changes.push('Duration: ' + dur + ' min');
+                if (bulkClearMastery.checked) {
+                    changes.push('Mastery score: Clear (NULL)');
+                } else {
+                    const ms = bulkMasteryInput.value.trim();
+                    if (ms !== '') changes.push('Mastery score: ' + ms);
+                }
                 const langs = Array.from(document.getElementById('bulkLanguage').selectedOptions).map(o => o.value);
                 if (langs.length) changes.push('Language: ' + langs.join(', '));
 
@@ -1026,6 +1120,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && !isset($_POST['delete_exam'])) {
                             <input type="number" class="form-control" id="totalDuration" name="total_duration" required>
                         </div>
 
+                        <!-- Mastery Score -->
+                        <div class="mb-3">
+                            <label for="masteryScore" class="form-label">Mastery Score</label>
+                            <input type="number" step="0.01" min="0" max="999.99" class="form-control" id="masteryScore" name="mastery_score" placeholder="Leave blank if not required">
+                            <div class="form-text">Minimum percentage required to pass or earn certification (optional).</div>
+                        </div>
+
                         <!-- Categories -->
                         <div class="mb-3">
                             <label for="categories" class="form-label">Categories</label>
@@ -1086,6 +1187,18 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && !isset($_POST['delete_exam'])) {
                         <div class="mb-3 form-check">
                             <input type="checkbox" class="form-check-input" id="isPaid" name="is_paid" value='1'>
                             <label class="form-check-label" for="isPaid">Paid Exam</label>
+                        </div>
+
+                        <!-- Section-wise (Boolean) -->
+                        <div class="mb-3 form-check">
+                            <input type="checkbox" class="form-check-input" id="sectionWise" name="section_wise" value='1'>
+                            <label class="form-check-label" for="sectionWise">Section-wise Exam</label>
+                        </div>
+
+                        <!-- Is Certification Course (Boolean) -->
+                        <div class="mb-3 form-check">
+                            <input type="checkbox" class="form-check-input" id="isCertificationCourse" name="is_certification_course" value='1'>
+                            <label class="form-check-label" for="isCertificationCourse">Certification Course</label>
                         </div>
                     </div>
 
@@ -1169,6 +1282,31 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && !isset($_POST['delete_exam'])) {
                                     <option value="1">Yes</option>
                                     <option value="0">No</option>
                                 </select>
+                            </div>
+
+                            <div class="col-md-4">
+                                <label for="bulkSectionWise" class="form-label">Section-wise Exam</label>
+                                <select id="bulkSectionWise" name="bulk_section_wise" class="form-select">
+                                    <option value="">- No change -</option>
+                                    <option value="1">Yes</option>
+                                    <option value="0">No</option>
+                                </select>
+                            </div>
+                            <div class="col-md-4">
+                                <label for="bulkCertification" class="form-label">Certification Course</label>
+                                <select id="bulkCertification" name="bulk_is_certification_course" class="form-select">
+                                    <option value="">- No change -</option>
+                                    <option value="1">Yes</option>
+                                    <option value="0">No</option>
+                                </select>
+                            </div>
+                            <div class="col-md-4">
+                                <label for="bulkMasteryScore" class="form-label">Mastery Score</label>
+                                <input type="number" step="0.01" min="0" max="999.99" id="bulkMasteryScore" name="bulk_mastery_score" class="form-control" placeholder="Leave blank for no change">
+                                <div class="form-check mt-1">
+                                    <input class="form-check-input" type="checkbox" id="bulkClearMastery" name="bulk_clear_mastery_score" value="1">
+                                    <label class="form-check-label small" for="bulkClearMastery">Clear mastery score (NULL)</label>
+                                </div>
                             </div>
 
                             <div class="col-12">
@@ -1333,6 +1471,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && !isset($_POST['delete_exam'])) {
                     const showAnswer = this.dataset.showAnswer === 'true';
                     const isRestricted = this.dataset.isRestricted === 'true';
                     const isPaid = this.dataset.isPaid === 'true';
+                    const sectionWise = this.dataset.sectionWise === 'true';
+                    const masteryScore = this.dataset.masteryScore || '';
+                    const isCertificationCourse = this.dataset.isCertificationCourse === 'true';
 
                     // Get selected categories and question counts
                     const selectedCategories = this.dataset.categories.split(',').map(category => category.trim());
@@ -1347,6 +1488,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && !isset($_POST['delete_exam'])) {
                     document.getElementById('courseId').value = courseId;
                     document.getElementById('totalQuestions').value = totalQuestions;
                     document.getElementById('totalDuration').value = totalDuration;
+                    document.getElementById('masteryScore').value = masteryScore;
                     document.getElementById('status').value = status === 'true' ? 'true' : 'false';
 
                     // Set group + exam master selections
@@ -1363,6 +1505,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && !isset($_POST['delete_exam'])) {
                     document.getElementById('showAnswer').checked = showAnswer;
                     document.getElementById('isRestricted').checked = isRestricted;
                     document.getElementById('isPaid').checked = isPaid;
+                    document.getElementById('sectionWise').checked = sectionWise;
+                    document.getElementById('isCertificationCourse').checked = isCertificationCourse;
 
                     // Set category selections
                     for (let option of categoriesSelect.options) {

@@ -115,7 +115,8 @@ GROUP BY
     q.q_language,
     q.correct_option
 ORDER BY q.id;
-<-- Delete incorrect Test-->
+
+<!-- Delete incorrect Test-->
 
 WITH target_exams AS MATERIALIZED (
     SELECT id
@@ -143,3 +144,20 @@ SELECT
     (SELECT COUNT(*) FROM deleted_answers) AS deleted_answers,
     (SELECT COUNT(*) FROM deleted_sessions) AS deleted_sessions,
     (SELECT COUNT(*) FROM deleted_exams) AS deleted_exams;
+
+
+    <!--Delete question along with options !>
+
+    BEGIN;
+
+DELETE FROM test_options
+WHERE question_id IN (
+    SELECT id
+    FROM test_questions
+    WHERE category_id IN (45, 46, 47, 48)
+);
+
+DELETE FROM test_questions
+WHERE category_id IN (45, 46, 47, 48);
+
+COMMIT;
