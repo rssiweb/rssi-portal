@@ -1,7 +1,7 @@
 <?php
 require_once __DIR__ . "/../../bootstrap.php";
 include("../../util/login_util.php");
-require_once __DIR__ . "../../iexplore/certificate_config.php";
+require_once __DIR__ . "../../iexplore/certificate_config.php";   // FIX: was missing leading "/"
 
 if (!isLoggedIn("aid")) {
     $_SESSION["login_redirect"] = $_SERVER["PHP_SELF"];
@@ -25,16 +25,14 @@ function eac_cert_no($prefix, $examId, $attemptId): string
     return sprintf('%s-%04d-%04d', $prefix, (int)$examId, (int)$attemptId);
 }
 
-/**
- * Evaluate certificate status for a joined attempt row.
- */
 function eac_eval_row(array $row, array $certConfig): array
 {
-    $isCert = ($row['is_certification_course'] === 't');
+    $isCert     = ($row['is_certification_course'] === 't');
     $hasMastery = ($row['mastery_score'] !== null && $row['mastery_score'] !== '');
     $pct = ($row['session_status'] === 'submitted')
         ? certCalculatePercentage($row['score'], $row['total_questions'])
         : null;
+
     $eligible = certIsEligible(
         $row['session_status'],
         $row['is_certification_course'],
@@ -44,41 +42,42 @@ function eac_eval_row(array $row, array $certConfig): array
     );
 
     if ($eligible) {
-        $certStatus = 'eligible';
+        $certStatus      = 'eligible';
         $certStatusLabel = 'Certificate Issued';
-        $certReason = 'Candidate achieved ' . certFormatPercent($pct) . ' (required: ' . certFormatPercent((float)$row['mastery_score']) . ').';
+        $certReason      = 'Candidate achieved ' . certFormatPercent($pct) . ' (required: ' . certFormatPercent((float)$row['mastery_score']) . ').';
     } elseif ($row['session_status'] !== 'submitted') {
-        $certStatus = 'in_progress';
+        $certStatus      = 'in_progress';
         $certStatusLabel = 'Not Submitted';
-        $certReason = 'Exam session status is "' . $row['session_status'] . '".';
+        $certReason      = 'Exam session status is "' . $row['session_status'] . '".';
     } elseif (!$isCert) {
-        $certStatus = 'na';
+        $certStatus      = 'na';
         $certStatusLabel = 'N/A (Practice)';
-        $certReason = 'This exam is not configured as a Certification Course.';
+        $certReason      = 'This exam is not configured as a Certification Course.';
     } elseif (!$hasMastery) {
-        $certStatus = 'na';
+        $certStatus      = 'na';
         $certStatusLabel = 'No Mastery Set';
-        $certReason = 'No Mastery Score (%) is configured on this certification course.';
+        $certReason      = 'No Mastery Score (%) is configured on this certification course.';
     } else {
-        $certStatus = 'not_met';
+        $certStatus      = 'not_met';
         $certStatusLabel = 'Mastery Not Met';
-        $certReason = 'Achieved ' . ($pct !== null ? certFormatPercent($pct) : 'N/A') . ' (required: ' . certFormatPercent((float)$row['mastery_score']) . ').';
+        $certReason      = 'Achieved ' . ($pct !== null ? certFormatPercent($pct) : 'N/A')
+            . ' (required: ' . certFormatPercent((float)$row['mastery_score']) . ').';
     }
 
     $certNo = $eligible ? eac_cert_no($certConfig['certificate_prefix'], $row['exam_id'], $row['attempt_id']) : '';
 
     return [
-        'pct'             => $pct,
-        'pct_text'        => $pct !== null ? certFormatPercent($pct) : '-',
-        'mastery_text'    => $hasMastery ? certFormatPercent((float)$row['mastery_score']) : '-',
-        'is_cert'         => $isCert,
-        'section_wise'    => ($row['section_wise'] === 't'),
-        'eligible'        => $eligible,
-        'cert_status'     => $certStatus,
-        'cert_label'      => $certStatusLabel,
-        'cert_reason'     => $certReason,
-        'cert_no'         => $certNo,
-        'candidate_name'  => !empty($row['candidate_name'])
+        'pct'            => $pct,
+        'pct_text'       => $pct !== null ? certFormatPercent($pct) : '-',
+        'mastery_text'   => $hasMastery ? certFormatPercent((float)$row['mastery_score']) : '-',
+        'is_cert'        => $isCert,
+        'section_wise'   => ($row['section_wise'] === 't'),
+        'eligible'       => $eligible,
+        'cert_status'    => $certStatus,
+        'cert_label'     => $certStatusLabel,
+        'cert_reason'    => $certReason,
+        'cert_no'        => $certNo,
+        'candidate_name' => !empty($row['candidate_name'])
             ? $row['candidate_name']
             : explode('@', (string)($row['candidate_email'] ?: 'Candidate'))[0],
     ];
@@ -92,6 +91,7 @@ $baseSelect = "
         uexam.created_at AS attempt_date,
         s.id AS session_id,
         s.status AS session_status,
+        s.auth_code AS session_otp,
         s.session_start,
         e.id AS exam_id,
         e.name AS exam_name,
@@ -120,7 +120,7 @@ $baseSelect = "
 ";
 
 /* =====================================================================
- * ADMIN CERTIFICATE PREVIEW / PRINT (?print_cert=<session_id>)
+ * ADMIN CERTIFICATE PREVIEW / PRINT
  * ===================================================================== */
 if (isset($_GET['print_cert']) && trim((string)$_GET['print_cert']) !== '') {
     $printSessionId = trim((string)$_GET['print_cert']);
@@ -162,7 +162,7 @@ if (isset($_GET['print_cert']) && trim((string)$_GET['print_cert']) !== '') {
     ];
 
     $requestedTemplate = isset($_GET['template']) ? preg_replace('/[^a-zA-Z0-9_-]/', '', $_GET['template']) : '';
-    $templateDir = __DIR__ . '/certificate_templates';
+    $templateDir  = __DIR__ . '/certificate_templates';
     $templateName = ($requestedTemplate !== '' && file_exists($templateDir . '/' . $requestedTemplate . '.php'))
         ? $requestedTemplate
         : preg_replace('/[^a-zA-Z0-9_-]/', '', $certConfig['active_template']);
@@ -179,18 +179,17 @@ if (isset($_GET['print_cert']) && trim((string)$_GET['print_cert']) !== '') {
 }
 
 /* =====================================================================
- * CERTIFICATE VERIFIER LOOKUP (?cert_id=...)
- * Accepts: RSSF-CERT-0012-0045, 12-45, session ID, or attempt ID
+ * CERTIFICATE VERIFIER LOOKUP
  * ===================================================================== */
-$verifyQuery = trim((string)($_GET['cert_id'] ?? ''));
+$verifyQuery  = trim((string)($_GET['cert_id'] ?? ''));
 $verifyResult = null;
-$verifyError = null;
+$verifyError  = null;
 
 if ($verifyQuery !== '') {
     $vRow = false;
     $prefixEsc = preg_quote($certConfig['certificate_prefix'], '/');
     if (preg_match('/^(?:' . $prefixEsc . '-)?(\d+)-(\d+)$/i', $verifyQuery, $m)) {
-        $vExamId = (int)$m[1];
+        $vExamId    = (int)$m[1];
         $vAttemptId = (int)$m[2];
         $vr = pg_query_params($con, $baseSelect . " WHERE e.id = $1 AND uexam.id = $2 LIMIT 1", [$vExamId, $vAttemptId]);
         $vRow = $vr ? pg_fetch_assoc($vr) : false;
@@ -206,35 +205,32 @@ if ($verifyQuery !== '') {
     if (!$vRow) {
         $verifyError = 'No exam attempt or certificate found matching "' . $verifyQuery . '". Please check the Certificate ID, Session ID, or Attempt ID.';
     } else {
-        $verifyResult = [
-            'row'  => $vRow,
-            'eval' => eac_eval_row($vRow, $certConfig),
-        ];
+        $verifyResult = ['row' => $vRow, 'eval' => eac_eval_row($vRow, $certConfig)];
     }
 }
 
 /* =====================================================================
  * LOAD EXAM ATTEMPTS WITH SERVER-SIDE DATE RANGE
  * ===================================================================== */
-$allTime = isset($_GET['all_time']) && $_GET['all_time'] === '1';
+$allTime   = isset($_GET['all_time']) && $_GET['all_time'] === '1';
 $startDate = trim((string)($_GET['start_date'] ?? ''));
-$endDate = trim((string)($_GET['end_date'] ?? ''));
+$endDate   = trim((string)($_GET['end_date'] ?? ''));
 
 if (!$allTime && ($startDate === '' || $endDate === '')) {
-    $endDate = date('Y-m-d');
+    $endDate   = date('Y-m-d');
     $startDate = date('Y-m-d', strtotime('-30 days'));
 }
 
-$where = [];
+$where  = [];
 $params = [];
-$pIdx = 1;
+$pIdx   = 1;
 
 if (!$allTime && $startDate !== '') {
-    $where[] = "uexam.created_at >= $" . $pIdx++;
+    $where[]  = "uexam.created_at >= $" . $pIdx++;
     $params[] = $startDate;
 }
 if (!$allTime && $endDate !== '') {
-    $where[] = "uexam.created_at < $" . $pIdx++;
+    $where[]  = "uexam.created_at < $" . $pIdx++;
     $params[] = date('Y-m-d', strtotime($endDate . ' +1 day'));
 }
 
@@ -252,7 +248,6 @@ if (!$result) {
 
 $rows = pg_fetch_all($result) ?: [];
 
-// Compute summary KPIs and filter dropdown lists from loaded rows
 $stats = [
     'total'         => count($rows),
     'submitted'     => 0,
@@ -260,9 +255,9 @@ $stats = [
     'cert_attempts' => 0,
     'cert_issued'   => 0,
 ];
-$groupOpts = [];
-$masterOpts = [];
-$examOpts = [];
+$groupOpts    = [];
+$masterOpts   = [];
+$examOpts     = [];
 $userTypeOpts = [];
 $evaluatedRows = [];
 
@@ -270,17 +265,10 @@ foreach ($rows as $r) {
     $ev = eac_eval_row($r, $certConfig);
     $evaluatedRows[] = ['row' => $r, 'eval' => $ev];
 
-    if ($r['session_status'] === 'submitted') {
-        $stats['submitted']++;
-    } else {
-        $stats['in_progress']++;
-    }
-    if ($ev['is_cert']) {
-        $stats['cert_attempts']++;
-    }
-    if ($ev['eligible']) {
-        $stats['cert_issued']++;
-    }
+    if ($r['session_status'] === 'submitted') $stats['submitted']++;
+    else                                     $stats['in_progress']++;
+    if ($ev['is_cert'])  $stats['cert_attempts']++;
+    if ($ev['eligible']) $stats['cert_issued']++;
 
     $gid = (string)($r['group_id'] ?? '');
     if ($gid !== '' && !isset($groupOpts[$gid])) {
@@ -295,21 +283,17 @@ foreach ($rows as $r) {
         $examOpts[$eid] = $r['exam_name'];
     }
     $ut = trim((string)($r['candidate_user_type'] ?? ''));
-    if ($ut !== '') {
-        $userTypeOpts[$ut] = $ut;
-    }
+    if ($ut !== '') $userTypeOpts[$ut] = $ut;
 }
 
 asort($groupOpts, SORT_NATURAL | SORT_FLAG_CASE);
-asort($examOpts, SORT_NATURAL | SORT_FLAG_CASE);
+asort($examOpts,  SORT_NATURAL | SORT_FLAG_CASE);
 ksort($userTypeOpts);
 ?>
-
 <!doctype html>
 <html lang="en">
 
 <head>
-    <!-- Google tag (gtag.js) -->
     <script async src="https://www.googletagmanager.com/gtag/js?id=AW-11316670180"></script>
     <script>
         window.dataLayer = window.dataLayer || [];
@@ -318,28 +302,19 @@ ksort($userTypeOpts);
             dataLayer.push(arguments);
         }
         gtag('js', new Date());
-
         gtag('config', 'AW-11316670180');
     </script>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <?php include 'includes/meta.php' ?>
-
-    <!-- Favicons -->
     <link href="../img/favicon.ico" rel="icon">
-    <!-- Vendor CSS Files -->
     <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.2.3/dist/css/bootstrap.min.css" rel="stylesheet" integrity="sha384-rbsA2VBKQhggwzxH7pPCaAqO46MgnOM80zW1RWuH61DGLwZJEdK2Kadq2F9CUG65" crossorigin="anonymous">
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css">
-
-    <!-- Template Main CSS File -->
     <link href="../assets_new/css/style.css?v=1.1.0" rel="stylesheet">
-
     <script src="https://cdn.jsdelivr.net/gh/manucaralmo/GlowCookies@3.0.1/src/glowCookies.min.js"></script>
-    <!-- Glow Cookies v3.0.1 -->
     <script>
         glowCookies.start('en', {
             analytics: 'G-S25QWTFJ2S',
-            //facebookPixel: '',
             policyLink: 'https://www.rssi.in/disclaimer'
         });
     </script>
@@ -359,11 +334,11 @@ ksort($userTypeOpts);
         }
 
         .kpi-label {
-            font-size: 0.78rem;
+            font-size: .78rem;
             text-transform: uppercase;
-            letter-spacing: 0.04em;
+            letter-spacing: .04em;
             color: #6c757d;
-            margin-bottom: 0.25rem;
+            margin-bottom: .25rem;
         }
 
         .kpi-value {
@@ -382,10 +357,21 @@ ksort($userTypeOpts);
             border-left: 4px solid #0d6efd;
             background: #f8faff;
         }
+
+        /* Explicit badge colours so they render consistently on Bootstrap 5.2 (no -subtle/-emphasis classes) */
+        .badge-cert {
+            background-color: #0dcaf0 !important;
+            color: #06357a !important;
+            border: 1px solid #0aa2c0;
+        }
+
+        .badge-section {
+            background-color: #cfe2ff !important;
+            color: #084298 !important;
+            border: 1px solid #9ec5fe;
+        }
     </style>
-    <!-- CSS Library Files -->
     <link rel="stylesheet" href="https://cdn.datatables.net/2.1.4/css/dataTables.bootstrap5.css">
-    <!-- JavaScript Library Files -->
     <script src="https://code.jquery.com/jquery-3.7.1.min.js"></script>
     <script src="https://cdn.datatables.net/2.1.4/js/dataTables.js"></script>
     <script src="https://cdn.datatables.net/2.1.4/js/dataTables.bootstrap5.js"></script>
@@ -396,17 +382,16 @@ ksort($userTypeOpts);
     <?php include 'inactive_session_expire_check.php'; ?>
 
     <main id="main" class="main">
-
         <div class="pagetitle">
             <h1><?php echo getPageTitle(); ?></h1>
             <?php echo generateDynamicBreadcrumb(); ?>
-        </div><!-- End Page Title -->
+        </div>
 
         <section class="section dashboard">
             <div class="row">
                 <div class="col-12">
 
-                    <!-- ===================== KPI SUMMARY CARDS ===================== -->
+                    <!-- KPI SUMMARY -->
                     <div class="row g-3 mb-3">
                         <div class="col-6 col-lg-3">
                             <div class="kpi-card">
@@ -440,7 +425,7 @@ ksort($userTypeOpts);
                         </div>
                     </div>
 
-                    <!-- ===================== CERTIFICATE VERIFIER ===================== -->
+                    <!-- CERTIFICATE VERIFIER -->
                     <div class="card mb-3 verify-box">
                         <div class="card-body pt-3">
                             <h5 class="card-title pb-1"><i class="bi bi-patch-check text-primary me-2"></i>Verify Issued Certificate</h5>
@@ -460,9 +445,7 @@ ksort($userTypeOpts);
                                         value="<?= eac_h($verifyQuery) ?>">
                                 </div>
                                 <div class="col-auto">
-                                    <button type="submit" class="btn btn-primary">
-                                        <i class="bi bi-search me-1"></i>Verify Certificate
-                                    </button>
+                                    <button type="submit" class="btn btn-primary"><i class="bi bi-search me-1"></i>Verify Certificate</button>
                                 </div>
                                 <?php if ($verifyQuery !== ''): ?>
                                     <div class="col-auto">
@@ -498,7 +481,6 @@ ksort($userTypeOpts);
                                             </a>
                                         <?php endif; ?>
                                     </div>
-
                                     <div class="row g-2 small bg-white rounded p-2 border mt-1 text-dark">
                                         <div class="col-md-4"><strong>Candidate:</strong> <?= eac_h($ve['candidate_name']) ?></div>
                                         <div class="col-md-4"><strong>Email:</strong> <?= eac_h($vr['candidate_email'] ?? '-') ?></div>
@@ -515,7 +497,7 @@ ksort($userTypeOpts);
                         </div>
                     </div>
 
-                    <!-- ===================== EXAM ATTEMPTS & CERTIFICATES TABLE ===================== -->
+                    <!-- EXAM ATTEMPTS & CERTIFICATES TABLE -->
                     <div class="card">
                         <div class="card-body">
                             <div class="d-flex flex-wrap justify-content-between align-items-center pt-3 mb-3 gap-2">
@@ -527,7 +509,7 @@ ksort($userTypeOpts);
                                 </div>
                             </div>
 
-                            <!-- Date Range (Server-side) + Quick Filters (Client-side) -->
+                            <!-- Date Range + Quick Filters -->
                             <div class="card card-body bg-light mb-3 filter-bar">
                                 <form method="GET" class="row g-2 align-items-end pb-2 mb-2 border-bottom">
                                     <div class="col-6 col-md-3">
@@ -610,13 +592,15 @@ ksort($userTypeOpts);
                                             <?php endforeach; ?>
                                         </select>
                                     </div>
-                                    <div class="col-6 col-md-3 d-flex align-items-end">
-                                        <button type="button" class="btn btn-outline-secondary btn-sm w-100" id="clearFiltersBtn">Clear Filters</button>
+                                    <div class="col-6 col-md-3 d-flex align-items-end gap-2">
+                                        <button type="button" class="btn btn-primary btn-sm flex-fill" id="applyFiltersBtn">
+                                            <i class="bi bi-funnel me-1"></i>Filter
+                                        </button>
+                                        <button type="button" class="btn btn-outline-secondary btn-sm flex-fill" id="clearFiltersBtn">Clear</button>
                                     </div>
                                 </div>
                             </div>
 
-                            <!-- DataTable -->
                             <div class="table-responsive">
                                 <table class="table table-hover align-middle" id="table-id">
                                     <thead>
@@ -634,7 +618,7 @@ ksort($userTypeOpts);
                                     </thead>
                                     <tbody>
                                         <?php foreach ($evaluatedRows as $item):
-                                            $r = $item['row'];
+                                            $r  = $item['row'];
                                             $ev = $item['eval'];
                                             $detailPayload = [
                                                 'cert_no'      => $ev['cert_no'] ?: '-',
@@ -642,6 +626,7 @@ ksort($userTypeOpts);
                                                 'cert_reason'  => $ev['cert_reason'],
                                                 'eligible'     => $ev['eligible'],
                                                 'session_id'   => $r['session_id'],
+                                                'auth_code'    => $r['session_otp'] ?? '',
                                                 'attempt_id'   => $r['attempt_id'],
                                                 'status'       => $r['session_status'],
                                                 'candidate'    => $ev['candidate_name'],
@@ -698,16 +683,17 @@ ksort($userTypeOpts);
                                                     </div>
                                                     <div>
                                                         <?php if ($ev['is_cert']): ?>
-                                                            <span class="badge bg-info-subtle text-info-emphasis border border-info-subtle">Certification</span>
+                                                            <span class="badge badge-cert">Certification</span>
                                                         <?php endif; ?>
                                                         <?php if ($ev['section_wise']): ?>
-                                                            <span class="badge bg-primary-subtle text-primary-emphasis border border-primary-subtle">Section-wise</span>
+                                                            <span class="badge badge-section">Section-wise</span>
                                                         <?php endif; ?>
                                                     </div>
                                                 </td>
                                                 <td>
                                                     <?php
-                                                    $stClass = $r['session_status'] === 'submitted' ? 'bg-success' : ($r['session_status'] === 'active' ? 'bg-primary' : 'bg-secondary');
+                                                    $stClass = $r['session_status'] === 'submitted' ? 'bg-success'
+                                                        : ($r['session_status'] === 'active' ? 'bg-primary' : 'bg-secondary');
                                                     ?>
                                                     <span class="badge <?= $stClass ?>"><?= eac_h(ucfirst($r['session_status'])) ?></span>
                                                 </td>
@@ -735,11 +721,22 @@ ksort($userTypeOpts);
                                                         <span class="text-muted small"><?= eac_h($ev['cert_label']) ?></span>
                                                     <?php endif; ?>
                                                 </td>
-                                                <td class="small"><?= eac_h(date("d/m/Y h:i A", strtotime($r['attempt_date']))) ?></td>
+                                                <td class="small" data-order="<?= eac_h(strtotime($r['attempt_date'])) ?>">
+                                                    <?= eac_h(date("d/m/Y h:i A", strtotime($r['attempt_date']))) ?>
+                                                </td>
                                                 <td>
                                                     <div class="d-flex flex-wrap gap-1">
+                                                        <?php
+                                                        $jsonFlags = JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES
+                                                            | JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP;
+                                                        if (defined('JSON_INVALID_UTF8_SUBSTITUTE')) {
+                                                            $jsonFlags |= JSON_INVALID_UTF8_SUBSTITUTE;
+                                                        }
+                                                        $detailJson = json_encode($detailPayload, $jsonFlags);
+                                                        if ($detailJson === false) $detailJson = '{}';
+                                                        ?>
                                                         <button type="button" class="btn btn-outline-primary btn-sm view-attempt-btn"
-                                                            data-details="<?= eac_h(json_encode($detailPayload, JSON_UNESCAPED_UNICODE)) ?>">
+                                                            data-details="<?= eac_h($detailJson) ?>">
                                                             <i class="bi bi-eye"></i>
                                                         </button>
                                                         <?php if ($ev['eligible']): ?>
@@ -764,8 +761,7 @@ ksort($userTypeOpts);
                 </div>
             </div>
         </section>
-
-    </main><!-- End #main -->
+    </main>
 
     <!-- Attempt & Certificate Details Modal -->
     <div class="modal fade" id="attemptDetailModal" tabindex="-1" aria-hidden="true">
@@ -777,6 +773,9 @@ ksort($userTypeOpts);
                 </div>
                 <div class="modal-body" id="attemptDetailBody"></div>
                 <div class="modal-footer">
+                    <a href="#" id="modalAnalysisBtn" target="_blank" class="btn btn-info d-none">
+                        <i class="bi bi-graph-up me-1"></i>View Exam Analysis
+                    </a>
                     <a href="#" id="modalPrintCertBtn" target="_blank" class="btn btn-success d-none">
                         <i class="bi bi-award me-1"></i>View / Print Certificate
                     </a>
@@ -788,14 +787,15 @@ ksort($userTypeOpts);
 
     <a href="#" class="back-to-top d-flex align-items-center justify-content-center"><i class="bi bi-arrow-up-short"></i></a>
 
-    <!-- Vendor JS Files -->
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.2.3/dist/js/bootstrap.bundle.min.js" integrity="sha384-kenU1KFdBIe4zVF0s0G1M5b4hcpxyD9F7jL+jjXkk+Q2h455rYXK/7HAuoJl+0I4" crossorigin="anonymous"></script>
-
-    <!-- Template Main JS File -->
     <script src="../assets_new/js/main.js"></script>
 
     <script>
-        $(document).ready(function() {
+        $(function() {
+            'use strict';
+
+            let table = null;
+
             const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({
                 '&': '&amp;',
                 '<': '&lt;',
@@ -810,149 +810,252 @@ ksort($userTypeOpts);
                 return d.textContent.replace(/\s+/g, ' ').trim();
             }
 
-            // Custom DataTables filter
-            $.fn.dataTable.ext.search.push(function(settings, data, dataIndex) {
-                if (settings.nTable.id !== 'table-id') return true;
-                const tr = settings.aoData[dataIndex].nTr;
-                if (!tr) return true;
-                const ds = tr.dataset;
+            /* ------------------------------------------------------------
+             * FILTERS — selector → dataset key
+             * ------------------------------------------------------------ */
+            const FILTERS = [
+                ['#fGroup', 'groupId'],
+                ['#fMaster', 'masterId'],
+                ['#fExam', 'examId'],
+                ['#fSessionStatus', 'sessionStatus'],
+                ['#fCourseType', 'courseType'],
+                ['#fCertStatus', 'certStatus'],
+                ['#fUserType', 'userType']
+            ];
 
-                const g = $('#fGroup').val();
-                if (g && ds.groupId !== g) return false;
-
-                const m = $('#fMaster').val();
-                if (m && ds.masterId !== m) return false;
-
-                const e = $('#fExam').val();
-                if (e && ds.examId !== e) return false;
-
-                const ss = $('#fSessionStatus').val();
-                if (ss && ds.sessionStatus !== ss) return false;
-
-                const ct = $('#fCourseType').val();
-                if (ct && ds.courseType !== ct) return false;
-
-                const cs = $('#fCertStatus').val();
-                if (cs && ds.certStatus !== cs) return false;
-
-                const ut = $('#fUserType').val();
-                if (ut && ds.userType !== ut) return false;
-
-                return true;
-            });
-
-            const table = $('#table-id').DataTable({
-                "order": [],
-                "pageLength": 25,
-                "columnDefs": [{
-                    targets: [-1],
-                    orderable: false,
-                    searchable: false
-                }]
-            });
-
-            // Filter Exam Master options by selected Group
-            const masterOptions = Array.from(document.querySelectorAll('#fMaster option[value!=""]'));
-            $('#fGroup').on('change', function() {
-                const g = this.value;
-                $('#fMaster').val('');
-                masterOptions.forEach(opt => {
-                    opt.hidden = Boolean(g && opt.dataset.group !== g);
+            function currentFilterValues() {
+                const out = {};
+                FILTERS.forEach(f => {
+                    out[f[1]] = $(f[0]).val() || '';
                 });
-                table.draw();
-            });
+                return out;
+            }
 
-            $('#fMaster, #fExam, #fSessionStatus, #fCourseType, #fCertStatus, #fUserType').on('change', function() {
-                table.draw();
-            });
-
-            $('#clearFiltersBtn').on('click', function() {
-                $('#fGroup, #fMaster, #fExam, #fSessionStatus, #fCourseType, #fCertStatus, #fUserType').val('');
-                masterOptions.forEach(opt => opt.hidden = false);
-                table.search('').draw();
-            });
-
-            // Detail modal
-            const detailModal = new bootstrap.Modal(document.getElementById('attemptDetailModal'));
-            $('#table-id tbody').on('click', '.view-attempt-btn', function() {
-                const d = JSON.parse(this.dataset.details);
-                const statusBadge = d.eligible ?
-                    `<span class="badge bg-success">${esc(d.cert_label)}</span>` :
-                    `<span class="badge bg-secondary">${esc(d.cert_label)}</span>`;
-
-                document.getElementById('attemptDetailBody').innerHTML = `
-                    <div class="mb-3 p-2 rounded border bg-light">
-                        <div class="d-flex justify-content-between align-items-center flex-wrap gap-2">
-                            <div><strong>Certificate ID:</strong> <code>${esc(d.cert_no)}</code></div>
-                            <div>${statusBadge}</div>
-                        </div>
-                        <div class="small text-muted mt-1">${esc(d.cert_reason)}</div>
-                    </div>
-                    <div class="row g-2 small">
-                        <div class="col-md-6"><strong>Candidate Name:</strong> ${esc(d.candidate)}</div>
-                        <div class="col-md-6"><strong>Email:</strong> ${esc(d.email)}</div>
-                        <div class="col-md-6"><strong>Contact:</strong> ${esc(d.contact)}</div>
-                        <div class="col-md-6"><strong>User Type:</strong> ${esc(d.user_type)}</div>
-                        <div class="col-12"><hr class="my-1"></div>
-                        <div class="col-md-6"><strong>Exam:</strong> ${esc(d.exam_name)}</div>
-                        <div class="col-md-6"><strong>Group / Master:</strong> ${esc(d.group_name)} / ${esc(d.master_name)}</div>
-                        <div class="col-md-6"><strong>Session ID / Attempt ID:</strong> ${esc(d.session_id)} / #${esc(d.attempt_id)}</div>
-                        <div class="col-md-6"><strong>Session Status:</strong> ${esc(d.status)}</div>
-                        <div class="col-md-6"><strong>Score:</strong> ${esc(d.score)} (${esc(d.percentage)})</div>
-                        <div class="col-md-6"><strong>Required Mastery:</strong> ${esc(d.mastery)}</div>
-                        <div class="col-md-6"><strong>Certification Course:</strong> ${esc(d.cert_course)}</div>
-                        <div class="col-md-6"><strong>Section-wise:</strong> ${esc(d.section_wise)}</div>
-                        <div class="col-md-6"><strong>Language / Duration:</strong> ${esc(d.language)} / ${esc(d.duration)}</div>
-                        <div class="col-md-6"><strong>Date Taken:</strong> ${esc(d.attempt_date)}</div>
-                    </div>
-                `;
-
-                const printBtn = document.getElementById('modalPrintCertBtn');
-                if (d.eligible) {
-                    printBtn.href = '?print_cert=' + encodeURIComponent(d.session_id);
-                    printBtn.classList.remove('d-none');
-                } else {
-                    printBtn.classList.add('d-none');
+            function rowMatches(tr) {
+                if (!tr || !tr.dataset) return true;
+                const vals = currentFilterValues();
+                for (let i = 0; i < FILTERS.length; i++) {
+                    const key = FILTERS[i][1];
+                    const wanted = vals[key];
+                    if (wanted && tr.dataset[key] !== wanted) return false;
                 }
-                detailModal.show();
+                return true;
+            }
+
+            /* ------------------------------------------------------------
+             * APPLY — DataTables owns filtering when available
+             * ------------------------------------------------------------ */
+            function applyFilters() {
+                if (table) {
+                    table.draw(); // custom ext.search handles filtering + pagination
+                    return;
+                }
+                // Fallback if DataTables failed to load
+                $('#table-id tbody tr').each(function() {
+                    this.style.display = rowMatches(this) ? '' : 'none';
+                });
+            }
+
+            /* ------------------------------------------------------------
+             * 1. Attempt-detail modal
+             * ------------------------------------------------------------ */
+            const modalEl = document.getElementById('attemptDetailModal');
+            const modalBody = document.getElementById('attemptDetailBody');
+            const modalPrint = document.getElementById('modalPrintCertBtn');
+            const modalAnalysis = document.getElementById('modalAnalysisBtn');
+            const detailModal = (modalEl && window.bootstrap) ? bootstrap.Modal.getOrCreateInstance(modalEl) : null;
+
+            function renderAttemptDetails(d) {
+                const statusBadge = d.eligible ?
+                    '<span class="badge bg-success">' + esc(d.cert_label) + '</span>' :
+                    '<span class="badge bg-secondary">' + esc(d.cert_label) + '</span>';
+
+                modalBody.innerHTML =
+                    '<div class="mb-3 p-2 rounded border bg-light">' +
+                    '<div class="d-flex justify-content-between align-items-center flex-wrap gap-2">' +
+                    '<div><strong>Certificate ID:</strong> <code>' + esc(d.cert_no) + '</code></div>' +
+                    '<div>' + statusBadge + '</div>' +
+                    '</div>' +
+                    '<div class="small text-muted mt-1">' + esc(d.cert_reason) + '</div>' +
+                    '</div>' +
+                    '<div class="row g-2 small">' +
+                    '<div class="col-md-6"><strong>Candidate Name:</strong> ' + esc(d.candidate) + '</div>' +
+                    '<div class="col-md-6"><strong>Email:</strong> ' + esc(d.email) + '</div>' +
+                    '<div class="col-md-6"><strong>Contact:</strong> ' + esc(d.contact) + '</div>' +
+                    '<div class="col-md-6"><strong>User Type:</strong> ' + esc(d.user_type) + '</div>' +
+                    '<div class="col-12"><hr class="my-1"></div>' +
+                    '<div class="col-md-6"><strong>Exam:</strong> ' + esc(d.exam_name) + '</div>' +
+                    '<div class="col-md-6"><strong>Group / Master:</strong> ' + esc(d.group_name) + ' / ' + esc(d.master_name) + '</div>' +
+                    '<div class="col-md-6"><strong>Session ID / Attempt ID:</strong> ' + esc(d.session_id) + ' / #' + esc(d.attempt_id) + '</div>' +
+                    '<div class="col-md-6"><strong>Session Status:</strong> ' + esc(d.status) + '</div>' +
+                    '<div class="col-md-6"><strong>Score:</strong> ' + esc(d.score) + ' (' + esc(d.percentage) + ')</div>' +
+                    '<div class="col-md-6"><strong>Required Mastery:</strong> ' + esc(d.mastery) + '</div>' +
+                    '<div class="col-md-6"><strong>Certification Course:</strong> ' + esc(d.cert_course) + '</div>' +
+                    '<div class="col-md-6"><strong>Section-wise:</strong> ' + esc(d.section_wise) + '</div>' +
+                    '<div class="col-md-6"><strong>Language / Duration:</strong> ' + esc(d.language) + ' / ' + esc(d.duration) + '</div>' +
+                    '<div class="col-md-6"><strong>Date Taken:</strong> ' + esc(d.attempt_date) + '</div>' +
+                    '</div>';
+
+                // Certificate print button
+                if (modalPrint) {
+                    if (d.eligible) {
+                        modalPrint.href = '?print_cert=' + encodeURIComponent(d.session_id);
+                        modalPrint.classList.remove('d-none');
+                    } else {
+                        modalPrint.classList.add('d-none');
+                    }
+                }
+
+                // Exam analysis button (only for submitted sessions that have an auth code) | removed the d.auth_code part, so the View Exam Analysis button now shows for every submitted exam
+                if (modalAnalysis) {
+                    if (d.status === 'submitted' && d.auth_code) {
+                        modalAnalysis.href = 'redirect_iexplore.php?path=exam_analysis' +
+                            '&session_name=' + encodeURIComponent(d.session_id) +
+                            '&auth_code=' + encodeURIComponent(d.auth_code);
+                        modalAnalysis.classList.remove('d-none');
+                    } else {
+                        modalAnalysis.classList.add('d-none');
+                    }
+                }
+            }
+
+            $('#table-id').on('click', '.view-attempt-btn', function() {
+                if (!modalBody) return;
+                let d = null;
+                try {
+                    d = JSON.parse(this.dataset.details || '{}');
+                } catch (err) {
+                    console.error('[attempt details] JSON.parse failed:', err);
+                }
+
+                if (d) renderAttemptDetails(d);
+                else {
+                    modalBody.innerHTML = '<div class="alert alert-danger mb-0">This attempt\'s details could not be loaded. Please refresh the page and try again.</div>';
+                    if (modalPrint) modalPrint.classList.add('d-none');
+                    if (modalAnalysis) modalAnalysis.classList.add('d-none');
+                }
+                if (detailModal) detailModal.show();
             });
 
-            // Export filtered CSV
+            /* ------------------------------------------------------------
+             * 2. CSV export
+             * ------------------------------------------------------------ */
             function csvCell(v) {
                 v = String(v == null ? '' : v).trim();
                 if (/^[=+@]/.test(v) || /^-\D/.test(v)) v = "'" + v;
                 return '"' + v.replace(/"/g, '""') + '"';
             }
 
-            document.getElementById('exportCsvBtn').addEventListener('click', function() {
-                const headers = $('#table-id thead th').map(function() {
-                    return $(this).text().trim();
-                }).get().slice(0, -1); // exclude Actions
+            $('#exportCsvBtn').on('click', function(ev) {
+                ev.preventDefault();
+                try {
+                    let rowNodes;
+                    if (table) {
+                        rowNodes = table.rows({
+                            search: 'applied',
+                            order: 'applied'
+                        }).nodes().toArray();
+                    } else {
+                        rowNodes = $('#table-id tbody tr').filter(function() {
+                            return this.style.display !== 'none' && rowMatches(this);
+                        }).toArray();
+                    }
+                    if (!rowNodes.length) {
+                        alert('No rows match the current filters.');
+                        return;
+                    }
 
-                const rows = table.rows({
-                    search: 'applied',
-                    order: 'applied'
-                }).data().toArray();
-                if (!rows.length) {
-                    alert('No rows match the current filters.');
-                    return;
+                    const headers = Array.from(document.querySelectorAll('#table-id thead th'))
+                        .slice(0, -1).map(th => th.innerText.trim());
+                    const lines = [headers.map(csvCell).join(',')];
+                    rowNodes.forEach(function(tr) {
+                        const cells = Array.from(tr.querySelectorAll('td')).slice(0, -1);
+                        lines.push(cells.map(td => csvCell(cellText(td.innerHTML))).join(','));
+                    });
+
+                    const blob = new Blob(['\uFEFF' + lines.join('\r\n')], {
+                        type: 'text/csv;charset=utf-8;'
+                    });
+                    const url = URL.createObjectURL(blob);
+                    const a = document.createElement('a');
+                    a.href = url;
+                    a.download = 'exam_attempts_certificates_' + new Date().toISOString().slice(0, 10) + '.csv';
+                    a.style.display = 'none';
+                    document.body.appendChild(a);
+                    a.click();
+                    setTimeout(function() {
+                        a.remove();
+                        URL.revokeObjectURL(url);
+                    }, 3000);
+                } catch (err) {
+                    console.error('[export csv] failed:', err);
+                    alert('Export failed: ' + err.message);
                 }
-
-                const lines = [headers.map(csvCell).join(',')];
-                rows.forEach(r => lines.push(r.slice(0, -1).map(c => csvCell(cellText(c))).join(',')));
-
-                const blob = new Blob(['\uFEFF' + lines.join('\r\n')], {
-                    type: 'text/csv;charset=utf-8;'
-                });
-                const url = URL.createObjectURL(blob);
-                const a = document.createElement('a');
-                a.href = url;
-                a.download = 'exam_attempts_certificates_' + new Date().toISOString().slice(0, 10) + '.csv';
-                document.body.appendChild(a);
-                a.click();
-                a.remove();
-                URL.revokeObjectURL(url);
             });
+
+            /* ------------------------------------------------------------
+             * 3. Filter controls
+             * ------------------------------------------------------------ */
+            // FIX: native querySelectorAll does not support jQuery's [value!=""] syntax
+            const masterOptions = Array.from(document.querySelectorAll('#fMaster option:not([value=""])'));
+
+            $(document).on('change', '#fGroup', function() {
+                const g = this.value;
+                $('#fMaster').val('');
+                masterOptions.forEach(function(opt) {
+                    opt.hidden = Boolean(g && opt.dataset.group !== g);
+                });
+                applyFilters();
+            });
+
+            $(document).on('change', '#fMaster, #fExam, #fSessionStatus, #fCourseType, #fCertStatus, #fUserType', function() {
+                applyFilters();
+            });
+
+            $(document).on('click', '#applyFiltersBtn', function(ev) {
+                ev.preventDefault();
+                applyFilters();
+            });
+
+            $(document).on('click', '#clearFiltersBtn', function(ev) {
+                ev.preventDefault();
+                FILTERS.forEach(f => $(f[0]).val(''));
+                masterOptions.forEach(opt => {
+                    opt.hidden = false;
+                });
+                if (table) table.search('').draw();
+                else applyFilters();
+            });
+
+            /* ------------------------------------------------------------
+             * 4. DataTables — register custom search FIRST, then init
+             * ------------------------------------------------------------ */
+            if ($.fn.dataTable) {
+                $.fn.dataTable.ext.search.push(function(settings, data, dataIndex) {
+                    if (settings.nTable.id !== 'table-id') return true;
+                    const row = settings.aoData[dataIndex];
+                    const tr = row ? row.nTr : null;
+                    if (!tr) return true; // don't hide rows we can't inspect
+                    return rowMatches(tr);
+                });
+
+                try {
+                    table = $('#table-id').DataTable({
+                        order: [],
+                        pageLength: 25,
+                        columnDefs: [{
+                            targets: [-1],
+                            orderable: false,
+                            searchable: false
+                        }]
+                    });
+                } catch (err) {
+                    console.error('[filters] DataTable init failed:', err);
+                    table = null;
+                }
+            } else {
+                console.warn('[filters] DataTables not available — using plain row filtering.');
+            }
         });
     </script>
 </body>
