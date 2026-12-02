@@ -45,7 +45,7 @@ if (!$exam_id) {
 }
 
 // Fetch exam details
-$exam_query = "SELECT is_restricted, total_duration, language FROM test_exams WHERE id = $1";
+$exam_query = "SELECT name, is_restricted, total_duration, language, section_wise, mastery_score, is_certification_course FROM test_exams WHERE id = $1";
 $exam_result = pg_query_params($con, $exam_query, array($exam_id));
 
 if (!$exam_result) {
@@ -59,9 +59,13 @@ if (!$exam_row) {
     exit;
 }
 
+$exam_name = !empty($exam_row['name']) ? $exam_row['name'] : ('Exam #' . $exam_id);
 $is_restricted = $exam_row['is_restricted'];
 $total_duration = (int) $exam_row['total_duration'];
 $exam_language = $exam_row['language'];
+$section_wise = ($exam_row['section_wise'] === 't');
+$is_certification_course = ($exam_row['is_certification_course'] === 't');
+$mastery_score = ($exam_row['mastery_score'] !== null && $exam_row['mastery_score'] !== '') ? (float) $exam_row['mastery_score'] : null;
 
 if (!$show_form) {
     if ($session_name) {
@@ -91,20 +95,25 @@ if (!$show_form) {
             exit;
         }
 
-        // Fetch existing questions and user responses from test_user_answers
+        // Fetch existing questions, category/section info, and user responses
+        $order_by = $section_wise ? "ORDER BY c.name NULLS LAST, q.id, o.option_key" : "ORDER BY q.id, o.option_key";
         $question_query = "
-        SELECT q.id AS question_id, q.question_text, o.option_key, o.option_text, ua.selected_option, ua.marked_for_review
+        SELECT q.id AS question_id, q.question_text, q.category_id, COALESCE(c.name, 'General') AS category_name,
+               o.option_key, o.option_text, ua.selected_option, ua.marked_for_review
         FROM test_user_answers ua
         JOIN test_questions q ON ua.question_id = q.id
+        LEFT JOIN test_categories c ON q.category_id = c.id
         JOIN test_options o ON q.id = o.question_id
         WHERE ua.user_exam_id = $1
-        ORDER BY q.id, o.option_key";
+        $order_by";
         $result = pg_query_params($con, $question_query, array($user_exam_id));
 
         while ($row = pg_fetch_assoc($result)) {
             if (!isset($questions[$row['question_id']])) {
                 $questions[$row['question_id']] = [
                     'question_text' => $row['question_text'],
+                    'category_id' => (int) ($row['category_id'] ?? 0),
+                    'category_name' => $row['category_name'],
                     'selected_option' => $row['selected_option'],
                     'marked_for_review' => $row['marked_for_review'],
                     'options' => []
@@ -159,7 +168,12 @@ if (!$show_form) {
             exit;
         }
 
-        $category_query = "SELECT category_id, question_count FROM test_exam_categories WHERE exam_id = $1";
+        $category_query = "
+        SELECT ec.category_id, ec.question_count, COALESCE(c.name, 'General') AS category_name
+        FROM test_exam_categories ec
+        LEFT JOIN test_categories c ON c.id = ec.category_id
+        WHERE ec.exam_id = $1
+        ORDER BY c.name NULLS LAST";
         $category_result = pg_query_params($con, $category_query, array($exam_id));
         $category_data = [];
         while ($row = pg_fetch_assoc($category_result)) {
@@ -174,6 +188,7 @@ if (!$show_form) {
         $questions = [];
         foreach ($category_data as $category) {
             $category_id = $category['category_id'];
+            $category_name = $category['category_name'];
             $question_count = $category['question_count'];
 
             if ($question_count > 0) {
@@ -202,6 +217,8 @@ if (!$show_form) {
                     if (!isset($questions[$row['question_id']])) {
                         $questions[$row['question_id']] = [
                             'question_text' => $row['question_text'],
+                            'category_id' => (int) $category_id,
+                            'category_name' => $category_name,
                             'selected_option' => null,
                             'marked_for_review' => 'f',
                             'options' => []
@@ -293,6 +310,45 @@ foreach ($questions as $q) {
     }
 }
 $totalQuestions = count($questions);
+
+// Build sections for section-wise mode (or single "All Questions" section otherwise)
+$sections = [];
+$questionSectionMeta = []; // questionId => ['section_index' => int, 'section_seq' => int]
+if ($section_wise && $totalQuestions > 0) {
+    $secIndexByCat = [];
+    $globalIdx = 0;
+    foreach ($questions as $qId => $qData) {
+        $catKey = (string) ($qData['category_id'] ?? 0);
+        if (!isset($secIndexByCat[$catKey])) {
+            $secIndexByCat[$catKey] = count($sections);
+            $sections[] = [
+                'id' => $catKey,
+                'name' => $qData['category_name'] ?: 'General',
+                'question_indices' => []
+            ];
+        }
+        $sIdx = $secIndexByCat[$catKey];
+        $sections[$sIdx]['question_indices'][] = $globalIdx;
+        $questionSectionMeta[$qId] = [
+            'section_index' => $sIdx,
+            'section_seq' => count($sections[$sIdx]['question_indices'])
+        ];
+        $globalIdx++;
+    }
+} else {
+    $sections[] = [
+        'id' => 'all',
+        'name' => 'All Questions',
+        'question_indices' => $totalQuestions > 0 ? range(0, $totalQuestions - 1) : []
+    ];
+    $seq = 1;
+    foreach ($questions as $qId => $qData) {
+        $questionSectionMeta[$qId] = [
+            'section_index' => 0,
+            'section_seq' => $seq++
+        ];
+    }
+}
 
 function renderGeneralInstructions($total_duration, $totalQuestions)
 {
@@ -718,10 +774,11 @@ function renderGeneralInstructions($total_duration, $totalQuestions)
         .section-tabs-row {
             display: flex;
             align-items: center;
+            flex-wrap: wrap;
             padding: 0 10px;
             background: #fafafa;
             border-bottom: 1px solid #d0d0d0;
-            gap: 2px;
+            gap: 4px;
         }
 
         .section-tab {
@@ -733,10 +790,30 @@ function renderGeneralInstructions($total_duration, $totalQuestions)
             font-weight: 700;
             border: 1px solid #ccc;
             border-bottom: none;
-            background: #337ab7;
-            color: #fff;
+            background: #f5f5f5;
+            color: #2f7fc1;
             cursor: pointer;
             margin-top: 3px;
+            border-radius: 2px 2px 0 0;
+        }
+
+        .section-tab:hover {
+            background: #e9eff7;
+        }
+
+        .section-tab.active {
+            background: #337ab7;
+            border-color: #2e6da4;
+            color: #fff;
+        }
+
+        .section-tab .tab-info-icon {
+            font-size: 13px;
+            color: #2f7fc1;
+        }
+
+        .section-tab.active .tab-info-icon {
+            color: #fff;
         }
 
         .exam-header-right {
@@ -820,14 +897,17 @@ function renderGeneralInstructions($total_duration, $totalQuestions)
             position: relative;
         }
 
+        .q-watermark,
+        .ion-qp-body {
+            background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='260' height='160'%3E%3Ctext x='15' y='95' transform='rotate(-32 130 80)' font-family='Arial' font-size='14' font-weight='bold' fill='rgba(0,0,0,0.065)'%3E<?= rawurlencode(htmlspecialchars($displayName . ' | #' . $user_exam_id, ENT_QUOTES, 'UTF-8')) ?>%3C/text%3E%3C/svg%3E");
+            background-repeat: repeat;
+        }
+
         .q-watermark {
             position: absolute;
             inset: 0;
             pointer-events: none;
             user-select: none;
-            opacity: 0.055;
-            background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='260' height='160'%3E%3Ctext x='15' y='95' transform='rotate(-32 130 80)' font-family='Arial' font-size='14' font-weight='bold' fill='%23000'%3E<?= rawurlencode(htmlspecialchars($displayName . ' | #' . $user_exam_id, ENT_QUOTES, 'UTF-8')) ?>%3C/text%3E%3C/svg%3E");
-            background-repeat: repeat;
             z-index: 0;
         }
 
@@ -1227,6 +1307,51 @@ function renderGeneralInstructions($total_duration, $totalQuestions)
             margin-bottom: 12px;
         }
 
+        .ion-qp-body {
+            padding: 12px 24px 20px;
+            background-color: #fff;
+        }
+
+        .ion-qp-section-title {
+            color: #2f7fc1;
+            font-size: 21px;
+            font-weight: 400;
+            margin: 10px 0 16px;
+        }
+
+        .ion-qp-item {
+            display: flex;
+            align-items: flex-start;
+            gap: 14px;
+            padding: 12px 0;
+            border-bottom: 1px solid #d8d8d8;
+            font-size: 13.5px;
+        }
+
+        .ion-qp-num {
+            min-width: 44px;
+            color: #222;
+            font-weight: 400;
+            flex-shrink: 0;
+        }
+
+        .ion-qp-content {
+            flex: 1;
+            min-width: 0;
+        }
+
+        .ion-qp-qtext {
+            color: #111;
+            margin-bottom: 8px;
+            line-height: 1.5;
+        }
+
+        .ion-qp-meta {
+            font-size: 12.5px;
+            font-style: italic;
+            color: #222;
+        }
+
         .ion-summary-backdrop {
             position: fixed;
             inset: 0;
@@ -1271,6 +1396,12 @@ function renderGeneralInstructions($total_duration, $totalQuestions)
             background: #e5eef7;
             color: #1f3b5c;
             font-weight: 700;
+        }
+
+        .ion-summary-table tfoot td {
+            background: #f3f7fb;
+            font-weight: 700;
+            color: #1f3b5c;
         }
 
         .ion-summary-table td:first-child,
@@ -1364,10 +1495,19 @@ function renderGeneralInstructions($total_duration, $totalQuestions)
                     <div class="inst-scroll-body">
                         <div class="inst-section-title">Examination Rules &amp; Important Guidelines:</div>
                         <ul>
+                            <li>Exam: <strong><?= htmlspecialchars($exam_name) ?></strong></li>
                             <li>Exam Language: <strong><?= htmlspecialchars($exam_language) ?></strong></li>
                             <li>Total Questions: <strong><?= $totalQuestions ?></strong> &nbsp;|&nbsp; Total Duration: <strong><?= $total_duration ?> minutes</strong></li>
+                            <?php if ($section_wise && count($sections) > 1): ?>
+                                <li><strong>Section-wise Exam:</strong> This test is divided into <strong><?= count($sections) ?> sections</strong> (<?= htmlspecialchars(implode(', ', array_column($sections, 'name'))) ?>). You can switch between sections anytime using the section tabs at the top.</li>
+                            <?php endif; ?>
+                            <?php if ($is_certification_course): ?>
+                                <li><strong>Certification Course:</strong><?= $mastery_score !== null ? ' Achieve at least <strong>' . rtrim(rtrim(number_format($mastery_score, 2, '.', ''), '0'), '.') . '%</strong> to qualify for certification.' : ' This assessment counts toward certification.' ?></li>
+                            <?php elseif ($mastery_score !== null): ?>
+                                <li><strong>Mastery Score:</strong> Required passing/mastery score is <strong><?= rtrim(rtrim(number_format($mastery_score, 2, '.', ''), '0'), '.') ?>%</strong>.</li>
+                            <?php endif; ?>
                             <li><strong>Tab Switching Policy:</strong> Switching browser tabs or leaving the exam window during the test is strictly prohibited. After <strong>2 warnings</strong>, the 3rd tab switch will automatically submit your examination.</li>
-                            <li>Do not refresh or close the browser tab once the examination starts. Your responses are saved continuously.</li>
+                            <li>Do not refresh or close the browser tab once the examination starts.</li>
                             <li>Click the <strong>Submit</strong> button in the bottom-right palette panel when you finish, or wait for the timer to expire for automatic submission.</li>
                         </ul>
                     </div>
@@ -1405,7 +1545,7 @@ function renderGeneralInstructions($total_duration, $totalQuestions)
         <div id="screen-exam" class="exam-shell <?= $hasProgress ? '' : 'hidden-screen' ?>">
             <!-- Top Dark Bar -->
             <div class="exam-top-bar">
-                <div class="exam-title-gold">Rina Shiksha Sahayak Foundation &mdash; Exam #<?= htmlspecialchars((string) $exam_id) ?></div>
+                <div class="exam-title-gold"><?= htmlspecialchars($exam_name) ?></div>
                 <div class="exam-top-links">
                     <button type="button" class="exam-top-link" data-bs-toggle="modal" data-bs-target="#instructionsModal">
                         <i class="bi bi-info-circle-fill icon-info-circle"></i> Instructions
@@ -1421,17 +1561,23 @@ function renderGeneralInstructions($total_duration, $totalQuestions)
                 <div class="exam-header-left">
                     <div class="paper-badge-row">
                         <span class="paper-pill">
-                            ONLINE ASSESSMENT <i class="bi bi-info-circle-fill"></i>
+                            <?= htmlspecialchars($exam_name) ?> <i class="bi bi-info-circle-fill"></i>
                         </span>
                     </div>
                     <div class="sections-timer-row">
                         <span class="sections-label">Sections</span>
                         <div id="timer-container" class="time-left-box">Time Left : --:--</div>
                     </div>
-                    <div class="section-tabs-row">
-                        <div class="section-tab">
-                            All Questions <i class="bi bi-info-circle-fill"></i>
-                        </div>
+                    <div class="section-tabs-row" id="section-tabs-row">
+                        <?php foreach ($sections as $sIdx => $sec): ?>
+                            <button type="button"
+                                class="section-tab <?= $sIdx === 0 ? 'active' : '' ?>"
+                                data-section-index="<?= $sIdx ?>"
+                                title="<?= htmlspecialchars($sec['name']) ?> (<?= count($sec['question_indices']) ?> questions)">
+                                <span><?= htmlspecialchars($sec['name']) ?></span>
+                                <i class="bi bi-info-circle-fill tab-info-icon"></i>
+                            </button>
+                        <?php endforeach; ?>
                     </div>
                 </div>
 
@@ -1449,7 +1595,7 @@ function renderGeneralInstructions($total_duration, $totalQuestions)
                 <div class="question-pane" id="exam-form">
                     <div class="q-meta-bar">
                         <span>Question Type: MCQ</span>
-                        <span>Question <span id="current-q-num">1</span> of <?= $totalQuestions ?></span>
+                        <span><span id="q-section-label"><?= htmlspecialchars($sections[0]['name'] ?? 'All Questions') ?></span> &nbsp;|&nbsp; Question <span id="current-q-num">1</span> of <span id="section-q-total"><?= count($sections[0]['question_indices'] ?? []) ?></span></span>
                     </div>
                     <div class="q-number-bar">
                         Question No . <span id="q-no-heading">1</span>
@@ -1462,10 +1608,14 @@ function renderGeneralInstructions($total_duration, $totalQuestions)
                         <div id="questions-wrapper">
                             <?php
                             $sequenceNumber = 1;
-                            foreach ($questions as $questionId => $question): ?>
+                            foreach ($questions as $questionId => $question):
+                                $qMeta = $questionSectionMeta[$questionId];
+                            ?>
                                 <div class="question-container"
                                     data-question-id="<?= $questionId ?>"
                                     data-seq="<?= $sequenceNumber ?>"
+                                    data-section-index="<?= $qMeta['section_index'] ?>"
+                                    data-section-seq="<?= $qMeta['section_seq'] ?>"
                                     style="<?= $sequenceNumber > 1 ? 'display:none;' : '' ?>">
                                     <div class="question-text"><?= nl2br($question['question_text']) ?></div>
 
@@ -1530,19 +1680,24 @@ function renderGeneralInstructions($total_duration, $totalQuestions)
                         </div>
                     </div>
 
-                    <div class="palette-section-bar">Questions</div>
+                    <div class="palette-section-bar" id="palette-section-title"><?= htmlspecialchars($sections[0]['name'] ?? 'Questions') ?></div>
                     <div class="palette-sub-title">Choose a Question</div>
 
                     <div class="palette-grid-wrap">
                         <div class="palette-grid" id="status-list">
                             <?php
                             $sequenceNumber = 1;
-                            foreach ($questions as $questionId => $question): ?>
+                            foreach ($questions as $questionId => $question):
+                                $qMeta = $questionSectionMeta[$questionId];
+                            ?>
                                 <button type="button"
                                     class="q-badge q-badge-lg status-not-visited palette-btn"
                                     data-index="<?= $sequenceNumber - 1 ?>"
-                                    data-question-id="<?= $questionId ?>">
-                                    <?= $sequenceNumber ?>
+                                    data-question-id="<?= $questionId ?>"
+                                    data-section-index="<?= $qMeta['section_index'] ?>"
+                                    data-section-seq="<?= $qMeta['section_seq'] ?>"
+                                    style="<?= $qMeta['section_index'] === 0 ? '' : 'display:none;' ?>">
+                                    <?= $qMeta['section_seq'] ?>
                                 </button>
                             <?php
                                 $sequenceNumber++;
@@ -1602,21 +1757,27 @@ function renderGeneralInstructions($total_duration, $totalQuestions)
                         <h6 class="ion-modal-title">Question Paper</h6>
                         <button type="button" class="ion-modal-close" data-bs-dismiss="modal">Close &times;</button>
                     </div>
-                    <div class="modal-body">
+                    <div class="modal-body ion-qp-body">
+                        <p class="ion-timer-note">Note that the timer is ticking while you read this question paper. Close this page to return to answering the questions.</p>
                         <?php
-                        $seq = 1;
-                        foreach ($questions as $question): ?>
-                            <div class="mb-3 pb-2 border-bottom">
-                                <div class="fw-bold mb-1">Q<?= $seq ?>. <?= nl2br($question['question_text']) ?></div>
-                                <div class="ps-3 small text-muted">
-                                    <?php foreach ($question['options'] as $opt): ?>
-                                        <div>(<?= htmlspecialchars($opt['option_key']) ?>) <?= $opt['option_text'] ?></div>
-                                    <?php endforeach; ?>
+                        $lastSectionIdx = -1;
+                        foreach ($questions as $questionId => $question):
+                            $qMeta = $questionSectionMeta[$questionId];
+                            if ($qMeta['section_index'] !== $lastSectionIdx):
+                                $lastSectionIdx = $qMeta['section_index'];
+                        ?>
+                                <div class="ion-qp-section-title">
+                                    <?= htmlspecialchars($sections[$lastSectionIdx]['name']) ?>
+                                </div>
+                            <?php endif; ?>
+                            <div class="ion-qp-item">
+                                <div class="ion-qp-num">Q.<?= $qMeta['section_seq'] ?>)</div>
+                                <div class="ion-qp-content">
+                                    <div class="ion-qp-qtext"><?= nl2br($question['question_text']) ?></div>
+                                    <div class="ion-qp-meta">Question Type: <strong>MCQ</strong></div>
                                 </div>
                             </div>
-                        <?php
-                            $seq++;
-                        endforeach; ?>
+                        <?php endforeach; ?>
                     </div>
                 </div>
             </div>
@@ -1647,7 +1808,17 @@ function renderGeneralInstructions($total_duration, $totalQuestions)
                 const sessionStartTime = <?= (int) $session_start ?> * 1000;
                 const sessionEndTime = sessionStartTime + (totalDurationInMinutes * 60 * 1000);
                 const initialQuestions = <?= json_encode($questions) ?>;
+                const sectionsData = <?= json_encode($sections) ?>;
+                const isSectionWise = <?= $section_wise ? 'true' : 'false' ?>;
                 const hasServerProgress = <?= $hasProgress ? 'true' : 'false' ?>;
+
+                const escHtml = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({
+                    '&': '&amp;',
+                    '<': '&lt;',
+                    '>': '&gt;',
+                    '"': '&quot;',
+                    "'": '&#39;'
+                } [c]));
 
                 // Screen elements
                 const screenInst = document.getElementById('screen-instructions');
@@ -1729,9 +1900,11 @@ function renderGeneralInstructions($total_duration, $totalQuestions)
                 // State (committed/saved answers only update on Save & Next, Mark for Review & Next, or Clear Response)
                 const questionContainers = Array.from(document.querySelectorAll('.question-container'));
                 const paletteButtons = Array.from(document.querySelectorAll('.palette-btn'));
+                const sectionTabs = Array.from(document.querySelectorAll('#section-tabs-row .section-tab'));
                 const visitedIndices = new Set();
                 const savedState = {};
                 let currentQuestionIndex = 0;
+                let currentSectionIndex = 0;
                 let warningCount = 0;
                 let isExamSubmitted = false;
 
@@ -1796,24 +1969,63 @@ function renderGeneralInstructions($total_duration, $totalQuestions)
                         .catch(err => console.error('Error saving answer:', err));
                 }
 
+                function getQuestionStatus(idx) {
+                    const container = questionContainers[idx];
+                    const qId = container.dataset.questionId;
+                    const state = savedState[qId] || {
+                        selected_option: null,
+                        marked_for_review: false
+                    };
+                    const hasAnswer = state.selected_option !== null;
+                    const isMarked = !!state.marked_for_review;
+                    const isVisited = visitedIndices.has(idx);
+
+                    if (!isVisited && !hasAnswer && !isMarked) return 'not-visited';
+                    if (hasAnswer && isMarked) return 'answered-marked';
+                    if (isMarked) return 'marked';
+                    if (hasAnswer) return 'answered';
+                    return 'not-answered';
+                }
+
+                function computeSectionStats(indices) {
+                    const stats = {
+                        total: indices.length,
+                        answered: 0,
+                        notAnswered: 0,
+                        notVisited: 0,
+                        marked: 0,
+                        answeredMarked: 0
+                    };
+                    indices.forEach(idx => {
+                        const status = getQuestionStatus(idx);
+                        if (status === 'not-visited') stats.notVisited++;
+                        else if (status === 'answered-marked') stats.answeredMarked++;
+                        else if (status === 'marked') stats.marked++;
+                        else if (status === 'answered') stats.answered++;
+                        else stats.notAnswered++;
+                    });
+                    return stats;
+                }
+
                 function updatePaletteUI() {
-                    let countAnswered = 0;
-                    let countNotAnswered = 0;
-                    let countNotVisited = 0;
-                    let countMarked = 0;
-                    let countAnsweredMarked = 0;
+                    const activeSection = sectionsData[currentSectionIndex] || {
+                        name: 'Questions',
+                        question_indices: []
+                    };
 
+                    // Update active section tab & palette section header
+                    sectionTabs.forEach((tab, sIdx) => {
+                        tab.classList.toggle('active', sIdx === currentSectionIndex);
+                    });
+                    document.getElementById('palette-section-title').textContent = activeSection.name;
+
+                    // Update every palette button's status & show only active section's buttons
                     questionContainers.forEach((container, idx) => {
-                        const qId = container.dataset.questionId;
-                        const state = savedState[qId] || {
-                            selected_option: null,
-                            marked_for_review: false
-                        };
                         const btn = paletteButtons[idx];
-                        const hasAnswer = state.selected_option !== null;
-                        const isMarked = !!state.marked_for_review;
-                        const isVisited = visitedIndices.has(idx);
+                        const status = getQuestionStatus(idx);
+                        const btnSecIdx = parseInt(btn.dataset.sectionIndex, 10);
 
+                        btn.style.display = (btnSecIdx === currentSectionIndex) ? '' : 'none';
                         btn.classList.remove(
                             'status-not-visited',
                             'status-not-answered',
@@ -1822,34 +2034,19 @@ function renderGeneralInstructions($total_duration, $totalQuestions)
                             'status-answered-marked',
                             'current-q'
                         );
-
+                        btn.classList.add('status-' + status);
                         if (idx === currentQuestionIndex) {
                             btn.classList.add('current-q');
                         }
-
-                        if (!isVisited && !hasAnswer && !isMarked) {
-                            btn.classList.add('status-not-visited');
-                            countNotVisited++;
-                        } else if (hasAnswer && isMarked) {
-                            btn.classList.add('status-answered-marked');
-                            countAnsweredMarked++;
-                        } else if (isMarked) {
-                            btn.classList.add('status-marked');
-                            countMarked++;
-                        } else if (hasAnswer) {
-                            btn.classList.add('status-answered');
-                            countAnswered++;
-                        } else {
-                            btn.classList.add('status-not-answered');
-                            countNotAnswered++;
-                        }
                     });
 
-                    document.getElementById('count-answered').textContent = countAnswered;
-                    document.getElementById('count-not-answered').textContent = countNotAnswered;
-                    document.getElementById('count-not-visited').textContent = countNotVisited;
-                    document.getElementById('count-marked').textContent = countMarked;
-                    document.getElementById('count-answered-marked').textContent = countAnsweredMarked;
+                    // Legend counters reflect active section (or all questions if not section-wise)
+                    const stats = computeSectionStats(activeSection.question_indices);
+                    document.getElementById('count-answered').textContent = stats.answered;
+                    document.getElementById('count-not-answered').textContent = stats.notAnswered;
+                    document.getElementById('count-not-visited').textContent = stats.notVisited;
+                    document.getElementById('count-marked').textContent = stats.marked;
+                    document.getElementById('count-answered-marked').textContent = stats.answeredMarked;
                 }
 
                 function showQuestion(index) {
@@ -1863,10 +2060,21 @@ function renderGeneralInstructions($total_duration, $totalQuestions)
                     });
                     currentQuestionIndex = index;
                     visitedIndices.add(index);
-                    syncDomToSavedState(questionContainers[index]);
 
-                    document.getElementById('current-q-num').textContent = index + 1;
-                    document.getElementById('q-no-heading').textContent = index + 1;
+                    const activeContainer = questionContainers[index];
+                    syncDomToSavedState(activeContainer);
+
+                    currentSectionIndex = parseInt(activeContainer.dataset.sectionIndex || '0', 10);
+                    const activeSection = sectionsData[currentSectionIndex] || {
+                        name: 'All Questions',
+                        question_indices: []
+                    };
+                    const sectionSeq = activeContainer.dataset.sectionSeq || String(index + 1);
+
+                    document.getElementById('q-section-label').textContent = activeSection.name;
+                    document.getElementById('current-q-num').textContent = sectionSeq;
+                    document.getElementById('section-q-total').textContent = activeSection.question_indices.length;
+                    document.getElementById('q-no-heading').textContent = sectionSeq;
                     document.getElementById('btn-prev-q').disabled = (index === 0);
 
                     const saveNextBtn = document.getElementById('btn-save-next');
@@ -1874,6 +2082,17 @@ function renderGeneralInstructions($total_duration, $totalQuestions)
 
                     updatePaletteUI();
                 }
+
+                // Section Tab Clicks
+                sectionTabs.forEach(tab => {
+                    tab.addEventListener('click', () => {
+                        const sIdx = parseInt(tab.dataset.sectionIndex, 10);
+                        const sec = sectionsData[sIdx];
+                        if (sec && sec.question_indices.length > 0) {
+                            showQuestion(sec.question_indices[0]);
+                        }
+                    });
+                });
 
                 // Save & Next (commits selected answer only when clicked)
                 document.getElementById('btn-save-next').addEventListener('click', () => {
@@ -1986,17 +2205,42 @@ function renderGeneralInstructions($total_duration, $totalQuestions)
                     }
                 });
 
-                // Submit confirmation modal (TCS iON Exam Summary style)
+                // Submit confirmation modal (TCS iON Exam Summary style, per-section rows)
                 function openSubmitConfirmation() {
                     if (isExamSubmitted) return;
 
-                    const summary = {
-                        answered: document.getElementById('count-answered').textContent,
-                        notAnswered: document.getElementById('count-not-answered').textContent,
-                        notVisited: document.getElementById('count-not-visited').textContent,
-                        marked: document.getElementById('count-marked').textContent,
-                        answeredMarked: document.getElementById('count-answered-marked').textContent
-                    };
+                    const sectionRowsHtml = sectionsData.map(sec => {
+                        const s = computeSectionStats(sec.question_indices);
+                        return `
+                            <tr>
+                                <td><strong>${escHtml(sec.name)}</strong></td>
+                                <td>${s.total}</td>
+                                <td>${s.answered}</td>
+                                <td>${s.notAnswered}</td>
+                                <td>${s.marked}</td>
+                                <td>${s.answeredMarked}</td>
+                                <td>${s.notVisited}</td>
+                            </tr>
+                        `;
+                    }).join('');
+
+                    let totalRowHtml = '';
+                    if (isSectionWise && sectionsData.length > 1) {
+                        const allStats = computeSectionStats(questionContainers.map((_, i) => i));
+                        totalRowHtml = `
+                            <tfoot>
+                                <tr>
+                                    <td>Total</td>
+                                    <td>${allStats.total}</td>
+                                    <td>${allStats.answered}</td>
+                                    <td>${allStats.notAnswered}</td>
+                                    <td>${allStats.marked}</td>
+                                    <td>${allStats.answeredMarked}</td>
+                                    <td>${allStats.notVisited}</td>
+                                </tr>
+                            </tfoot>
+                        `;
+                    }
 
                     const modal = document.createElement('div');
                     modal.id = 'confirmation-modal';
@@ -2022,16 +2266,9 @@ function renderGeneralInstructions($total_duration, $totalQuestions)
                                             </tr>
                                         </thead>
                                         <tbody>
-                                            <tr>
-                                                <td><strong>All Questions</strong></td>
-                                                <td>${questionContainers.length}</td>
-                                                <td>${summary.answered}</td>
-                                                <td>${summary.notAnswered}</td>
-                                                <td>${summary.marked}</td>
-                                                <td>${summary.answeredMarked}</td>
-                                                <td>${summary.notVisited}</td>
-                                            </tr>
+                                            ${sectionRowsHtml}
                                         </tbody>
+                                        ${totalRowHtml}
                                     </table>
                                 </div>
                                 <div class="ion-summary-prompt">Are you sure you want to submit for final marking?</div>

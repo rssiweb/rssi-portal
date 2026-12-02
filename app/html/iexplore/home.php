@@ -50,6 +50,9 @@ SELECT
     e.show_answer,
     e.is_restricted,
     e.is_paid,
+    e.section_wise,
+    e.mastery_score,
+    e.is_certification_course,
     tem.id AS master_id,
     tem.exam_name AS master_name,
     teg.id AS group_id,
@@ -80,6 +83,8 @@ $groupMap = [];     // group -> masters -> counts (for filters / tiles)
 $catMap = [];       // category -> count
 $langMap = [];      // language -> count
 $totalQuestions = 0;
+$certCount = 0;
+$sectionWiseCount = 0;
 
 foreach ($rows as $r) {
     $gid = (int)($r['group_id'] ?? 0);
@@ -95,25 +100,34 @@ foreach ($rows as $r) {
     $paid = ($r['is_paid'] === 't');
     $restricted = ($r['is_restricted'] === 't');
     $showAnswer = ($r['show_answer'] === 't');
+    $sectionWise = ($r['section_wise'] === 't');
+    $isCertification = ($r['is_certification_course'] === 't');
+    $masteryScore = ($r['mastery_score'] !== null && $r['mastery_score'] !== '') ? (float)$r['mastery_score'] : null;
     $ts = strtotime($r['created_date']);
 
+    if ($isCertification) $certCount++;
+    if ($sectionWise) $sectionWiseCount++;
+
     $exams[] = [
-        'id'         => (int)$r['exam_id'],
-        'name'       => $r['exam_name'],
-        'group_id'   => $gid,
-        'group'      => $gname,
-        'master_id'  => $mid,
-        'master'     => $mname,
-        'duration'   => (int)$r['duration'],
-        'questions'  => (int)$r['total_questions'],
-        'cats'       => $cats,
-        'langs'      => $langs,
-        'paid'       => $paid,
-        'restricted' => $restricted,
-        'showAnswer' => $showAnswer,
-        'created'    => $ts ? date('d M Y', $ts) : '',
-        'ts'         => (int)$ts,
-        'isNew'      => $ts && $ts > (time() - 14 * 86400),
+        'id'              => (int)$r['exam_id'],
+        'name'            => $r['exam_name'],
+        'group_id'        => $gid,
+        'group'           => $gname,
+        'master_id'       => $mid,
+        'master'          => $mname,
+        'duration'        => (int)$r['duration'],
+        'questions'       => (int)$r['total_questions'],
+        'cats'            => $cats,
+        'langs'           => $langs,
+        'paid'            => $paid,
+        'restricted'      => $restricted,
+        'showAnswer'      => $showAnswer,
+        'sectionWise'     => $sectionWise,
+        'masteryScore'    => $masteryScore,
+        'isCertification' => $isCertification,
+        'created'         => $ts ? date('d M Y', $ts) : '',
+        'ts'              => (int)$ts,
+        'isNew'           => $ts && $ts > (time() - 14 * 86400),
     ];
 
     $totalQuestions += (int)$r['total_questions'];
@@ -284,6 +298,9 @@ foreach ($exams as $e) {
         'paid' => $e['paid'],
         'restricted' => $e['restricted'],
         'showAnswer' => $e['showAnswer'],
+        'sectionWise' => $e['sectionWise'],
+        'masteryScore' => $e['masteryScore'],
+        'isCertification' => $e['isCertification'],
         'created' => $e['created'],
     ];
 }
@@ -872,6 +889,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['form_identifier']) &&
             color: var(--xp-amber);
         }
 
+        .xp-pill.cert {
+            background: #f3e8ff;
+            color: #6b21a8;
+        }
+
+        .xp-pill.section {
+            background: #e0f2fe;
+            color: #0369a1;
+        }
+
         .xp-pill.new {
             background: #fef2f2;
             color: #b91c1c;
@@ -891,7 +918,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['form_identifier']) &&
 
         .xp-meta {
             display: flex;
-            gap: 1.1rem;
+            flex-wrap: wrap;
+            gap: .4rem 1.1rem;
             list-style: none;
             padding: 0;
             margin: 0 0 .75rem;
@@ -1132,6 +1160,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['form_identifier']) &&
                             <div class="form-check"><input class="form-check-input" type="radio" name="xpPrice" id="priceFree" value="free"><label class="form-check-label" for="priceFree">Free</label></div>
                             <div class="form-check"><input class="form-check-input" type="radio" name="xpPrice" id="pricePaid" value="paid"><label class="form-check-label" for="pricePaid">Paid</label></div>
 
+                            <h3>Format &amp; type</h3>
+                            <div class="form-check">
+                                <input class="form-check-input" type="checkbox" id="fCert">
+                                <label class="form-check-label" for="fCert">Certification course<span class="xp-check-count">(<?= (int)$certCount ?>)</span></label>
+                            </div>
+                            <div class="form-check">
+                                <input class="form-check-input" type="checkbox" id="fSection">
+                                <label class="form-check-label" for="fSection">Section-wise exam<span class="xp-check-count">(<?= (int)$sectionWiseCount ?>)</span></label>
+                            </div>
+
                             <h3>Duration</h3>
                             <div class="form-check"><input class="form-check-input" type="radio" name="xpDur" id="durAll" value="" checked><label class="form-check-label" for="durAll">Any</label></div>
                             <div class="form-check"><input class="form-check-input" type="radio" name="xpDur" id="durLe30" value="le30"><label class="form-check-label" for="durLe30">Up to 30 min</label></div>
@@ -1174,7 +1212,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['form_identifier']) &&
                         $catNames = array_map(function ($c) {
                             return $c['name'];
                         }, $e['cats']);
-                        $search = mb_strtolower($e['name'] . ' ' . $e['master'] . ' ' . $e['group'] . ' ' . implode(' ', $catNames) . ' ' . implode(' ', $e['langs']), 'UTF-8');
+                        $extraTerms = trim(($e['isCertification'] ? 'certification course ' : '') . ($e['sectionWise'] ? 'section-wise section wise' : ''));
+                        $search = mb_strtolower($e['name'] . ' ' . $e['master'] . ' ' . $e['group'] . ' ' . implode(' ', $catNames) . ' ' . implode(' ', $e['langs']) . ' ' . $extraTerms, 'UTF-8');
                         $catIds = implode(',', array_map(function ($c) {
                             return (int)$c['id'];
                         }, $e['cats']));
@@ -1186,6 +1225,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['form_identifier']) &&
                             data-cats="<?= xp_h($catIds) ?>"
                             data-langs="<?= xp_h(implode('|', $e['langs'])) ?>"
                             data-paid="<?= $e['paid'] ? 'true' : 'false' ?>"
+                            data-cert="<?= $e['isCertification'] ? 'true' : 'false' ?>"
+                            data-section="<?= $e['sectionWise'] ? 'true' : 'false' ?>"
                             data-duration="<?= $e['duration'] ?>"
                             data-questions="<?= $e['questions'] ?>"
                             data-created="<?= $e['ts'] ?>"
@@ -1196,6 +1237,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['form_identifier']) &&
                                     <span class="xp-pill"><?= xp_h($e['group']) ?></span>
                                     <?php if ($e['master_id']) : ?><span class="xp-pill master"><?= xp_h($e['master']) ?></span><?php endif; ?>
                                     <span class="xp-pill <?= $e['paid'] ? 'paid' : 'free' ?>"><?= $e['paid'] ? 'Paid' : 'Free' ?></span>
+                                    <?php if ($e['isCertification']) : ?><span class="xp-pill cert"><i class="bi bi-award me-1"></i>Certification</span><?php endif; ?>
+                                    <?php if ($e['sectionWise']) : ?><span class="xp-pill section">Section-wise</span><?php endif; ?>
                                     <?php if ($e['isNew']) : ?><span class="xp-pill new">New</span><?php endif; ?>
                                 </div>
 
@@ -1205,11 +1248,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['form_identifier']) &&
                                     <li><i class="bi bi-clock-history"></i><?= (int)$e['duration'] ?> min</li>
                                     <li><i class="bi bi-question-circle"></i><?= (int)$e['questions'] ?> questions</li>
                                     <?php if ($e['langs']) : ?><li><i class="bi bi-translate"></i><?= xp_h(implode(', ', $e['langs'])) ?></li><?php endif; ?>
+                                    <?php if ($e['masteryScore'] !== null) : ?><li><i class="bi bi-trophy"></i>Pass: <?= xp_h(rtrim(rtrim(number_format($e['masteryScore'], 2, '.', ''), '0'), '.')) ?>%</li><?php endif; ?>
                                 </ul>
 
                                 <p class="xp-topics">
                                     <?php if ($catNames) : ?>
-                                        <strong>Topics:</strong> <?= xp_h(implode(', ', array_slice($catNames, 0, 3))) ?><?= count($catNames) > 3 ? ' +' . (count($catNames) - 3) . ' more' : '' ?>
+                                        <strong><?= $e['sectionWise'] ? 'Sections:' : 'Topics:' ?></strong> <?= xp_h(implode(', ', array_slice($catNames, 0, 3))) ?><?= count($catNames) > 3 ? ' +' . (count($catNames) - 3) . ' more' : '' ?>
                                     <?php else : ?>
                                         &nbsp;
                                     <?php endif; ?>
@@ -1278,7 +1322,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['form_identifier']) &&
                     <div id="xpNotes"></div>
 
                     <div id="xpCatsWrap" class="mb-3">
-                        <h3 class="h6"><i class="bi bi-diagram-3 me-2"></i>What the test covers</h3>
+                        <h3 class="h6" id="xpCatsTitle"><i class="bi bi-diagram-3 me-2"></i>What the test covers</h3>
                         <div id="xpCats"></div>
                     </div>
 
@@ -1339,6 +1383,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['form_identifier']) &&
                 '"': '&quot;',
                 "'": '&#39;'
             } [c]));
+            const formatScore = v => v == null ? '' : Number(v).toString() + '%';
 
             const items = $$('.xp-item');
             const container = $('#examContainer');
@@ -1357,6 +1402,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['form_identifier']) &&
                 cats: new Set(),
                 langs: new Set(),
                 price: '',
+                cert: false,
+                section: false,
                 dur: '',
                 sort: 'new'
             };
@@ -1408,6 +1455,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['form_identifier']) &&
                     if (!Array.from(state.langs).some(x => l.includes(x))) return false;
                 }
                 if (state.price && d.paid !== (state.price === 'paid' ? 'true' : 'false')) return false;
+                if (state.cert && d.cert !== 'true') return false;
+                if (state.section && d.section !== 'true') return false;
                 if (!durOk(parseInt(d.duration, 10))) return false;
                 if (state.q) {
                     const terms = state.q.toLowerCase().split(/\s+/).filter(Boolean);
@@ -1493,6 +1542,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['form_identifier']) &&
                 });
                 state.langs.forEach(l => chips.push(['lang:' + l, 'Language: ' + l]));
                 if (state.price) chips.push(['price', state.price === 'paid' ? 'Paid' : 'Free']);
+                if (state.cert) chips.push(['cert', 'Certification course']);
+                if (state.section) chips.push(['section', 'Section-wise']);
                 if (state.dur) chips.push(['dur', DUR_LABEL[state.dur]]);
                 if (state.q) chips.push(['q', 'Search: "' + state.q + '"']);
 
@@ -1549,6 +1600,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['form_identifier']) &&
                 if (state.cats.size) p.set('cat', Array.from(state.cats).join(','));
                 if (state.langs.size) p.set('lang', Array.from(state.langs).join(','));
                 if (state.price) p.set('price', state.price);
+                if (state.cert) p.set('cert', '1');
+                if (state.section) p.set('section', '1');
                 if (state.dur) p.set('dur', state.dur);
                 if (state.q) p.set('q', state.q);
                 if (state.sort !== 'new') p.set('sort', state.sort);
@@ -1569,6 +1622,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['form_identifier']) &&
                 (p.get('cat') || '').split(',').filter(Boolean).forEach(c => state.cats.add(c));
                 (p.get('lang') || '').split(',').filter(Boolean).forEach(l => state.langs.add(l));
                 state.price = ['free', 'paid'].includes(p.get('price')) ? p.get('price') : '';
+                state.cert = p.get('cert') === '1';
+                state.section = p.get('section') === '1';
                 state.dur = DUR_LABEL[p.get('dur')] ? p.get('dur') : '';
                 state.q = p.get('q') || '';
                 state.sort = ['new', 'name', 'dur', 'qs'].includes(p.get('sort')) ? p.get('sort') : 'new';
@@ -1580,6 +1635,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['form_identifier']) &&
                 $$('.xp-cat').forEach(i => i.checked = state.cats.has(i.value));
                 $$('.xp-lang').forEach(i => i.checked = state.langs.has(i.value));
                 $$('input[name="xpPrice"]').forEach(i => i.checked = i.value === state.price);
+                $('#fCert').checked = state.cert;
+                $('#fSection').checked = state.section;
                 $$('input[name="xpDur"]').forEach(i => i.checked = i.value === state.dur);
                 $('#searchInput').value = state.q;
                 $('#heroSearch').value = state.q;
@@ -1593,6 +1650,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['form_identifier']) &&
                 state.cats.clear();
                 state.langs.clear();
                 state.price = '';
+                state.cert = false;
+                state.section = false;
                 state.dur = '';
                 syncInputs();
                 apply(true);
@@ -1635,6 +1694,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['form_identifier']) &&
                 state.price = this.value;
                 apply(true);
             }));
+            $('#fCert').addEventListener('change', function() {
+                state.cert = this.checked;
+                apply(true);
+            });
+            $('#fSection').addEventListener('change', function() {
+                state.section = this.checked;
+                apply(true);
+            });
             $$('input[name="xpDur"]').forEach(i => i.addEventListener('change', function() {
                 state.dur = this.value;
                 apply(true);
@@ -1708,6 +1775,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['form_identifier']) &&
                 else if (k.startsWith('cat:')) state.cats.delete(k.slice(4));
                 else if (k.startsWith('lang:')) state.langs.delete(k.slice(5));
                 else if (k === 'price') state.price = '';
+                else if (k === 'cert') state.cert = false;
+                else if (k === 'section') state.section = false;
                 else if (k === 'dur') state.dur = '';
                 else if (k === 'q') state.q = '';
                 syncInputs();
@@ -1734,17 +1803,34 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['form_identifier']) &&
                 $('#xpExamCrumb').textContent = [e.group, e.master].filter(v => v && v !== 'Other tests').join(' > ');
                 $('#xpExamTitle').textContent = e.name;
 
-                const fact = (label, value, icon) => `<div class="col-6 col-md-3"><div class="xp-fact"><div class="label"><i class="bi ${icon} me-1"></i>${label}</div><div class="value">${value}</div></div></div>`;
+                const fact = (label, value, icon) => `<div class="col-6 col-md"><div class="xp-fact"><div class="label"><i class="bi ${icon} me-1"></i>${label}</div><div class="value">${value}</div></div></div>`;
                 $('#xpFacts').innerHTML =
                     fact('Duration', esc(e.duration) + ' min', 'bi-clock-history') +
                     fact('Questions', esc(e.questions), 'bi-question-circle') +
                     fact('Language', e.langs.length ? esc(e.langs.join(', ')) : '-', 'bi-translate') +
-                    fact('Price', e.paid ? 'Paid' : 'Free', 'bi-tag');
+                    fact('Price', e.paid ? 'Paid' : 'Free', 'bi-tag') +
+                    (e.masteryScore !== null ? fact('Mastery score', esc(formatScore(e.masteryScore)), 'bi-trophy') : '');
 
                 const notes = [];
+                if (e.isCertification) {
+                    notes.push([
+                        'success',
+                        'bi-award',
+                        'Certification course' + (e.masteryScore !== null ? `: Achieve at least ${formatScore(e.masteryScore)} to qualify for certification.` : '.')
+                    ]);
+                } else if (e.masteryScore !== null) {
+                    notes.push(['secondary', 'bi-trophy', `Mastery score required: ${formatScore(e.masteryScore)}.`]);
+                }
+                if (e.sectionWise) {
+                    notes.push(['primary', 'bi-layout-split', 'Section-wise exam: Questions are organized into separate sections by topic.']);
+                }
                 if (e.paid) notes.push(['warning', 'bi-currency-rupee', 'This is a paid test. You may need to complete enrolment or payment before you can start.']);
                 if (e.restricted) notes.push(['info', 'bi-lock', 'Access to this test is restricted. It may only be available to eligible users.']);
                 $('#xpNotes').innerHTML = notes.map(n => `<div class="alert alert-${n[0]} py-2 small"><i class="bi ${n[1]} me-2"></i>${esc(n[2])}</div>`).join('');
+
+                $('#xpCatsTitle').innerHTML = e.sectionWise ?
+                    '<i class="bi bi-diagram-3 me-2"></i>Exam sections' :
+                    '<i class="bi bi-diagram-3 me-2"></i>What the test covers';
 
                 const total = e.cats.reduce((s, c) => s + (parseInt(c.count, 10) || 0), 0);
                 $('#xpCatsWrap').hidden = e.cats.length === 0;
@@ -1757,6 +1843,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['form_identifier']) &&
                 $('#xpAfter').innerHTML = (e.showAnswer ?
                         '<li>The correct answers are shown after you finish the test, so you can review your mistakes.</li>' :
                         '<li>The correct answers are not shown after this test.</li>') +
+                    (e.isCertification ?
+                        `<li>This is a certification course${e.masteryScore !== null ? ` (minimum mastery score: ${esc(formatScore(e.masteryScore))})` : ''}.</li>` :
+                        (e.masteryScore !== null ? `<li>Required mastery score: ${esc(formatScore(e.masteryScore))}.</li>` : '')) +
                     '<li>You can come back and attempt other tests at any time.</li>';
 
                 $('#xpAgree').checked = false;

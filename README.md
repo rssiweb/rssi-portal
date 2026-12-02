@@ -89,7 +89,7 @@ For production - update publish.yml file as well under service and update in git
 
 cd D:\RSSILogin\app - our composer is here.
 
-
+<!-- DELETE incorrect question -->
 SELECT
     q.id AS question_id,
     q.question_text AS question,
@@ -115,3 +115,31 @@ GROUP BY
     q.q_language,
     q.correct_option
 ORDER BY q.id;
+<-- Delete incorrect Test-->
+
+WITH target_exams AS MATERIALIZED (
+    SELECT id
+    FROM test_user_exams
+    WHERE user_id = '876408595169'
+),
+deleted_answers AS (
+    DELETE FROM test_user_answers
+    WHERE user_exam_id IN (SELECT id FROM target_exams)
+    RETURNING id
+),
+deleted_sessions AS (
+    DELETE FROM test_user_sessions
+    WHERE user_exam_id IN (SELECT id FROM target_exams)
+      AND (SELECT COUNT(*) FROM deleted_answers) >= 0
+    RETURNING id
+),
+deleted_exams AS (
+    DELETE FROM test_user_exams
+    WHERE id IN (SELECT id FROM target_exams)
+      AND (SELECT COUNT(*) FROM deleted_sessions) >= 0
+    RETURNING id
+)
+SELECT
+    (SELECT COUNT(*) FROM deleted_answers) AS deleted_answers,
+    (SELECT COUNT(*) FROM deleted_sessions) AS deleted_sessions,
+    (SELECT COUNT(*) FROM deleted_exams) AS deleted_exams;
