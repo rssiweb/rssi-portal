@@ -1,6 +1,7 @@
 <?php
 require_once __DIR__ . "/../../bootstrap.php";
 include("../../util/login_util_iexplore.php");
+require_once __DIR__ . "/certificate_config.php";
 
 if (!isLoggedIn("eid")) {
     $_SESSION["login_redirect"] = $_SERVER["PHP_SELF"];
@@ -28,6 +29,9 @@ $query = "SELECT
             uexam.id AS attempt_id, 
             exam.id AS exam_id, 
             exam.name AS exam_name, 
+            exam.total_questions,
+            exam.mastery_score,
+            exam.is_certification_course,
             uexam.score,
             s.id AS session_name, 
             s.status AS session_status, 
@@ -123,7 +127,6 @@ if (!$result) {
                 <!-- <h2>My Exams</h2> -->
 
                 <!-- Filter Form -->
-                <!-- Filter Form -->
                 <form method="get" class="mb-3">
                     <div class="row gx-2">
                         <div class="col-md-3">
@@ -159,31 +162,67 @@ if (!$result) {
                                 <th>Date Taken</th>
                                 <th>Score</th>
                                 <th>Analysis</th>
+                                <th>Certificate</th>
                             </tr>
                         </thead>
                         <tbody>
                             <?php if (pg_num_rows($result) > 0): ?>
-                                <?php while ($row = pg_fetch_assoc($result)): ?>
+                                <?php while ($row = pg_fetch_assoc($result)):
+                                    $pct = ($row['session_status'] === 'submitted')
+                                        ? certCalculatePercentage($row['score'], $row['total_questions'])
+                                        : null;
+                                    $isCertCourse = ($row['is_certification_course'] === 't');
+                                    $hasMastery = ($row['mastery_score'] !== null && $row['mastery_score'] !== '');
+                                    $certEligible = certIsEligible(
+                                        $row['session_status'],
+                                        $row['is_certification_course'],
+                                        $row['mastery_score'],
+                                        $row['score'],
+                                        $row['total_questions']
+                                    );
+                                ?>
                                     <tr>
-                                        <td><?= $row['session_name'] ?></td>
-                                        <td><?= $row['exam_id'] ?></td>
-                                        <td><?= $row['exam_name'] ?></td>
-                                        <td><?= (new DateTime($row['exam_date']))->format('d/m/Y h:i A') ?></td>
-                                        <td><?= $row['score'] ?></td>
+                                        <td><?= htmlspecialchars($row['session_name']) ?></td>
+                                        <td><?= htmlspecialchars($row['exam_id']) ?></td>
                                         <td>
-                                            <!-- <a href="exam_analysis.php?session_name=<?= $row['session_name'] ?>" class="btn btn-outline-primary">View Analysis</a> -->
-
+                                            <?= htmlspecialchars($row['exam_name']) ?>
+                                            <?php if ($isCertCourse): ?>
+                                                <span class="badge bg-info-subtle text-info-emphasis border border-info-subtle ms-1">Certification</span>
+                                            <?php endif; ?>
+                                        </td>
+                                        <td><?= (new DateTime($row['exam_date']))->format('d/m/Y h:i A') ?></td>
+                                        <td>
+                                            <?= htmlspecialchars((string)$row['score']) ?>
+                                            <?php if ($pct !== null): ?>
+                                                <span class="text-muted small">(<?= htmlspecialchars(certFormatPercent($pct)) ?>)</span>
+                                            <?php endif; ?>
+                                        </td>
+                                        <td>
                                             <?php
                                             if ($row['session_status'] === 'submitted') {
-                                                echo '<a href="exam_analysis.php?session_name=' . $row['session_name'] . '" class="btn btn-outline-primary">View Analysis</a>';
+                                                echo '<a href="exam_analysis.php?session_name=' . urlencode($row['session_name']) . '" class="btn btn-outline-primary btn-sm">View Analysis</a>';
                                             } else {
-                                                echo '<a href="exam.php?exam_id=' . $row['exam_id'] . '&session_name=' . $row['session_name'].'" class="btn btn-outline-primary">View/Resume Exam</a>';
+                                                echo '<a href="exam.php?exam_id=' . urlencode($row['exam_id']) . '&session_name=' . urlencode($row['session_name']) . '" class="btn btn-outline-primary btn-sm">View/Resume Exam</a>';
                                             }
                                             ?>
                                         </td>
+                                        <td>
+                                            <?php if ($certEligible): ?>
+                                                <a href="certificate.php?session_name=<?= urlencode($row['session_name']) ?>"
+                                                    target="_blank"
+                                                    class="btn btn-success btn-sm">
+                                                    <i class="bi bi-award me-1"></i>Download Certificate
+                                                </a>
+                                            <?php elseif ($row['session_status'] === 'submitted' && $isCertCourse && $hasMastery): ?>
+                                                <span class="badge bg-light text-secondary border">
+                                                    Needs <?= htmlspecialchars(certFormatPercent((float)$row['mastery_score'])) ?>
+                                                </span>
+                                            <?php else: ?>
+                                                <span class="text-muted">-</span>
+                                            <?php endif; ?>
+                                        </td>
                                     </tr>
                                 <?php endwhile; ?>
-                            <?php else: ?>
                             <?php endif; ?>
                         </tbody>
                     </table>
@@ -196,13 +235,14 @@ if (!$result) {
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
     <script>
         $(document).ready(function() {
-            // Check if resultArr is empty
             <?php if (!empty($result)) : ?>
-                // Initialize DataTables only if resultArr is not empty
                 $('#table-id').DataTable({
-                    // paging: false,
-                    "order": [] // Disable initial sorting
-                    // other options...
+                    "order": [],
+                    "columnDefs": [{
+                        targets: [-1, -2],
+                        orderable: false,
+                        searchable: false
+                    }]
                 });
             <?php endif; ?>
         });

@@ -95,19 +95,45 @@ if ($_SERVER["REQUEST_METHOD"] === "POST" && isset($_POST['bulk_update'])) {
         $labels[] = 'duration';
     }
 
-    // Mastery Score (set numeric value or explicitly clear to NULL)
+    // Mastery Score % (set numeric 0..100 or explicitly clear to NULL)
     $clearMastery = isset($_POST['bulk_clear_mastery_score']) && $_POST['bulk_clear_mastery_score'] === '1';
     $msRaw = trim((string)($_POST['bulk_mastery_score'] ?? ''));
+    $bulkCert = $_POST['bulk_is_certification_course'] ?? '';
+
+    if ($clearMastery && $bulkCert === '1') {
+        examFlash('danger', 'Mastery Score (%) is required for Certification Courses and cannot be cleared.');
+    }
+
     if ($clearMastery) {
+        if ($bulkCert !== '0') {
+            $chk = pg_query_params(
+                $con,
+                "SELECT COUNT(*) FROM test_exams WHERE id = ANY($1::int[]) AND is_certification_course = TRUE",
+                ['{' . implode(',', $ids) . '}']
+            );
+            if ($chk && (int)pg_fetch_result($chk, 0, 0) > 0) {
+                examFlash('danger', 'Cannot clear Mastery Score (%) on selected Certification Course exam(s).');
+            }
+        }
         $sets[] = 'mastery_score = NULL';
         $labels[] = 'mastery score (cleared)';
     } elseif ($msRaw !== '') {
-        if (!is_numeric($msRaw) || (float)$msRaw < 0 || (float)$msRaw > 999.99) {
-            examFlash('danger', 'Mastery score must be between 0 and 999.99.');
+        if (!is_numeric($msRaw) || (float)$msRaw < 0 || (float)$msRaw > 100) {
+            examFlash('danger', 'Mastery Score (%) must be between 0 and 100.');
         }
         $params[] = number_format((float)$msRaw, 2, '.', '');
         $sets[] = 'mastery_score = $' . count($params);
-        $labels[] = 'mastery score';
+        $labels[] = 'mastery score (%)';
+    } elseif ($bulkCert === '1') {
+        // Ensure all selected exams already have a mastery_score if enabling certification without setting a score
+        $chk = pg_query_params(
+            $con,
+            "SELECT COUNT(*) FROM test_exams WHERE id = ANY($1::int[]) AND mastery_score IS NULL",
+            ['{' . implode(',', $ids) . '}']
+        );
+        if ($chk && (int)pg_fetch_result($chk, 0, 0) > 0) {
+            examFlash('danger', 'Please enter a Mastery Score (%) when marking selected exams as Certification Courses.');
+        }
     }
 
     // Languages (replace); only values that really exist in the question bank are accepted
@@ -289,13 +315,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && !isset($_POST['delete_exam'])) {
     $section_wise = isset($_POST['section_wise']) && $_POST['section_wise'] == '1' ? 'true' : 'false';
     $is_certification_course = isset($_POST['is_certification_course']) && $_POST['is_certification_course'] == '1' ? 'true' : 'false';
 
-    // Handle optional mastery_score (NUMERIC(5,2), NULL when blank)
+    // Handle mastery_score % (NUMERIC(5,2) 0..100, required when is_certification_course is true)
     $masteryRaw = trim((string)($_POST['mastery_score'] ?? ''));
     if ($masteryRaw === '') {
+        if ($is_certification_course === 'true') {
+            die("Mastery Score (%) is required when Certification Course is enabled.");
+        }
         $mastery_score = null;
     } else {
-        if (!is_numeric($masteryRaw) || (float)$masteryRaw < 0 || (float)$masteryRaw > 999.99) {
-            die("Mastery score must be a valid number between 0 and 999.99.");
+        if (!is_numeric($masteryRaw) || (float)$masteryRaw < 0 || (float)$masteryRaw > 100) {
+            die("Mastery Score (%) must be a valid percentage between 0 and 100.");
         }
         $mastery_score = number_format((float)$masteryRaw, 2, '.', '');
     }
@@ -632,7 +661,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && !isset($_POST['delete_exam'])) {
                                                 <th>Res.</th>
                                                 <th>Paid</th>
                                                 <th>Section-wise</th>
-                                                <th>Mastery Score</th>
+                                                <th>Mastery Score (%)</th>
                                                 <th>Certification</th>
                                                 <th>Created At</th>
                                                 <th>Actions</th>
@@ -669,7 +698,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && !isset($_POST['delete_exam'])) {
                                                     <td><?= $row['is_restricted'] ?></td>
                                                     <td><?= $row['is_paid'] ?></td>
                                                     <td><?= $row['section_wise'] === 't' ? 'Yes' : 'No' ?></td>
-                                                    <td><?= $msDisplay !== '' ? htmlspecialchars($msDisplay) : '<span class="text-muted">-</span>' ?></td>
+                                                    <td><?= $msDisplay !== '' ? htmlspecialchars($msDisplay) . '%' : '<span class="text-muted">-</span>' ?></td>
                                                     <td><?= $row['is_certification_course'] === 't' ? 'Yes' : 'No' ?></td>
                                                     <td><?= date("d/m/Y h:i A", strtotime($row['created_at'])) ?></td>
                                                     <td>
@@ -1021,10 +1050,23 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && !isset($_POST['delete_exam'])) {
                 const dur = document.getElementById('bulkDuration').value.trim();
                 if (dur !== '') changes.push('Duration: ' + dur + ' min');
                 if (bulkClearMastery.checked) {
-                    changes.push('Mastery score: Clear (NULL)');
+                    if (document.getElementById('bulkCertification').value === '1') {
+                        e.preventDefault();
+                        alert('Mastery Score (%) is required for Certification Courses and cannot be cleared.');
+                        return;
+                    }
+                    changes.push('Mastery Score (%): Clear (NULL)');
                 } else {
                     const ms = bulkMasteryInput.value.trim();
-                    if (ms !== '') changes.push('Mastery score: ' + ms);
+                    if (ms !== '') {
+                        const msNum = Number(ms);
+                        if (Number.isNaN(msNum) || msNum < 0 || msNum > 100) {
+                            e.preventDefault();
+                            alert('Mastery Score (%) must be between 0 and 100.');
+                            return;
+                        }
+                        changes.push('Mastery Score (%): ' + ms + '%');
+                    }
                 }
                 const langs = Array.from(document.getElementById('bulkLanguage').selectedOptions).map(o => o.value);
                 if (langs.length) changes.push('Language: ' + langs.join(', '));
@@ -1120,11 +1162,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && !isset($_POST['delete_exam'])) {
                             <input type="number" class="form-control" id="totalDuration" name="total_duration" required>
                         </div>
 
-                        <!-- Mastery Score -->
+                        <!-- Mastery Score (%) -->
                         <div class="mb-3">
-                            <label for="masteryScore" class="form-label">Mastery Score</label>
-                            <input type="number" step="0.01" min="0" max="999.99" class="form-control" id="masteryScore" name="mastery_score" placeholder="Leave blank if not required">
-                            <div class="form-text">Minimum percentage required to pass or earn certification (optional).</div>
+                            <label for="masteryScore" class="form-label">Mastery Score (%) <span id="masteryRequiredStar" class="text-danger d-none">*</span></label>
+                            <div class="input-group">
+                                <input type="number" step="0.01" min="0" max="100" class="form-control" id="masteryScore" name="mastery_score" placeholder="e.g. 75 (optional unless Certification Course)">
+                                <span class="input-group-text">%</span>
+                            </div>
+                            <div class="form-text" id="masteryScoreHelp">Minimum percentage required to pass (optional unless Certification Course is checked).</div>
                         </div>
 
                         <!-- Categories -->
@@ -1301,8 +1346,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && !isset($_POST['delete_exam'])) {
                                 </select>
                             </div>
                             <div class="col-md-4">
-                                <label for="bulkMasteryScore" class="form-label">Mastery Score</label>
-                                <input type="number" step="0.01" min="0" max="999.99" id="bulkMasteryScore" name="bulk_mastery_score" class="form-control" placeholder="Leave blank for no change">
+                                <label for="bulkMasteryScore" class="form-label">Mastery Score (%)</label>
+                                <div class="input-group">
+                                    <input type="number" step="0.01" min="0" max="100" id="bulkMasteryScore" name="bulk_mastery_score" class="form-control" placeholder="0 - 100">
+                                    <span class="input-group-text">%</span>
+                                </div>
                                 <div class="form-check mt-1">
                                     <input class="form-check-input" type="checkbox" id="bulkClearMastery" name="bulk_clear_mastery_score" value="1">
                                     <label class="form-check-label small" for="bulkClearMastery">Clear mastery score (NULL)</label>
@@ -1341,6 +1389,21 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && !isset($_POST['delete_exam'])) {
             const questionCountContainer = document.getElementById('questionCountContainer');
             const infoBlock = document.getElementById('infoBlock');
             const infoList = document.getElementById('infoList');
+            const masteryScoreInput = document.getElementById('masteryScore');
+            const certCourseCheckbox = document.getElementById('isCertificationCourse');
+            const masteryRequiredStar = document.getElementById('masteryRequiredStar');
+            const masteryScoreHelp = document.getElementById('masteryScoreHelp');
+
+            function syncMasteryRequirement() {
+                const isCert = certCourseCheckbox.checked;
+                masteryScoreInput.required = isCert;
+                masteryRequiredStar.classList.toggle('d-none', !isCert);
+                masteryScoreHelp.textContent = isCert ?
+                    'Required for Certification Courses: enter the minimum percentage (0 - 100%) needed to earn the certificate.' :
+                    'Minimum percentage (0 - 100%) required to pass (optional unless Certification Course is checked).';
+            }
+
+            certCourseCheckbox.addEventListener('change', syncMasteryRequirement);
 
             // ----- Exam group -> exam master (dependent dropdowns) -----
             const examGroups = <?php echo json_encode($examGroups, JSON_UNESCAPED_UNICODE); ?>;
@@ -1447,6 +1510,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && !isset($_POST['delete_exam'])) {
                 // Clear question count inputs and info block
                 questionCountContainer.innerHTML = '';
                 infoList.innerHTML = '';
+                syncMasteryRequirement();
 
                 // Open modal
                 examModal.show();
@@ -1507,6 +1571,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && !isset($_POST['delete_exam'])) {
                     document.getElementById('isPaid').checked = isPaid;
                     document.getElementById('sectionWise').checked = sectionWise;
                     document.getElementById('isCertificationCourse').checked = isCertificationCourse;
+                    syncMasteryRequirement();
 
                     // Set category selections
                     for (let option of categoriesSelect.options) {
@@ -1524,7 +1589,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && !isset($_POST['delete_exam'])) {
                 });
             });
 
-            // Validate total questions and sum of questions per category before form submission
+            // Validate total questions and mastery score % before form submission
             document.getElementById('examForm').addEventListener('submit', function(event) {
                 const totalQuestions = parseInt(document.getElementById('totalQuestions').value, 10);
                 const questionCounts = Array.from(document.querySelectorAll('input[name^="question_count"]'))
@@ -1534,12 +1599,28 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && !isset($_POST['delete_exam'])) {
                 if (questionCounts !== totalQuestions) {
                     event.preventDefault();
                     alert('The total number of questions does not match the sum of questions per category.');
+                    return;
+                }
+
+                const msRaw = masteryScoreInput.value.trim();
+                if (certCourseCheckbox.checked && msRaw === '') {
+                    event.preventDefault();
+                    alert('Mastery Score (%) is required for Certification Courses.');
+                    return;
+                }
+                if (msRaw !== '') {
+                    const msNum = Number(msRaw);
+                    if (Number.isNaN(msNum) || msNum < 0 || msNum > 100) {
+                        event.preventDefault();
+                        alert('Mastery Score (%) must be between 0 and 100.');
+                    }
                 }
             });
 
             // Initial state of the dropdowns
             populateGroups('');
             populateMasters('', '');
+            syncMasteryRequirement();
         });
     </script>
     <script>
