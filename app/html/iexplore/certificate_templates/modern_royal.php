@@ -5,6 +5,9 @@
  * Available variable: $certData
  */
 $e = fn($v) => htmlspecialchars((string)$v, ENT_QUOTES, 'UTF-8');
+// Build the public verification URL for this certificate.
+$baseUrl = 'https://' . ($_SERVER['HTTP_HOST'] ?? 'localhost') . '/iexplore/verify_certificate.php';
+$verifyUrl = $baseUrl . '?id=' . rawurlencode($certData['certificate_no']);
 ?>
 <!doctype html>
 <html lang="en">
@@ -197,6 +200,56 @@ $e = fn($v) => htmlspecialchars((string)$v, ENT_QUOTES, 'UTF-8');
                 print-color-adjust: exact;
             }
         }
+
+        .cert-id-block {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 16px;
+            margin-top: 12px;
+        }
+
+        .cert-id {
+            display: flex;
+            flex-direction: column;
+            gap: 2px;
+        }
+
+        .cert-id .label {
+            font-size: 0.72rem;
+            letter-spacing: .08em;
+            text-transform: uppercase;
+            color: #64748b;
+        }
+
+        .cert-id .value {
+            font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+            font-size: 1.05rem;
+            font-weight: 700;
+            color: #0f172a;
+        }
+
+        .cert-qr {
+            text-align: center;
+            line-height: 1.1;
+        }
+
+        .cert-qr img {
+            display: block;
+            background: #fff;
+            padding: 4px;
+            border-radius: 6px;
+            border: 1px solid #e2e8f0;
+        }
+
+        .cert-qr .qr-caption {
+            display: block;
+            margin-top: 4px;
+            font-size: 0.68rem;
+            letter-spacing: .05em;
+            text-transform: uppercase;
+            color: #64748b;
+        }
     </style>
 </head>
 
@@ -238,9 +291,21 @@ $e = fn($v) => htmlspecialchars((string)$v, ENT_QUOTES, 'UTF-8');
                     <div style="font-size:13px; font-weight:600;"><?= $e($certData['issued_date']) ?></div>
                     <div class="cert-sign-line">Date of Issue</div>
                 </div>
-                <div style="text-align:center; font-size:12px; color:#6b7280;">
+                <!-- <div style="text-align:center; font-size:12px; color:#6b7280;">
                     Certificate ID<br>
                     <strong style="color:#111827;"><?= $e($certData['certificate_no']) ?></strong>
+                </div> -->
+                <div class="cert-id-block">
+                    <div class="cert-id">
+                        <span class="label">Certificate ID</span>
+                        <span class="value"><?= htmlspecialchars($certData['certificate_no']) ?></span>
+                    </div>
+                    <div class="cert-qr">
+                        <img src="https://api.qrserver.com/v1/create-qr-code/?size=140x140&data=<?= urlencode($verifyUrl) ?>"
+                            alt="Scan to verify <?= htmlspecialchars($certData['certificate_no']) ?>"
+                            width="140" height="140">
+                        <span class="qr-caption">Scan to verify</span>
+                    </div>
                 </div>
                 <div style="text-align:right; min-width:220px;">
                     <?php if (!empty($certData['signature_path'])): ?>

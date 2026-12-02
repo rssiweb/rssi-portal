@@ -5,6 +5,9 @@
  * Available variable: $certData
  */
 $e = fn($v) => htmlspecialchars((string)$v, ENT_QUOTES, 'UTF-8');
+// Build the public verification URL for this certificate.
+$baseUrl = 'https://' . ($_SERVER['HTTP_HOST'] ?? 'localhost') . '/iexplore/verify_certificate.php';
+$verifyUrl = $baseUrl . '?id=' . rawurlencode($certData['certificate_no']);
 ?>
 <!doctype html>
 <html lang="en">
@@ -250,6 +253,45 @@ $e = fn($v) => htmlspecialchars((string)$v, ENT_QUOTES, 'UTF-8');
                 print-color-adjust: exact;
             }
         }
+
+        /* Verify block - centered under the seal */
+        .cert-verify-block {
+            margin-top: 12px;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            gap: 4px;
+        }
+
+        .cert-id-text {
+            font-size: 11px;
+            color: #334155;
+            line-height: 1.35;
+            text-align: center;
+        }
+
+        .cert-id-text strong {
+            font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+            font-size: 11.5px;
+            color: #1b3b6f;
+            letter-spacing: 0.3px;
+        }
+
+        .cert-qr img {
+            display: block;
+            background: #fff;
+            padding: 3px;
+            border-radius: 4px;
+            border: 1px solid #cbd5e1;
+        }
+
+        .verify-hint {
+            font-size: 8.5px;
+            letter-spacing: .08em;
+            text-transform: uppercase;
+            color: #6b7280;
+            text-align: center;
+        }
     </style>
 </head>
 
@@ -290,17 +332,33 @@ $e = fn($v) => htmlspecialchars((string)$v, ENT_QUOTES, 'UTF-8');
 
                 <div>
                     <div class="cert-footer">
+                        <!-- Left Column: Date -->
                         <div class="cert-meta-col">
                             <div style="font-weight:600; margin-bottom:4px;"><?= $e($certData['issued_date']) ?></div>
                             <div class="cert-line">Date of Issue</div>
                         </div>
 
-                        <div class="cert-seal">
-                            <span>VERIFIED</span>
-                            <span>CERTIFIED</span>
-                            <span>RSSF</span>
+                        <!-- Center Column: Seal + QR Code -->
+                        <div class="cert-meta-col">
+                            <div class="cert-seal" style="margin: 0 auto;">
+                                <span>VERIFIED</span>
+                                <span>CERTIFIED</span>
+                                <span>RSSF</span>
+                            </div>
+                            <div class="cert-verify-block">
+                                <div class="cert-id-text">
+                                    Certificate No: <strong><?= $e($certData['certificate_no']) ?></strong>
+                                </div>
+                                <div class="cert-qr">
+                                    <img src="https://api.qrserver.com/v1/create-qr-code/?size=90x90&data=<?= urlencode($verifyUrl) ?>"
+                                        alt="QR code to verify certificate <?= $e($certData['certificate_no']) ?>"
+                                        width="90" height="90">
+                                </div>
+                                <div class="verify-hint">Scan to verify</div>
+                            </div>
                         </div>
 
+                        <!-- Right Column: Signature -->
                         <div class="cert-meta-col">
                             <?php if (!empty($certData['signature_path'])): ?>
                                 <img src="<?= $e($certData['signature_path']) ?>" alt="Signature" style="max-height:42px; display:block; margin:0 auto;">
@@ -309,9 +367,6 @@ $e = fn($v) => htmlspecialchars((string)$v, ENT_QUOTES, 'UTF-8');
                             <?php endif; ?>
                             <div class="cert-line"><?= $e($certData['signatory_title']) ?></div>
                         </div>
-                    </div>
-                    <div class="cert-id-line">
-                        Certificate ID: <?= $e($certData['certificate_no']) ?>
                     </div>
                 </div>
             </div>
