@@ -317,6 +317,14 @@ class MenuConfig
                 ]
             ],
 
+            'exam_attempts_certificates' => [
+                'section' => 'iExplore Edge',
+                'sidebar_id' => 'iexploreedge',
+                'pages' => [
+                    'exam_attempts_certificates.php' => ['title' => 'Exam Attempts & Certificates', 'show_in_menu' => true]
+                ]
+            ],
+
             // ============ PERFORMANCE MANAGEMENT ============
             'my_appraisalLink' => [
                 'section' => 'Performance Management',
