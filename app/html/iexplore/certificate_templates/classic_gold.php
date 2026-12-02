@@ -8,6 +8,15 @@ $e = fn($v) => htmlspecialchars((string)$v, ENT_QUOTES, 'UTF-8');
 // Build the public verification URL for this certificate.
 $baseUrl = 'https://' . ($_SERVER['HTTP_HOST'] ?? 'localhost') . '/iexplore/verify_certificate.php';
 $verifyUrl = $baseUrl . '?id=' . rawurlencode($certData['certificate_no']);
+function cert_asset_src(string $p): string
+{
+    if ($p === '') return '';
+    if (is_file($p)) {
+        $mime = @mime_content_type($p) ?: 'image/png';
+        return 'data:' . $mime . ';base64,' . base64_encode(file_get_contents($p));
+    }
+    return $p;
+}
 ?>
 <!doctype html>
 <html lang="en">
@@ -297,7 +306,9 @@ $verifyUrl = $baseUrl . '?id=' . rawurlencode($certData['certificate_no']);
 
 <body>
     <div class="cert-toolbar no-print">
-        <a href="my_exam.php" class="cert-btn">&larr; Back to My Exams</a>
+        <a href="<?= $e($certData['back_url'] ?? 'my_exam.php') ?>" class="cert-btn">
+            &larr; <?= $e($certData['back_label'] ?? 'Back to My Exams') ?>
+        </a>
         <div style="display:flex; gap:10px; align-items:center;">
             <span style="font-size:12.5px; color:#475569;">Tip: Choose <strong>Save as PDF</strong> in the print dialog.</span>
             <button type="button" class="cert-btn cert-btn-primary" onclick="window.print()">Download Certificate (PDF)</button>
@@ -361,7 +372,7 @@ $verifyUrl = $baseUrl . '?id=' . rawurlencode($certData['certificate_no']);
                         <!-- Right Column: Signature -->
                         <div class="cert-meta-col">
                             <?php if (!empty($certData['signature_path'])): ?>
-                                <img src="<?= $e($certData['signature_path']) ?>" alt="Signature" style="max-height:42px; display:block; margin:0 auto;">
+                                <img src="<?= $e(cert_asset_src($certData['signature_path'] ?? '')) ?>" alt="Signature" style="max-height:42px; display:block; margin:0 auto;">
                             <?php else: ?>
                                 <div style="font-family:'Great Vibes', cursive; font-size:24px; color:#1b3b6f;"><?= $e($certData['signatory_name']) ?></div>
                             <?php endif; ?>

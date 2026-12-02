@@ -16,7 +16,7 @@ $certConfig = [
     'signatory_name'     => '',
     'signatory_title'    => 'CHRO, Rina Shiksha Sahayak Foundation',
     'logo_path'          => '', // Optional relative/URL path, e.g. '../img/logo.png'
-    'signature_path'     => 'img\neel_full-removebg-preview.png', // Optional relative/URL path to signature image
+    'signature_path' => 'img/neel_full-removebg-preview.png',
     'certificate_prefix' => 'RSSF-CERT',
 ];
 

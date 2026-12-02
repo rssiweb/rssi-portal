@@ -1,7 +1,17 @@
 <?php
 require_once __DIR__ . "/../../bootstrap.php";
 include("../../util/login_util.php");
-require_once __DIR__ . "../../iexplore/certificate_config.php";   // FIX: was missing leading "/"
+
+$iexploreDir = realpath(__DIR__ . '/../iexplore');
+
+if ($iexploreDir === false || !is_file($iexploreDir . '/certificate_config.php')) {
+    http_response_code(500);
+    echo "Could not locate iexplore/certificate_config.php. Looked for: "
+        . htmlspecialchars(__DIR__ . '/../iexplore/certificate_config.php');
+    exit;
+}
+
+require_once $iexploreDir . '/certificate_config.php';
 
 if (!isLoggedIn("aid")) {
     $_SESSION["login_redirect"] = $_SERVER["PHP_SELF"];
@@ -140,14 +150,27 @@ if (isset($_GET['print_cert']) && trim((string)$_GET['print_cert']) !== '') {
         exit;
     }
 
+    function eac_resolve_asset(string $raw, string $iexploreDir): string
+    {
+        $raw = trim($raw);
+        if ($raw === '') return '';
+        if (preg_match('#^(https?:)?//#i', $raw) || str_starts_with($raw, 'data:')) return $raw;
+
+        $raw = str_replace('\\', '/', $raw);          // Windows slashes -> /
+        if ($raw[0] === '/') return is_file($raw) ? $raw : '';
+
+        $abs = $iexploreDir . '/' . ltrim($raw, '/');
+        return is_file($abs) ? $abs : '';
+    }
+
     $certData = [
         'issuer_name'     => $certConfig['issuer_name'],
         'issuer_tagline'  => $certConfig['issuer_tagline'],
         'portal_name'     => $certConfig['portal_name'],
         'signatory_name'  => $certConfig['signatory_name'],
         'signatory_title' => $certConfig['signatory_title'],
-        'logo_path'       => $certConfig['logo_path'],
-        'signature_path'  => $certConfig['signature_path'],
+        'logo_path'      => eac_resolve_asset((string)$certConfig['logo_path'],      $iexploreDir),
+        'signature_path' => eac_resolve_asset((string)$certConfig['signature_path'], $iexploreDir),
         'certificate_no'  => $eval['cert_no'],
         'candidate_name'  => $eval['candidate_name'],
         'exam_name'       => $row['exam_name'],
@@ -162,7 +185,7 @@ if (isset($_GET['print_cert']) && trim((string)$_GET['print_cert']) !== '') {
     ];
 
     $requestedTemplate = isset($_GET['template']) ? preg_replace('/[^a-zA-Z0-9_-]/', '', $_GET['template']) : '';
-    $templateDir  = __DIR__ . '/certificate_templates';
+    $templateDir = $iexploreDir . '/certificate_templates';
     $templateName = ($requestedTemplate !== '' && file_exists($templateDir . '/' . $requestedTemplate . '.php'))
         ? $requestedTemplate
         : preg_replace('/[^a-zA-Z0-9_-]/', '', $certConfig['active_template']);
@@ -170,7 +193,7 @@ if (isset($_GET['print_cert']) && trim((string)$_GET['print_cert']) !== '') {
     $templatePath = $templateDir . '/' . $templateName . '.php';
     if (!file_exists($templatePath)) {
         http_response_code(500);
-        echo "Certificate template not found.";
+        echo "Certificate template not found. Looked for: " . htmlspecialchars($templatePath);
         exit;
     }
 

@@ -8,6 +8,15 @@ $e = fn($v) => htmlspecialchars((string)$v, ENT_QUOTES, 'UTF-8');
 // Build the public verification URL for this certificate.
 $baseUrl = 'https://' . ($_SERVER['HTTP_HOST'] ?? 'localhost') . '/iexplore/verify_certificate.php';
 $verifyUrl = $baseUrl . '?id=' . rawurlencode($certData['certificate_no']);
+function cert_asset_src(string $p): string
+{
+    if ($p === '') return '';
+    if (is_file($p)) {
+        $mime = @mime_content_type($p) ?: 'image/png';
+        return 'data:' . $mime . ';base64,' . base64_encode(file_get_contents($p));
+    }
+    return $p;
+}
 ?>
 <!doctype html>
 <html lang="en">
@@ -255,7 +264,9 @@ $verifyUrl = $baseUrl . '?id=' . rawurlencode($certData['certificate_no']);
 
 <body>
     <div class="cert-toolbar no-print">
-        <a href="my_exam.php" class="cert-btn">&larr; Back to My Exams</a>
+        <a href="<?= $e($certData['back_url'] ?? 'my_exam.php') ?>" class="cert-btn">
+            &larr; <?= $e($certData['back_label'] ?? 'Back to My Exams') ?>
+        </a>
         <div style="display:flex; gap:10px; align-items:center;">
             <span style="font-size:12.5px; color:#475569;">Tip: Choose <strong>Save as PDF</strong> in the print dialog.</span>
             <button type="button" class="cert-btn cert-btn-primary" onclick="window.print()">Download Certificate (PDF)</button>
@@ -291,10 +302,6 @@ $verifyUrl = $baseUrl . '?id=' . rawurlencode($certData['certificate_no']);
                     <div style="font-size:13px; font-weight:600;"><?= $e($certData['issued_date']) ?></div>
                     <div class="cert-sign-line">Date of Issue</div>
                 </div>
-                <!-- <div style="text-align:center; font-size:12px; color:#6b7280;">
-                    Certificate ID<br>
-                    <strong style="color:#111827;"><?= $e($certData['certificate_no']) ?></strong>
-                </div> -->
                 <div class="cert-id-block">
                     <div class="cert-id">
                         <span class="label">Certificate ID</span>
@@ -309,7 +316,7 @@ $verifyUrl = $baseUrl . '?id=' . rawurlencode($certData['certificate_no']);
                 </div>
                 <div style="text-align:right; min-width:220px;">
                     <?php if (!empty($certData['signature_path'])): ?>
-                        <img src="<?= $e($certData['signature_path']) ?>" alt="Signature" style="max-height:40px;">
+                        <img src="<?= $e(cert_asset_src($certData['signature_path'])) ?>" alt="Signature" style="max-height:40px;">
                     <?php else: ?>
                         <div style="font-size:14px; font-weight:600; color:#3730a3;"><?= $e($certData['signatory_name']) ?></div>
                     <?php endif; ?>
