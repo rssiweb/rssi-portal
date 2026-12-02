@@ -10,17 +10,18 @@ if (!isLoggedIn("eid")) {
 }
 
 validation();
-?>
-<?php
+
 // Get parameters
 $exam_id = isset($_GET['exam_id']) ? $_GET['exam_id'] : null;
 $session_name = isset($_GET['session_name']) ? $_GET['session_name'] : null;
 $auth_code = isset($_GET['auth_code']) ? $_GET['auth_code'] : null;
 $login_redirect = isset($_GET['login_redirect']) ? $_GET['login_redirect'] : null;
-$questions = []; // Ensure it's initialized
+$questions = [];
+$total_duration = 0;
+$session_start = time();
+$user_exam_id = null;
 
 if ($session_name) {
-    // Fetch user_id and session details using a JOIN
     $query = "
     SELECT te.user_id
     FROM test_user_sessions tus
@@ -30,16 +31,12 @@ if ($session_name) {
     $result = pg_query_params($con, $query, [$session_name]);
     $session_data = pg_fetch_assoc($result);
 
-    // Echo the logged-in user's ID for debugging
-    // echo "Logged-in User ID: " . $id . "<br>";
-    // Check if the session belongs to the user
     if (!$session_data || $id != $session_data['user_id']) {
         echo "<script>alert('Unauthorized Access: You do not have permission to access this exam. This may be because the exam session is not linked to your account or the session is invalid or expired. If you believe this is a mistake, please contact support for assistance.'); window.location.href = 'my_exam.php';</script>";
         exit();
     }
 }
 
-// If no exam_id is provided, set a flag to show the form
 $show_form = !$exam_id;
 
 if (!$exam_id) {
@@ -47,8 +44,8 @@ if (!$exam_id) {
     exit;
 }
 
-// Fetch exam details to check if it's restricted
-$exam_query = "SELECT is_restricted FROM test_exams WHERE id = $1";
+// Fetch exam details
+$exam_query = "SELECT is_restricted, total_duration, language FROM test_exams WHERE id = $1";
 $exam_result = pg_query_params($con, $exam_query, array($exam_id));
 
 if (!$exam_result) {
@@ -63,9 +60,10 @@ if (!$exam_row) {
 }
 
 $is_restricted = $exam_row['is_restricted'];
+$total_duration = (int) $exam_row['total_duration'];
+$exam_language = $exam_row['language'];
 
 if (!$show_form) {
-    // If session exists, check its status
     if ($session_name) {
         $session_query = "SELECT * FROM test_user_sessions WHERE id = $1";
         $session_result = pg_query_params($con, $session_query, array($session_name));
@@ -78,28 +76,19 @@ if (!$show_form) {
 
         $user_exam_id = $session_row['user_exam_id'];
         $status = $session_row['status'];
+
         if ($session_row['session_start'] !== null) {
             $session_start = strtotime($session_row['session_start']);
-
-
-            // Fetch total duration for exam
-            $exam_query = "SELECT total_duration FROM test_exams WHERE id = $1";
-            $exam_result = pg_query_params($con, $exam_query, array($exam_id));
-            $exam_row = pg_fetch_assoc($exam_result);
-            $total_duration = $exam_row['total_duration'];
-
-            // Calculate session end time
             $session_end_time = $session_start + ($total_duration * 60);
         }
-        // Check if time expired
+
         if ($status === 'submitted') {
-            // Show a JavaScript alert and redirect to "My Exam" page
             echo '
             <script type="text/javascript">
                 alert("This session has already been completed and cannot be attempted again. You will be redirected to the My Exam page.");
-                window.location.href = "my_exam.php?session_name=' . $session_name . ($login_redirect ? '&login_redirect=true' : '') . '";
+                window.location.href = "my_exam.php?session_name=' . htmlspecialchars($session_name, ENT_QUOTES, 'UTF-8') . ($login_redirect ? '&login_redirect=true' : '') . '";
             </script>';
-            exit; // Stop further execution
+            exit;
         }
 
         // Fetch existing questions and user responses from test_user_answers
@@ -116,8 +105,8 @@ if (!$show_form) {
             if (!isset($questions[$row['question_id']])) {
                 $questions[$row['question_id']] = [
                     'question_text' => $row['question_text'],
-                    'selected_option' => $row['selected_option'], // Store the selected option
-                    'marked_for_review' => $row['marked_for_review'], // Store the marked_for_review status
+                    'selected_option' => $row['selected_option'],
+                    'marked_for_review' => $row['marked_for_review'],
                     'options' => []
                 ];
             }
@@ -139,14 +128,9 @@ if (!$show_form) {
         $user_exam_row = pg_fetch_assoc($user_exam_result);
         $user_exam_id = $user_exam_row['id'];
 
-        // Generate a 6-digit random OTP (only for restricted exams)
         $auth_code = ($is_restricted === 't') ? str_pad(mt_rand(0, 999999), 6, '0', STR_PAD_LEFT) : null;
-
-        // Set session status based on whether the exam is restricted
         $session_status = ($is_restricted === 't') ? 'pending' : 'active';
-        // echo $is_restricted;
 
-        // Insert a new session with the generated OTP (if restricted)
         if ($is_restricted === 't') {
             $session_query = "INSERT INTO test_user_sessions (user_exam_id, status, auth_code) VALUES ($1, $2, $3) RETURNING id";
         } else {
@@ -162,31 +146,24 @@ if (!$show_form) {
         $session_row = pg_fetch_assoc($session_result);
         $session_name = $session_row['id'];
 
-        // Fetch the language for the exam
-        $language_query = "SELECT language FROM test_exams WHERE id = $1";
-        $language_result = pg_query_params($con, $language_query, array($exam_id));
-        $language_row = pg_fetch_assoc($language_result);
-        $language = $language_row['language']; // e.g., "Hindi", "English", or "Hindi,English"
-
-        // Prepare the language filter for the query
+        $language = $exam_language;
         $language_filter = '';
         if ($language === 'Hindi') {
-            $language_filter = "AND q_language = 'Hindi'"; // Use q_language instead of language
+            $language_filter = "AND q_language = 'Hindi'";
         } elseif ($language === 'English') {
-            $language_filter = "AND q_language = 'English'"; // Use q_language instead of language
+            $language_filter = "AND q_language = 'English'";
         } elseif ($language === 'Hindi,English' || $language === 'English,Hindi') {
-            $language_filter = "AND q_language IN ('Hindi', 'English')"; // Use q_language instead of language
+            $language_filter = "AND q_language IN ('Hindi', 'English')";
         } else {
             echo "Error: Invalid language configuration for the exam.";
             exit;
         }
 
-        // Fetch categories linked to the exam with question counts
         $category_query = "SELECT category_id, question_count FROM test_exam_categories WHERE exam_id = $1";
         $category_result = pg_query_params($con, $category_query, array($exam_id));
         $category_data = [];
         while ($row = pg_fetch_assoc($category_result)) {
-            $category_data[] = $row; // Store category_id and question_count
+            $category_data[] = $row;
         }
 
         if (empty($category_data)) {
@@ -194,7 +171,6 @@ if (!$show_form) {
             exit;
         }
 
-        // Fetch random questions for the exam based on question_count for each category and language
         $questions = [];
         foreach ($category_data as $category) {
             $category_id = $category['category_id'];
@@ -226,7 +202,8 @@ if (!$show_form) {
                     if (!isset($questions[$row['question_id']])) {
                         $questions[$row['question_id']] = [
                             'question_text' => $row['question_text'],
-                            'selected_option' => null, // Initialize selected option as null
+                            'selected_option' => null,
+                            'marked_for_review' => 'f',
                             'options' => []
                         ];
                     }
@@ -238,19 +215,16 @@ if (!$show_form) {
             }
         }
 
-        // Insert questions into test_user_answers
         foreach ($questions as $question_id => $q_data) {
             $insert_answer_query = "INSERT INTO test_user_answers (user_exam_id, question_id, selected_option) VALUES ($1, $2, $3)";
             pg_query_params($con, $insert_answer_query, array($user_exam_id, $question_id, null));
         }
 
-        // Redirect with session_name
         header("Location: exam.php?exam_id=$exam_id&session_name=$session_name");
         exit;
     }
-    // If the exam is restricted, check if the OTP has been validated
+
     if ($is_restricted === 't') {
-        // Fetch the session details
         $session_query = "SELECT auth_code, status FROM test_user_sessions WHERE id = $1";
         $session_result = pg_query_params($con, $session_query, array($session_name));
 
@@ -268,24 +242,20 @@ if (!$show_form) {
         $stored_auth_code = $session_row['auth_code'];
         $session_status = $session_row['status'];
 
-        // If the session status is 'pending', prompt for OTP
         if ($session_status === 'pending') {
             if (!$auth_code) {
-                // Show a JavaScript alert with an OTP input form
                 echo '
             <script type="text/javascript">
                 var otp = prompt("This is a restricted exam. Please enter the 6-digit OTP to proceed.\\n\\nTo receive the OTP, please contact RSSI Support Team.");
                 if (otp !== null) {
                     window.location.href = "exam.php?exam_id=' . $exam_id . '&session_name=' . $session_name . '&auth_code=" + otp;
                 } else {
-                    window.location.href = "my_exam.php"; // Redirect if the user cancels the prompt
+                    window.location.href = "my_exam.php";
                 }
             </script>';
                 exit;
             } else {
-                // Validate the OTP
                 if ($auth_code === $stored_auth_code) {
-                    // Update session status to 'active' and start the exam
                     $update_query = "UPDATE test_user_sessions SET status = 'active', session_start = NOW() WHERE id = $1";
                     $update_result = pg_query_params($con, $update_query, array($session_name));
 
@@ -293,18 +263,11 @@ if (!$show_form) {
                         echo "Database query failed: " . pg_last_error($con);
                         exit;
                     }
-                    // Re-fetch the session start time after updating
+
                     $session_query = "SELECT session_start FROM test_user_sessions WHERE id = $1";
                     $session_result = pg_query_params($con, $session_query, array($session_name));
                     $session_row = pg_fetch_assoc($session_result);
                     $session_start = strtotime($session_row['session_start']);
-                    // Fetch total duration for exam
-                    $exam_query = "SELECT total_duration FROM test_exams WHERE id = $1";
-                    $exam_result = pg_query_params($con, $exam_query, array($exam_id));
-                    $exam_row = pg_fetch_assoc($exam_result);
-                    $total_duration = $exam_row['total_duration'];
-
-                    // Calculate session end time
                     $session_end_time = $session_start + ($total_duration * 60);
                 } else {
                     echo "<script>alert('Invalid OTP. Please try again.'); window.location.href = 'exam.php?exam_id=$exam_id&session_name=$session_name';</script>";
@@ -314,6 +277,85 @@ if (!$show_form) {
         }
     }
 }
+
+// Get user display name safely
+$email = $_SESSION['eid'];
+$user_query = pg_query_params($con, "SELECT name FROM test_users WHERE email = $1", [$email]);
+$user = $user_query ? pg_fetch_assoc($user_query) : null;
+$displayName = $user['name'] ?? explode('@', $email)[0];
+
+// Determine whether the user already has progress in this session (skip pre-exam screens on reload)
+$hasProgress = false;
+foreach ($questions as $q) {
+    if ($q['selected_option'] !== null || $q['marked_for_review'] === 't') {
+        $hasProgress = true;
+        break;
+    }
+}
+$totalQuestions = count($questions);
+
+function renderGeneralInstructions($total_duration, $totalQuestions)
+{
+?>
+    <h5>Please read the instructions carefully</h5>
+
+    <div class="inst-section-title">General Instructions:</div>
+    <ol>
+        <li>Total duration of examination is <strong><?= (int) $total_duration ?> minutes</strong>. Total questions: <strong><?= (int) $totalQuestions ?></strong>.</li>
+        <li>The clock will be set at the server. The countdown timer in the top right corner of screen will display the remaining time available for you to complete the examination. When the timer reaches zero, the examination will end by itself. You will not be required to end or submit your examination.</li>
+        <li>
+            The Question Palette displayed on the right side of screen will show the status of each question using one of the following symbols:
+            <ul class="inst-legend-list">
+                <li>
+                    <span class="q-badge q-badge-sm status-not-visited">1</span>
+                    <span>You have not visited the question yet.</span>
+                </li>
+                <li>
+                    <span class="q-badge q-badge-sm status-not-answered">2</span>
+                    <span>You have not answered the question.</span>
+                </li>
+                <li>
+                    <span class="q-badge q-badge-sm status-answered">3</span>
+                    <span>You have answered the question.</span>
+                </li>
+                <li>
+                    <span class="q-badge q-badge-sm status-marked">4</span>
+                    <span>You have NOT answered the question, but have marked the question for review.</span>
+                </li>
+                <li>
+                    <span class="q-badge q-badge-sm status-answered-marked">5</span>
+                    <span>The question(s) "Answered and Marked for Review" will be considered for evaluation.</span>
+                </li>
+            </ul>
+        </li>
+        <li>The Marked for Review status for a question simply indicates that you would like to look at that question again.</li>
+        <li>You can click on the "&lt;" / "&gt;" arrow which appears to the left of question palette to collapse the question palette thereby maximizing the question window.</li>
+    </ol>
+
+    <div class="inst-section-title mt-3">Navigating to a Question:</div>
+    <ol start="6">
+        <li>To answer a question, do the following:
+            <ol type="a">
+                <li>Click on the question number in the Question Palette at the right of your screen to go to that numbered question directly.</li>
+                <li>Click on <strong>Save &amp; Next</strong> to save your answer for the current question and then go to the next question.</li>
+                <li>Click on <strong>Mark for Review &amp; Next</strong> to save your answer for the current question, mark it for review, and then go to the next question.</li>
+            </ol>
+        </li>
+    </ol>
+
+    <div class="inst-section-title mt-3">Answering a Question:</div>
+    <ol start="7">
+        <li>Procedure for answering a multiple choice type question:
+            <ol type="a">
+                <li>To select your answer, click on the button of one of the options.</li>
+                <li>To deselect your chosen answer, click on the <strong>Clear Response</strong> button.</li>
+                <li>To change your chosen answer, click on the button of another option.</li>
+                <li>To save your answer, you MUST click on the <strong>Save &amp; Next</strong> button.</li>
+            </ol>
+        </li>
+    </ol>
+<?php
+}
 ?>
 <!DOCTYPE html>
 <html lang="en">
@@ -321,192 +363,947 @@ if (!$show_form) {
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>iExplore-Online Examination Portal</title>
-    <!-- Favicons -->
+    <title>iExplore - Assessment Examination Center</title>
     <link href="../img/favicon.ico" rel="icon">
     <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0-alpha3/dist/css/bootstrap.min.css" rel="stylesheet">
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css">
     <style>
-        :root {
-            --primary-color: #2c3e50;
-            --secondary-color: #34495e;
-            --accent-color: #3498db;
+        * {
+            box-sizing: border-box;
         }
 
+        html,
         body {
-            /* background-color: #f8f9fa; */
-            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            margin: 0;
+            padding: 0;
+            height: 100%;
+            font-family: Arial, Helvetica, sans-serif;
+            font-size: 14px;
+            color: #222;
+            background: #fff;
+            overflow: hidden;
         }
 
-        .exam-container {
-            display: grid;
-            grid-template-columns: 1fr 300px;
-            gap: 2rem;
-            max-width: 1400px;
-            margin: 2rem auto;
-            padding: 1rem;
+        .hidden-screen {
+            display: none !important;
         }
 
-        .question-container {
-            background: white;
-            border-radius: 8px;
-            box-shadow: 0 2px 4px rgba(0, 0, 0, 0.1);
-            padding: 2rem;
-            min-height: 60vh;
-        }
-
-        .status-sidebar {
-            background: white;
-            border-radius: 8px;
-            box-shadow: 0 2px 4px rgba(0, 0, 0, 0.1);
-            padding: 1.5rem;
-        }
-
-        .question-nav {
+        /* =========================================================
+           PRE-EXAM SCREENS (Instructions & Other Important Info)
+           ========================================================= */
+        .inst-shell {
             display: flex;
-            justify-content: space-between;
-            margin-top: 2rem;
-            padding-top: 1.5rem;
-            border-top: 1px solid #eee;
+            flex-direction: column;
+            height: 100vh;
+            width: 100vw;
         }
 
-        .question-number {
-            color: var(--primary-color);
-            font-size: 1.2rem;
-            margin-bottom: 1.5rem;
-        }
-
-        .question-text {
-            font-size: 1.1rem;
-            line-height: 1.6;
-            margin-bottom: 2rem;
-        }
-
-        .option-label {
-            display: block;
-            padding: 1rem;
-            margin-bottom: 0.5rem;
-            border: 1px solid #ddd;
-            border-radius: 4px;
-            cursor: pointer;
-            transition: all 0.2s;
-        }
-
-        .option-label:hover {
-            background-color: #f8f9fa;
-        }
-
-        .option-input:checked+.option-label {
-            border-color: var(--accent-color);
-            background-color: #e8f4ff;
-        }
-
-        .status-item {
+        .inst-top-bar {
+            height: 44px;
+            background: #2f5597;
+            color: #fff;
             display: flex;
             align-items: center;
-            padding: 0.5rem;
-            margin-bottom: 0.5rem;
-            border-radius: 4px;
+            justify-content: space-between;
+            padding: 0 16px;
+            font-weight: 600;
+            font-size: 14px;
+            flex-shrink: 0;
+        }
+
+        .inst-main-grid {
+            flex: 1;
+            display: flex;
+            min-height: 0;
+            border-bottom: 1px solid #ccc;
+        }
+
+        .inst-left-col {
+            flex: 1;
+            display: flex;
+            flex-direction: column;
+            min-width: 0;
+            border-right: 1px solid #999;
+        }
+
+        .inst-sub-header {
+            background: #bce8f1;
+            color: #3a6f8f;
+            font-size: 18px;
+            font-weight: 700;
+            padding: 8px 14px;
+            border-bottom: 1px solid #a6d5e0;
+            flex-shrink: 0;
+        }
+
+        .inst-scroll-body {
+            flex: 1;
+            overflow-y: auto;
+            padding: 20px 28px;
+            line-height: 1.6;
+            font-size: 13.5px;
+        }
+
+        .inst-scroll-body h5 {
+            text-align: center;
+            font-size: 16px;
+            font-weight: 600;
+            margin-bottom: 18px;
+            font-family: Georgia, "Times New Roman", serif;
+        }
+
+        .inst-section-title {
+            font-weight: 700;
+            text-decoration: underline;
+            margin-bottom: 10px;
+        }
+
+        .inst-legend-list {
+            list-style: none;
+            padding-left: 18px;
+            margin: 10px 0 14px;
+        }
+
+        .inst-legend-list li {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+            margin-bottom: 8px;
+        }
+
+        .inst-footer-actions {
+            border-top: 1px solid #dcdcdc;
+            padding: 12px 18px;
+            background: #fff;
+            flex-shrink: 0;
+        }
+
+        .inst-next-row {
+            display: flex;
+            justify-content: flex-end;
+        }
+
+        .inst-btn-outline {
+            background: #fff;
+            border: 1px solid #ccc;
+            padding: 7px 20px;
+            font-size: 14px;
+            font-weight: 600;
+            border-radius: 2px;
+            cursor: pointer;
+            color: #222;
+        }
+
+        .inst-btn-outline:hover {
+            background: #f3f3f3;
+        }
+
+        .inst-declaration-row {
+            display: flex;
+            align-items: flex-start;
+            gap: 10px;
+            font-size: 12px;
+            line-height: 1.45;
+            margin-bottom: 14px;
+        }
+
+        .inst-declaration-row input[type="checkbox"] {
+            margin-top: 3px;
+            width: 15px;
+            height: 15px;
+            cursor: pointer;
+            flex-shrink: 0;
+        }
+
+        .inst-ready-row {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            position: relative;
+        }
+
+        .btn-ready-begin {
+            background: #6fb2d9;
+            color: #fff;
+            border: none;
+            padding: 9px 26px;
+            font-size: 14px;
+            font-weight: 600;
+            border-radius: 2px;
+            cursor: not-allowed;
+            margin: 0 auto;
+            transition: background 0.15s ease;
+        }
+
+        .btn-ready-begin.enabled {
+            background: #2f7fc1;
             cursor: pointer;
         }
 
-        .status-item:hover,
-        .status-item.active {
-            background-color: #f8f9fa;
-            /* Same as hover effect */
+        .btn-ready-begin.enabled:hover {
+            background: #2468a0;
         }
 
-        .status-indicator {
-            width: 20px;
-            height: 20px;
-            border-radius: 50%;
-            margin-right: 1rem;
-            border: 2px solid #ddd;
+        .inst-right-col {
+            width: 240px;
+            flex-shrink: 0;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            background: #fff;
         }
 
-        .timer-container {
-            background: var(--primary-color);
-            color: white;
-            padding: 1rem;
-            border-radius: 4px;
-            margin-bottom: 1.5rem;
+        .inst-right-top-band {
+            width: 100%;
+            height: 41px;
+            background: #d9dde2;
+            border-bottom: 1px solid #ccc;
+        }
+
+        .candidate-avatar-box {
+            margin-top: 22px;
             text-align: center;
         }
 
-        .hidden {
+        .candidate-avatar-circle {
+            width: 82px;
+            height: 82px;
+            margin: 0 auto 10px;
+            border-radius: 6px;
+            background: linear-gradient(145deg, #dce6f2, #b8cae0);
+            border: 1px solid #9ab0c9;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            color: #2c4a70;
+            font-size: 46px;
+        }
+
+        .candidate-display-name {
+            font-weight: 700;
+            color: #2a568f;
+            font-size: 14px;
+        }
+
+        .inst-bottom-strip {
+            height: 24px;
+            background: #5c717e;
+            color: #fff;
+            font-size: 11px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            flex-shrink: 0;
+        }
+
+        /* =========================================================
+           EXAM UI SHELL (TCS iON Layout)
+           ========================================================= */
+        .exam-shell {
+            display: flex;
+            flex-direction: column;
+            height: 100vh;
+            width: 100vw;
+        }
+
+        /* Top Dark Bar */
+        .exam-top-bar {
+            height: 36px;
+            background: #363636;
+            color: #fff;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            padding: 0 12px;
+            font-size: 13px;
+            flex-shrink: 0;
+        }
+
+        .exam-title-gold {
+            color: #f4d03f;
+            font-weight: 700;
+            font-size: 13px;
+        }
+
+        .exam-top-links {
+            display: flex;
+            align-items: center;
+            gap: 16px;
+        }
+
+        .exam-top-link {
+            color: #fff;
+            text-decoration: none;
+            cursor: pointer;
+            display: inline-flex;
+            align-items: center;
+            gap: 5px;
+            font-size: 12.5px;
+            background: none;
+            border: none;
+            padding: 2px 4px;
+        }
+
+        .exam-top-link:hover {
+            color: #f4d03f;
+        }
+
+        .icon-info-circle {
+            color: #4aa3df;
+            font-size: 15px;
+        }
+
+        .icon-paper-green {
+            color: #7cc576;
+            font-size: 15px;
+        }
+
+        /* Header Sub-grid (Left tabs/timer + Right Candidate) */
+        .exam-header-grid {
+            display: flex;
+            border-bottom: 1px solid #c5c5c5;
+            flex-shrink: 0;
+            background: #fff;
+        }
+
+        .exam-header-left {
+            flex: 1;
+            min-width: 0;
+            display: flex;
+            flex-direction: column;
+        }
+
+        .paper-badge-row {
+            background: #eeeeee;
+            padding: 5px 10px;
+            border-bottom: 1px solid #d5d5d5;
+        }
+
+        .paper-pill {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            background: #337ab7;
+            color: #fff;
+            font-size: 12px;
+            font-weight: 700;
+            padding: 4px 10px;
+            border-radius: 3px;
+        }
+
+        .sections-timer-row {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            padding: 4px 12px;
+            border-bottom: 1px solid #dcdcdc;
+            font-size: 12.5px;
+        }
+
+        .sections-label {
+            color: #555;
+            font-weight: 600;
+        }
+
+        .time-left-box {
+            font-weight: 700;
+            font-size: 13px;
+            color: #111;
+        }
+
+        .time-left-box.warning {
+            color: #c9302c;
+        }
+
+        .section-tabs-row {
+            display: flex;
+            align-items: center;
+            padding: 0 10px;
+            background: #fafafa;
+            border-bottom: 1px solid #d0d0d0;
+            gap: 2px;
+        }
+
+        .section-tab {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            padding: 6px 12px;
+            font-size: 12.5px;
+            font-weight: 700;
+            border: 1px solid #ccc;
+            border-bottom: none;
+            background: #337ab7;
+            color: #fff;
+            cursor: pointer;
+            margin-top: 3px;
+        }
+
+        .exam-header-right {
+            width: 260px;
+            flex-shrink: 0;
+            border-left: 1px solid #c5c5c5;
+            display: flex;
+            align-items: center;
+            gap: 12px;
+            padding: 6px 12px;
+            background: #fff;
+        }
+
+        .mini-avatar {
+            width: 58px;
+            height: 62px;
+            border-radius: 4px;
+            background: linear-gradient(145deg, #dce6f2, #b8cae0);
+            border: 1px solid #9ab0c9;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            color: #2c4a70;
+            font-size: 32px;
+            flex-shrink: 0;
+        }
+
+        .mini-candidate-info {
+            min-width: 0;
+        }
+
+        .mini-candidate-name {
+            font-weight: 700;
+            font-size: 13.5px;
+            color: #222;
+            word-break: break-word;
+        }
+
+        /* Main Split Workspace */
+        .exam-workspace {
+            flex: 1;
+            display: flex;
+            min-height: 0;
+            position: relative;
+        }
+
+        /* Left Question Pane */
+        .question-pane {
+            flex: 1;
+            min-width: 0;
+            display: flex;
+            flex-direction: column;
+            background: #fff;
+        }
+
+        .q-meta-bar {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            padding: 5px 12px;
+            border-bottom: 1px solid #dcdcdc;
+            font-size: 12px;
+            font-weight: 700;
+            background: #fff;
+            flex-shrink: 0;
+        }
+
+        .q-number-bar {
+            padding: 6px 12px;
+            border-bottom: 1px solid #dcdcdc;
+            font-weight: 700;
+            font-size: 14px;
+            background: #fff;
+            flex-shrink: 0;
+        }
+
+        .q-scroll-area {
+            flex: 1;
+            overflow-y: auto;
+            padding: 16px 22px;
+            position: relative;
+        }
+
+        .q-watermark {
+            position: absolute;
+            inset: 0;
+            pointer-events: none;
+            user-select: none;
+            opacity: 0.055;
+            background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='260' height='160'%3E%3Ctext x='15' y='95' transform='rotate(-32 130 80)' font-family='Arial' font-size='14' font-weight='bold' fill='%23000'%3E<?= rawurlencode(htmlspecialchars($displayName . ' | #' . $user_exam_id, ENT_QUOTES, 'UTF-8')) ?>%3C/text%3E%3C/svg%3E");
+            background-repeat: repeat;
+            z-index: 0;
+        }
+
+        .question-container {
+            position: relative;
+            z-index: 1;
+        }
+
+        .question-text {
+            font-size: 14.5px;
+            line-height: 1.65;
+            margin-bottom: 18px;
+            color: #111;
+        }
+
+        .options-container {
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+            max-width: 820px;
+        }
+
+        .option-label {
+            display: flex;
+            align-items: flex-start;
+            gap: 10px;
+            padding: 7px 10px;
+            border-radius: 3px;
+            cursor: pointer;
+            transition: background 0.15s;
+            font-size: 14px;
+        }
+
+        .option-label:hover {
+            background: #f3f7fb;
+        }
+
+        .option-input {
+            margin-top: 4px;
+            cursor: pointer;
+        }
+
+        .q-action-bar {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            padding: 8px 12px;
+            border-top: 1px solid #cfcfcf;
+            background: #fff;
+            flex-shrink: 0;
+            gap: 8px;
+            flex-wrap: wrap;
+        }
+
+        .q-action-left {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            flex-wrap: wrap;
+        }
+
+        .btn-ion-outline {
+            background: #fff;
+            border: 1px solid #c4c4c4;
+            color: #222;
+            padding: 6px 14px;
+            font-size: 13px;
+            border-radius: 2px;
+            cursor: pointer;
+        }
+
+        .btn-ion-outline:hover:not(:disabled) {
+            background: #f4f4f4;
+            border-color: #999;
+        }
+
+        .btn-ion-outline:disabled {
+            opacity: 0.5;
+            cursor: not-allowed;
+        }
+
+        .btn-ion-primary {
+            background: #2f7fc1;
+            border: 1px solid #246aa5;
+            color: #fff;
+            padding: 6px 18px;
+            font-size: 13px;
+            font-weight: 700;
+            border-radius: 2px;
+            cursor: pointer;
+        }
+
+        .btn-ion-primary:hover {
+            background: #2468a0;
+        }
+
+        /* Palette Collapse Handle */
+        .palette-toggle-btn {
+            position: absolute;
+            right: 260px;
+            top: 50%;
+            transform: translateY(-50%);
+            width: 16px;
+            height: 44px;
+            background: #222;
+            color: #fff;
+            border: none;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            cursor: pointer;
+            z-index: 20;
+            font-size: 11px;
+            padding: 0;
+            transition: right 0.2s ease;
+        }
+
+        .exam-workspace.palette-collapsed .palette-toggle-btn {
+            right: 0;
+        }
+
+        .exam-workspace.palette-collapsed .palette-pane {
             display: none;
         }
 
-        /* Header Styles */
-        header {
-            background-color: var(--primary-color);
-            color: white;
-            padding: 1rem;
+        /* Right Palette Pane */
+        .palette-pane {
+            width: 260px;
+            flex-shrink: 0;
+            border-left: 1px solid #bdbdbd;
+            background: #e5eef7;
             display: flex;
-            justify-content: space-between;
+            flex-direction: column;
+            min-height: 0;
+        }
+
+        .legend-box {
+            background: #fff;
+            border-bottom: 1px solid #c5c5c5;
+            padding: 8px 10px;
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 6px 8px;
+            font-size: 11px;
+            flex-shrink: 0;
+        }
+
+        .legend-item {
+            display: flex;
             align-items: center;
+            gap: 6px;
+            line-height: 1.2;
         }
 
-        header .organisation-name,
-        header .user-name {
-            font-size: 1.2rem;
+        .legend-item.full-span {
+            grid-column: 1 / -1;
         }
 
-        /* Sidebar Scrollable */
-        .status-sidebar {
-            background: white;
-            border-radius: 8px;
-            box-shadow: 0 2px 4px rgba(0, 0, 0, 0.1);
-            padding: 1.5rem;
-            height: calc(100vh - 200px);
-            /* Adjust height as needed */
+        .palette-section-bar {
+            background: #3c82be;
+            color: #fff;
+            font-weight: 700;
+            font-size: 13px;
+            padding: 6px 10px;
+            flex-shrink: 0;
+        }
+
+        .palette-sub-title {
+            padding: 6px 10px 4px;
+            font-weight: 700;
+            font-size: 12px;
+            color: #222;
+            flex-shrink: 0;
+        }
+
+        .palette-grid-wrap {
+            flex: 1;
             overflow-y: auto;
-            /* Make the content scrollable */
+            padding: 6px 10px 12px;
+        }
+
+        .palette-grid {
+            display: grid;
+            grid-template-columns: repeat(4, 1fr);
+            gap: 8px;
+        }
+
+        .palette-submit-bar {
+            padding: 8px 12px;
+            background: #e5eef7;
+            border-top: 1px solid #c8d6e5;
+            text-align: center;
+            flex-shrink: 0;
+        }
+
+        .btn-ion-submit {
+            background: #5fa8dc;
+            border: 1px solid #4592ca;
+            color: #fff;
+            font-weight: 700;
+            padding: 6px 26px;
+            font-size: 13px;
+            border-radius: 2px;
+            cursor: pointer;
+        }
+
+        .btn-ion-submit:hover {
+            background: #2f7fc1;
+        }
+
+        /* =========================================================
+           TCS iON 5-STATE STATUS SHAPES (Legend + Palette Buttons)
+           ========================================================= */
+        .q-badge {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            font-weight: 700;
+            border: none;
+            position: relative;
+            user-select: none;
+            flex-shrink: 0;
+        }
+
+        .q-badge-sm {
+            width: 24px;
+            height: 22px;
+            font-size: 11px;
+        }
+
+        .q-badge-lg {
+            width: 100%;
+            height: 34px;
+            font-size: 13px;
+            cursor: pointer;
+        }
+
+        .q-badge-lg.current-q {
+            outline: 2px solid #0b3c6f;
+            outline-offset: 1px;
+        }
+
+        /* 1. Not Visited - Gray rounded square */
+        .status-not-visited {
+            background: linear-gradient(180deg, #f5f5f5 0%, #dcdcdc 100%);
+            color: #222;
+            border: 1px solid #b8b8b8;
+            border-radius: 4px;
+        }
+
+        /* 2. Not Answered - Red downward shield */
+        .status-not-answered {
+            background: linear-gradient(180deg, #f05a30 0%, #c93312 100%);
+            color: #fff;
+            clip-path: polygon(0 0, 100% 0, 100% 70%, 50% 100%, 0 70%);
+            border-radius: 3px 3px 0 0;
+        }
+
+        /* 3. Answered - Green upward shield */
+        .status-answered {
+            background: linear-gradient(180deg, #6dc148 0%, #3d8e25 100%);
+            color: #fff;
+            clip-path: polygon(50% 0, 100% 30%, 100% 100%, 0 100%, 0 30%);
+            border-radius: 0 0 3px 3px;
+        }
+
+        /* 4. Marked for Review - Purple circle */
+        .status-marked {
+            background: radial-gradient(circle at 35% 30%, #8b5fc2 0%, #5b338c 100%);
+            color: #fff;
+            border-radius: 50%;
+            width: 32px;
+            margin: 0 auto;
+        }
+
+        .q-badge-sm.status-marked,
+        .q-badge-sm.status-answered-marked {
+            width: 24px;
+            height: 24px;
+            margin: 0;
+        }
+
+        /* 5. Answered & Marked for Review - Purple circle + green badge */
+        .status-answered-marked {
+            background: radial-gradient(circle at 35% 30%, #8b5fc2 0%, #5b338c 100%);
+            color: #fff;
+            border-radius: 50%;
+            width: 32px;
+            margin: 0 auto;
+            overflow: visible;
+        }
+
+        .status-answered-marked::after {
+            content: "";
+            position: absolute;
+            bottom: -1px;
+            right: -1px;
+            width: 10px;
+            height: 10px;
+            background: #4cae4c;
+            border: 1.5px solid #fff;
+            border-radius: 50%;
+        }
+
+        @media (max-width: 900px) {
+
+            html,
+            body {
+                overflow: auto;
+            }
+
+            .inst-main-grid,
+            .exam-workspace,
+            .exam-header-grid {
+                flex-direction: column;
+            }
+
+            .inst-right-col,
+            .exam-header-right,
+            .palette-pane {
+                width: 100%;
+                border-left: none;
+                border-top: 1px solid #ccc;
+            }
+
+            .palette-toggle-btn {
+                display: none;
+            }
+        }
+
+        /* Anti-copy & print protection */
+        #screen-instructions,
+        #screen-other-instructions,
+        #screen-exam,
+        #questionPaperModal,
+        #instructionsModal {
+            -webkit-user-select: none;
+            -moz-user-select: none;
+            -ms-user-select: none;
+            user-select: none;
+            -webkit-touch-callout: none;
+        }
+
+        @media print {
+            body {
+                display: none !important;
+            }
+        }
+
+        /* TCS iON Modal Styling (Instructions & Exam Summary) */
+        .ion-modal-content {
+            border: 1px solid #2f7fc1;
+            border-radius: 2px;
+            overflow: hidden;
+        }
+
+        .ion-modal-header {
+            background: #1e64b4;
+            color: #fff;
+            padding: 8px 14px;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+        }
+
+        .ion-modal-title {
+            font-size: 14px;
+            font-weight: 700;
+            margin: 0;
+        }
+
+        .ion-modal-close {
+            background: none;
+            border: none;
+            color: #fff;
+            font-size: 12.5px;
+            font-weight: 700;
+            cursor: pointer;
+            padding: 0 4px;
+        }
+
+        .ion-modal-close:hover {
+            text-decoration: underline;
+        }
+
+        .ion-timer-note {
+            color: #0000cc;
+            font-size: 14.5px;
+            margin-bottom: 10px;
+        }
+
+        .ion-inst-heading {
+            text-align: center;
+            color: #2f7fc1;
+            font-weight: 700;
+            font-size: 15px;
+            margin-bottom: 12px;
+        }
+
+        .ion-summary-backdrop {
+            position: fixed;
+            inset: 0;
+            background: rgba(0, 0, 0, 0.45);
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            z-index: 2000;
+            padding: 16px;
+        }
+
+        .ion-summary-dialog {
+            background: #fff;
+            border: 1px solid #2f7fc1;
+            border-radius: 2px;
+            max-width: 760px;
+            width: 100%;
+            box-shadow: 0 6px 24px rgba(0, 0, 0, 0.25);
+            overflow: hidden;
+        }
+
+        .ion-summary-body {
+            padding: 18px 20px;
+            background: #fff;
+        }
+
+        .ion-summary-table {
+            width: 100%;
+            border-collapse: collapse;
+            font-size: 12.5px;
+            margin-bottom: 16px;
+        }
+
+        .ion-summary-table th,
+        .ion-summary-table td {
+            border: 1px solid #bfd1e5;
+            padding: 8px 10px;
+            text-align: center;
+        }
+
+        .ion-summary-table th {
+            background: #e5eef7;
+            color: #1f3b5c;
+            font-weight: 700;
+        }
+
+        .ion-summary-table td:first-child,
+        .ion-summary-table th:first-child {
+            text-align: left;
+        }
+
+        .ion-summary-prompt {
+            text-align: center;
+            font-size: 13.5px;
+            font-weight: 600;
+            color: #222;
+            margin-bottom: 4px;
+        }
+
+        .ion-summary-sub {
+            text-align: center;
+            font-size: 12px;
+            color: #666;
+            margin-bottom: 14px;
+        }
+
+        .ion-summary-actions {
+            display: flex;
+            justify-content: center;
+            gap: 12px;
         }
     </style>
 </head>
 
 <body>
-    <header style="display: flex; justify-content: space-between; align-items: center; padding: 1rem; background-color: var(--primary-color); color: white;">
-        <div class="organisation-name">Rina Shiksha Sahayak Foundation</div>
-        <div class="user-name">
-            <div class="d-flex align-items-center">
-                <?php if (isLoggedIn("eid")) : ?>
-                    <!-- Logged-in State -->
-                    <a href="#" class="text-white me-3"><i class="bi bi-bell"></i></a>
-                    <div class="dropdown">
-                        <?php
-                        // Get user details from database
-                        $email = $_SESSION['eid'];
-                        $user_query = pg_query($con, "SELECT name FROM test_users WHERE email='$email'");
-                        $user = pg_fetch_assoc($user_query);
-                        $displayName = $user['name'] ?? explode('@', $email)[0];
-                        ?>
-
-                        <a class="btn btn-light btn-sm dropdown-toggle" href="#" role="button" data-bs-toggle="dropdown">
-                            <i class="bi bi-person-circle me-2"></i><?= htmlspecialchars($displayName) ?>
-                        </a>
-                        <ul class="dropdown-menu dropdown-menu-end">
-                            <!-- <li><a class="dropdown-item" href="#"><i class="bi bi-person me-2"></i>Profile</a></li>
-                            <li><a class="dropdown-item" href="my_exam.php"><i class="bi bi-graph-up-arrow me-2"></i>My Exam</a></li> -->
-                            <!-- <li><a class="dropdown-item" href="resetpassword.php"><i class="bi bi-gear me-2"></i>Reset Password</a></li> -->
-                            <!-- <li>
-                                <hr class="dropdown-divider">
-                            </li> -->
-                            <li><a class="dropdown-item text-danger" href="logout.php"><i class="bi bi-box-arrow-right me-2"></i>Logout</a></li>
-                        </ul>
-                    </div>
-                <?php else : ?>
-                    <!-- Guest State -->
-                    <a href="register_user.php" class="btn btn-outline-light me-2">Register</a>
-                    <a href="#" class="btn btn-primary" data-bs-toggle="modal" data-bs-target="#loginModal">Login</a>
-                <?php endif; ?>
-            </div>
-        </div>
-    </header>
-    <div class="exam-container" id="exam-form">
-        <?php if ($show_form): ?>
-            <!-- Show the form if no exam_id is provided -->
+    <?php if ($show_form): ?>
+        <div class="container py-5" style="max-width: 500px;">
             <form method="GET" action="">
                 <label for="exam_id" class="form-label">Exam ID:</label>
                 <div class="input-group mb-3">
@@ -514,853 +1311,832 @@ if (!$show_form) {
                     <button class="btn btn-primary" type="submit">Submit</button>
                 </div>
             </form>
-        <?php else: ?>
-            <!-- Main Question Area -->
-            <div class="question-area">
-                <div class="d-flex justify-content-end">
-                    <div id="timer-container" style="font-size: 18px;">
-                        <!-- Timer content goes here -->
+        </div>
+    <?php else: ?>
+
+        <!-- =========================================================
+             PAGE 1: GENERAL INSTRUCTIONS
+             ========================================================= -->
+        <div id="screen-instructions" class="inst-shell <?= $hasProgress ? 'hidden-screen' : '' ?>">
+            <div class="inst-top-bar">
+                <span>Rina Shiksha Sahayak Foundation &mdash; Online Examination</span>
+                <a href="logout.php" class="text-white text-decoration-none small"><i class="bi bi-box-arrow-right me-1"></i>Logout</a>
+            </div>
+
+            <div class="inst-main-grid">
+                <div class="inst-left-col">
+                    <div class="inst-sub-header">Instructions</div>
+                    <div class="inst-scroll-body">
+                        <?php renderGeneralInstructions($total_duration, $totalQuestions); ?>
+                    </div>
+
+                    <div class="inst-footer-actions">
+                        <div class="inst-next-row">
+                            <button type="button" id="btn-to-other-inst" class="inst-btn-outline">Next &gt;</button>
+                        </div>
                     </div>
                 </div>
 
-                <div id="questions-wrapper">
-                    <?php
-                    $sequenceNumber = 1; // Initialize the sequence number
-                    foreach ($questions as $questionId => $question): ?>
-                        <div class="question-container" data-question-id="<?= $questionId ?>" <?= $sequenceNumber > 1 ? 'style="display:none;"' : '' ?>>
-                            <!-- Display the sequence number (e.g., "1 of 5") -->
-                            <div class="question-number">Question <?= $sequenceNumber ?> of <?= count($questions) ?></div>
-                            <div class="question-text"><?= nl2br($question['question_text']) ?></div>
+                <div class="inst-right-col">
+                    <div class="inst-right-top-band"></div>
+                    <div class="candidate-avatar-box">
+                        <div class="candidate-avatar-circle"><i class="bi bi-person-fill"></i></div>
+                        <div class="candidate-display-name"><?= htmlspecialchars($displayName) ?></div>
+                    </div>
+                </div>
+            </div>
 
-                            <!-- Display options for the question -->
-                            <div class="options-container">
-                                <?php foreach ($question['options'] as $option): ?>
-                                    <label class="option-label">
-                                        <input type="radio" class="option-input" name="question-<?= $questionId ?>"
-                                            value="<?= $option['option_key'] ?>">
-                                        <?= $option['option_text'] ?>
-                                    </label>
-                                <?php endforeach; ?>
-                            </div>
-                            <input type="hidden" id="user_exam_id" value="<?php echo $user_exam_id; ?>" />
+            <div class="inst-bottom-strip">iExplore Assessment Portal</div>
+        </div>
 
-                            <!-- Navigation buttons -->
-                            <div class="question-nav">
-                                <button type="button" class="btn btn-outline-primary prev-btn" <?= $sequenceNumber === 1 ? 'disabled' : '' ?>>
-                                    Previous
+        <!-- =========================================================
+             PAGE 2: OTHER IMPORTANT INSTRUCTIONS & DECLARATION
+             ========================================================= -->
+        <div id="screen-other-instructions" class="inst-shell hidden-screen">
+            <div class="inst-top-bar">
+                <span>Rina Shiksha Sahayak Foundation &mdash; Online Examination</span>
+                <a href="logout.php" class="text-white text-decoration-none small"><i class="bi bi-box-arrow-right me-1"></i>Logout</a>
+            </div>
+
+            <div class="inst-main-grid">
+                <div class="inst-left-col">
+                    <div class="inst-sub-header">Other Important Instructions</div>
+                    <div class="inst-scroll-body">
+                        <div class="inst-section-title">Examination Rules &amp; Important Guidelines:</div>
+                        <ul>
+                            <li>Exam Language: <strong><?= htmlspecialchars($exam_language) ?></strong></li>
+                            <li>Total Questions: <strong><?= $totalQuestions ?></strong> &nbsp;|&nbsp; Total Duration: <strong><?= $total_duration ?> minutes</strong></li>
+                            <li><strong>Tab Switching Policy:</strong> Switching browser tabs or leaving the exam window during the test is strictly prohibited. After <strong>2 warnings</strong>, the 3rd tab switch will automatically submit your examination.</li>
+                            <li>Do not refresh or close the browser tab once the examination starts. Your responses are saved continuously.</li>
+                            <li>Click the <strong>Submit</strong> button in the bottom-right palette panel when you finish, or wait for the timer to expire for automatic submission.</li>
+                        </ul>
+                    </div>
+
+                    <div class="inst-footer-actions">
+                        <div class="inst-declaration-row">
+                            <input type="checkbox" id="agree-instructions">
+                            <label for="agree-instructions" style="cursor:pointer;">
+                                I have read and understood the instructions. All computer hardware allotted to me are in proper working condition. I declare that I am not in possession of / not wearing / not carrying any prohibited gadget like mobile phone, bluetooth devices etc. / any prohibited material with me into the Examination Hall. I agree that in case of not adhering to the instructions, I shall be liable to be debarred from this Test and/or to disciplinary action, which may include ban from future Tests / Examinations.
+                            </label>
+                        </div>
+                        <div class="inst-ready-row">
+                            <button type="button" id="btn-back-inst" class="inst-btn-outline">&lt; Previous</button>
+                            <button type="button" id="btn-ready-begin" class="btn-ready-begin" disabled>I am ready to begin</button>
+                            <span style="width: 105px;"></span>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="inst-right-col">
+                    <div class="inst-right-top-band"></div>
+                    <div class="candidate-avatar-box">
+                        <div class="candidate-avatar-circle"><i class="bi bi-person-fill"></i></div>
+                        <div class="candidate-display-name"><?= htmlspecialchars($displayName) ?></div>
+                    </div>
+                </div>
+            </div>
+
+            <div class="inst-bottom-strip">iExplore Assessment Portal</div>
+        </div>
+
+        <!-- =========================================================
+             PAGE 3: EXAM UI (TCS iON Style)
+             ========================================================= -->
+        <div id="screen-exam" class="exam-shell <?= $hasProgress ? '' : 'hidden-screen' ?>">
+            <!-- Top Dark Bar -->
+            <div class="exam-top-bar">
+                <div class="exam-title-gold">Rina Shiksha Sahayak Foundation &mdash; Exam #<?= htmlspecialchars((string) $exam_id) ?></div>
+                <div class="exam-top-links">
+                    <button type="button" class="exam-top-link" data-bs-toggle="modal" data-bs-target="#instructionsModal">
+                        <i class="bi bi-info-circle-fill icon-info-circle"></i> Instructions
+                    </button>
+                    <button type="button" class="exam-top-link" data-bs-toggle="modal" data-bs-target="#questionPaperModal">
+                        <i class="bi bi-file-earmark-text-fill icon-paper-green"></i> Question Paper
+                    </button>
+                </div>
+            </div>
+
+            <!-- Header Sub-grid -->
+            <div class="exam-header-grid">
+                <div class="exam-header-left">
+                    <div class="paper-badge-row">
+                        <span class="paper-pill">
+                            ONLINE ASSESSMENT <i class="bi bi-info-circle-fill"></i>
+                        </span>
+                    </div>
+                    <div class="sections-timer-row">
+                        <span class="sections-label">Sections</span>
+                        <div id="timer-container" class="time-left-box">Time Left : --:--</div>
+                    </div>
+                    <div class="section-tabs-row">
+                        <div class="section-tab">
+                            All Questions <i class="bi bi-info-circle-fill"></i>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="exam-header-right">
+                    <div class="mini-avatar"><i class="bi bi-person-fill"></i></div>
+                    <div class="mini-candidate-info">
+                        <div class="mini-candidate-name"><?= htmlspecialchars($displayName) ?></div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Main Workspace -->
+            <div class="exam-workspace" id="exam-workspace">
+                <!-- Left Question Area -->
+                <div class="question-pane" id="exam-form">
+                    <div class="q-meta-bar">
+                        <span>Question Type: MCQ</span>
+                        <span>Question <span id="current-q-num">1</span> of <?= $totalQuestions ?></span>
+                    </div>
+                    <div class="q-number-bar">
+                        Question No . <span id="q-no-heading">1</span>
+                    </div>
+
+                    <div class="q-scroll-area">
+                        <div class="q-watermark"></div>
+                        <input type="hidden" id="user_exam_id" value="<?= htmlspecialchars((string) $user_exam_id) ?>" />
+
+                        <div id="questions-wrapper">
+                            <?php
+                            $sequenceNumber = 1;
+                            foreach ($questions as $questionId => $question): ?>
+                                <div class="question-container"
+                                    data-question-id="<?= $questionId ?>"
+                                    data-seq="<?= $sequenceNumber ?>"
+                                    style="<?= $sequenceNumber > 1 ? 'display:none;' : '' ?>">
+                                    <div class="question-text"><?= nl2br($question['question_text']) ?></div>
+
+                                    <div class="options-container">
+                                        <?php foreach ($question['options'] as $option): ?>
+                                            <label class="option-label">
+                                                <input type="radio"
+                                                    class="option-input"
+                                                    name="question-<?= $questionId ?>"
+                                                    value="<?= htmlspecialchars($option['option_key']) ?>">
+                                                <span><?= $option['option_text'] ?></span>
+                                            </label>
+                                        <?php endforeach; ?>
+                                    </div>
+                                </div>
+                            <?php
+                                $sequenceNumber++;
+                            endforeach; ?>
+                        </div>
+                    </div>
+
+                    <!-- Bottom Sticky Action Bar -->
+                    <div class="q-action-bar">
+                        <div class="q-action-left">
+                            <button type="button" class="btn-ion-outline" id="btn-mark-next">Mark for Review &amp; Next</button>
+                            <button type="button" class="btn-ion-outline" id="btn-clear-response">Clear Response</button>
+                            <button type="button" class="btn-ion-outline" id="btn-prev-q" disabled>&lt; Previous</button>
+                        </div>
+                        <div>
+                            <button type="button" class="btn-ion-primary" id="btn-save-next">Save &amp; Next</button>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Collapse/Expand Palette Handle -->
+                <button type="button" class="palette-toggle-btn" id="palette-toggle-btn" title="Toggle Question Palette">
+                    <i class="bi bi-chevron-right" id="palette-toggle-icon"></i>
+                </button>
+
+                <!-- Right Question Palette Sidebar -->
+                <div class="palette-pane" id="palette-pane">
+                    <div class="legend-box">
+                        <div class="legend-item">
+                            <span class="q-badge q-badge-sm status-answered" id="count-answered">0</span>
+                            <span>Answered</span>
+                        </div>
+                        <div class="legend-item">
+                            <span class="q-badge q-badge-sm status-not-answered" id="count-not-answered">0</span>
+                            <span>Not Answered</span>
+                        </div>
+                        <div class="legend-item">
+                            <span class="q-badge q-badge-sm status-not-visited" id="count-not-visited">0</span>
+                            <span>Not Visited</span>
+                        </div>
+                        <div class="legend-item">
+                            <span class="q-badge q-badge-sm status-marked" id="count-marked">0</span>
+                            <span>Marked for Review</span>
+                        </div>
+                        <div class="legend-item full-span">
+                            <span class="q-badge q-badge-sm status-answered-marked" id="count-answered-marked">0</span>
+                            <span>Answered &amp; Marked for Review (will also be evaluated)</span>
+                        </div>
+                    </div>
+
+                    <div class="palette-section-bar">Questions</div>
+                    <div class="palette-sub-title">Choose a Question</div>
+
+                    <div class="palette-grid-wrap">
+                        <div class="palette-grid" id="status-list">
+                            <?php
+                            $sequenceNumber = 1;
+                            foreach ($questions as $questionId => $question): ?>
+                                <button type="button"
+                                    class="q-badge q-badge-lg status-not-visited palette-btn"
+                                    data-index="<?= $sequenceNumber - 1 ?>"
+                                    data-question-id="<?= $questionId ?>">
+                                    <?= $sequenceNumber ?>
                                 </button>
-                                <div>
-                                    <!-- Clear Selection Button -->
-                                    <button type="button" class="btn btn-outline-danger clear-btn hidden">
-                                        Clear Selection
-                                    </button>
-                                    <button type="button" class="btn btn-outline-secondary mark-btn">
-                                        Mark for Review
-                                    </button>
-                                    <button type="button"
-                                        class="btn btn-primary next-btn"
-                                        data-question="<?= $sequenceNumber ?>"
-                                        <?= $sequenceNumber === count($questions) ? 'id="submit-exam"' : '' ?>>
-                                        <?= $sequenceNumber === count($questions) ? 'Submit' : 'Next' ?>
-                                    </button>
+                            <?php
+                                $sequenceNumber++;
+                            endforeach; ?>
+                        </div>
+                    </div>
+
+                    <div class="palette-submit-bar">
+                        <button type="button" class="btn-ion-submit" id="btn-submit-exam">Submit</button>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Result Section -->
+        <div id="result-container" class="mt-5 d-none text-center container">
+            <div class="card border-success mx-auto" style="max-width: 500px;">
+                <div class="card-header bg-success text-white">
+                    <h3 class="card-title mb-0">Exam Submitted Successfully!</h3>
+                </div>
+                <div class="card-body">
+                    <p class="fs-4">
+                        <span id="score" class="text-success fw-bold"></span>
+                    </p>
+                    <div class="mt-4">
+                        <p class="text-muted">
+                            You can view the detailed analysis of your performance in the <strong>My Exam</strong> section.
+                        </p>
+                        <a href="my_exam.php" class="btn btn-outline-success">Go to My Exams</a>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Instructions Modal (Top Bar) -->
+        <div class="modal fade" id="instructionsModal" tabindex="-1" aria-hidden="true">
+            <div class="modal-dialog modal-xl modal-dialog-scrollable">
+                <div class="modal-content ion-modal-content">
+                    <div class="ion-modal-header">
+                        <h6 class="ion-modal-title">Instructions</h6>
+                        <button type="button" class="ion-modal-close" data-bs-dismiss="modal">Close &times;</button>
+                    </div>
+                    <div class="modal-body inst-scroll-body">
+                        <p class="ion-timer-note">Note that the timer is ticking. Kindly close this window to attend to the questions.</p>
+                        <div class="ion-inst-heading">Instructions</div>
+                        <?php renderGeneralInstructions($total_duration, $totalQuestions); ?>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Question Paper Modal (Top Bar) -->
+        <div class="modal fade" id="questionPaperModal" tabindex="-1" aria-hidden="true">
+            <div class="modal-dialog modal-xl modal-dialog-scrollable">
+                <div class="modal-content ion-modal-content">
+                    <div class="ion-modal-header">
+                        <h6 class="ion-modal-title">Question Paper</h6>
+                        <button type="button" class="ion-modal-close" data-bs-dismiss="modal">Close &times;</button>
+                    </div>
+                    <div class="modal-body">
+                        <?php
+                        $seq = 1;
+                        foreach ($questions as $question): ?>
+                            <div class="mb-3 pb-2 border-bottom">
+                                <div class="fw-bold mb-1">Q<?= $seq ?>. <?= nl2br($question['question_text']) ?></div>
+                                <div class="ps-3 small text-muted">
+                                    <?php foreach ($question['options'] as $opt): ?>
+                                        <div>(<?= htmlspecialchars($opt['option_key']) ?>) <?= $opt['option_text'] ?></div>
+                                    <?php endforeach; ?>
+                                </div>
+                            </div>
+                        <?php
+                            $seq++;
+                        endforeach; ?>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Loading Modal -->
+        <div class="modal fade" id="myModal" tabindex="-1" aria-hidden="true">
+            <div class="modal-dialog modal-dialog-centered">
+                <div class="modal-content">
+                    <div class="modal-body text-center py-4">
+                        <div class="spinner-border mb-2" role="status">
+                            <span class="visually-hidden">Loading...</span>
+                        </div>
+                        <p id="loadingMessage" class="mb-0">Submission in progress. Please do not close or reload this page.</p>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0-alpha3/dist/js/bootstrap.bundle.min.js"></script>
+        <script src="https://cdnjs.cloudflare.com/ajax/libs/jquery/3.6.0/jquery.min.js"></script>
+        <script>
+            document.addEventListener('DOMContentLoaded', () => {
+                const userExamId = <?= json_encode($user_exam_id) ?>;
+                const examId = <?= json_encode((int) $exam_id) ?>;
+                const userId = <?= json_encode((string) $id) ?>;
+                const totalDurationInMinutes = <?= (int) $total_duration ?>;
+                const sessionStartTime = <?= (int) $session_start ?> * 1000;
+                const sessionEndTime = sessionStartTime + (totalDurationInMinutes * 60 * 1000);
+                const initialQuestions = <?= json_encode($questions) ?>;
+                const hasServerProgress = <?= $hasProgress ? 'true' : 'false' ?>;
+
+                // Screen elements
+                const screenInst = document.getElementById('screen-instructions');
+                const screenOtherInst = document.getElementById('screen-other-instructions');
+                const screenExam = document.getElementById('screen-exam');
+                const agreeCheckbox = document.getElementById('agree-instructions');
+                const btnReadyBegin = document.getElementById('btn-ready-begin');
+
+                const storageKeyStarted = `exam_started_${userExamId}`;
+                let examStarted = hasServerProgress || sessionStorage.getItem(storageKeyStarted) === '1';
+
+                if (examStarted) {
+                    screenInst.classList.add('hidden-screen');
+                    screenOtherInst.classList.add('hidden-screen');
+                    screenExam.classList.remove('hidden-screen');
+                }
+
+                // Page 1 -> Page 2
+                document.getElementById('btn-to-other-inst').addEventListener('click', () => {
+                    screenInst.classList.add('hidden-screen');
+                    screenOtherInst.classList.remove('hidden-screen');
+                });
+
+                // Page 2 -> Page 1
+                document.getElementById('btn-back-inst').addEventListener('click', () => {
+                    screenOtherInst.classList.add('hidden-screen');
+                    screenInst.classList.remove('hidden-screen');
+                });
+
+                // Enable "I am ready to begin" only when checkbox is checked
+                agreeCheckbox.addEventListener('change', () => {
+                    btnReadyBegin.disabled = !agreeCheckbox.checked;
+                    btnReadyBegin.classList.toggle('enabled', agreeCheckbox.checked);
+                });
+
+                // Page 2 -> Exam UI
+                btnReadyBegin.addEventListener('click', () => {
+                    if (!agreeCheckbox.checked) return;
+                    examStarted = true;
+                    sessionStorage.setItem(storageKeyStarted, '1');
+                    screenOtherInst.classList.add('hidden-screen');
+                    screenExam.classList.remove('hidden-screen');
+                    if (document.documentElement.requestFullscreen) {
+                        document.documentElement.requestFullscreen().catch(() => {});
+                    }
+                });
+
+                // Anti-copy, right-click, drag, and shortcut protection
+                ['contextmenu', 'copy', 'cut', 'dragstart', 'selectstart'].forEach(evt => {
+                    document.addEventListener(evt, (e) => {
+                        if (evt === 'selectstart' && e.target && ['INPUT', 'TEXTAREA'].includes(e.target.tagName)) {
+                            return;
+                        }
+                        e.preventDefault();
+                    });
+                });
+
+                document.addEventListener('keydown', (e) => {
+                    const key = e.key.toLowerCase();
+                    const ctrlOrCmd = e.ctrlKey || e.metaKey;
+                    if (
+                        e.key === 'F12' ||
+                        (ctrlOrCmd && ['c', 'x', 'a', 'u', 's', 'p'].includes(key)) ||
+                        (ctrlOrCmd && e.shiftKey && ['i', 'j', 'c'].includes(key))
+                    ) {
+                        e.preventDefault();
+                    }
+                });
+
+                // Modals & Escape guard
+                const loadingModal = new bootstrap.Modal(document.getElementById('myModal'), {
+                    backdrop: 'static',
+                    keyboard: false
+                });
+                document.body.addEventListener('keydown', (event) => {
+                    if (event.key === 'Escape') event.preventDefault();
+                });
+
+                // State (committed/saved answers only update on Save & Next, Mark for Review & Next, or Clear Response)
+                const questionContainers = Array.from(document.querySelectorAll('.question-container'));
+                const paletteButtons = Array.from(document.querySelectorAll('.palette-btn'));
+                const visitedIndices = new Set();
+                const savedState = {};
+                let currentQuestionIndex = 0;
+                let warningCount = 0;
+                let isExamSubmitted = false;
+
+                function syncDomToSavedState(container) {
+                    const qId = container.dataset.questionId;
+                    const state = savedState[qId] || {
+                        selected_option: null,
+                        marked_for_review: false
+                    };
+                    container.querySelectorAll('.option-input').forEach(radio => {
+                        radio.checked = (state.selected_option !== null && radio.value === state.selected_option);
+                    });
+                    container.classList.toggle('marked-for-review', !!state.marked_for_review);
+                }
+
+                // Repopulate saved answers & marked-for-review state from server
+                questionContainers.forEach((container, idx) => {
+                    const qId = container.dataset.questionId;
+                    const qData = initialQuestions[qId] || {};
+                    const isMarked = qData.marked_for_review === 't';
+                    const selectedOpt = qData.selected_option ?? null;
+
+                    savedState[qId] = {
+                        selected_option: selectedOpt,
+                        marked_for_review: isMarked
+                    };
+
+                    if (selectedOpt !== null || isMarked) {
+                        visitedIndices.add(idx);
+                    }
+                    syncDomToSavedState(container);
+                });
+
+                // Mark Question 1 as visited immediately
+                if (questionContainers.length > 0) {
+                    visitedIndices.add(0);
+                }
+
+                function getSelectedOption(container) {
+                    const checked = container.querySelector('input[type="radio"]:checked');
+                    return checked ? checked.value : null;
+                }
+
+                function saveAnswer(container, selectedOptionValue, markedForReview) {
+                    const questionId = container.dataset.questionId;
+                    fetch('save-answer.php', {
+                            method: 'POST',
+                            headers: {
+                                'Content-Type': 'application/json'
+                            },
+                            body: JSON.stringify({
+                                user_exam_id: userExamId,
+                                question_id: questionId,
+                                selected_option: selectedOptionValue,
+                                marked_for_review: markedForReview
+                            })
+                        })
+                        .then(res => res.json())
+                        .then(data => {
+                            if (!data.success) console.error('Failed to save answer:', data.error);
+                        })
+                        .catch(err => console.error('Error saving answer:', err));
+                }
+
+                function updatePaletteUI() {
+                    let countAnswered = 0;
+                    let countNotAnswered = 0;
+                    let countNotVisited = 0;
+                    let countMarked = 0;
+                    let countAnsweredMarked = 0;
+
+                    questionContainers.forEach((container, idx) => {
+                        const qId = container.dataset.questionId;
+                        const state = savedState[qId] || {
+                            selected_option: null,
+                            marked_for_review: false
+                        };
+                        const btn = paletteButtons[idx];
+                        const hasAnswer = state.selected_option !== null;
+                        const isMarked = !!state.marked_for_review;
+                        const isVisited = visitedIndices.has(idx);
+
+                        btn.classList.remove(
+                            'status-not-visited',
+                            'status-not-answered',
+                            'status-answered',
+                            'status-marked',
+                            'status-answered-marked',
+                            'current-q'
+                        );
+
+                        if (idx === currentQuestionIndex) {
+                            btn.classList.add('current-q');
+                        }
+
+                        if (!isVisited && !hasAnswer && !isMarked) {
+                            btn.classList.add('status-not-visited');
+                            countNotVisited++;
+                        } else if (hasAnswer && isMarked) {
+                            btn.classList.add('status-answered-marked');
+                            countAnsweredMarked++;
+                        } else if (isMarked) {
+                            btn.classList.add('status-marked');
+                            countMarked++;
+                        } else if (hasAnswer) {
+                            btn.classList.add('status-answered');
+                            countAnswered++;
+                        } else {
+                            btn.classList.add('status-not-answered');
+                            countNotAnswered++;
+                        }
+                    });
+
+                    document.getElementById('count-answered').textContent = countAnswered;
+                    document.getElementById('count-not-answered').textContent = countNotAnswered;
+                    document.getElementById('count-not-visited').textContent = countNotVisited;
+                    document.getElementById('count-marked').textContent = countMarked;
+                    document.getElementById('count-answered-marked').textContent = countAnsweredMarked;
+                }
+
+                function showQuestion(index) {
+                    if (index < 0 || index >= questionContainers.length) return;
+                    if (currentQuestionIndex !== index && questionContainers[currentQuestionIndex]) {
+                        // Discard unsaved radio selection when navigating away without Save & Next
+                        syncDomToSavedState(questionContainers[currentQuestionIndex]);
+                    }
+                    questionContainers.forEach((c, i) => {
+                        c.style.display = i === index ? 'block' : 'none';
+                    });
+                    currentQuestionIndex = index;
+                    visitedIndices.add(index);
+                    syncDomToSavedState(questionContainers[index]);
+
+                    document.getElementById('current-q-num').textContent = index + 1;
+                    document.getElementById('q-no-heading').textContent = index + 1;
+                    document.getElementById('btn-prev-q').disabled = (index === 0);
+
+                    const saveNextBtn = document.getElementById('btn-save-next');
+                    saveNextBtn.textContent = (index === questionContainers.length - 1) ? 'Save' : 'Save & Next';
+
+                    updatePaletteUI();
+                }
+
+                // Save & Next (commits selected answer only when clicked)
+                document.getElementById('btn-save-next').addEventListener('click', () => {
+                    const container = questionContainers[currentQuestionIndex];
+                    const qId = container.dataset.questionId;
+                    const selected = getSelectedOption(container);
+
+                    savedState[qId] = {
+                        selected_option: selected,
+                        marked_for_review: false
+                    };
+                    container.classList.remove('marked-for-review');
+                    saveAnswer(container, selected, false);
+
+                    if (currentQuestionIndex < questionContainers.length - 1) {
+                        showQuestion(currentQuestionIndex + 1);
+                    } else {
+                        updatePaletteUI();
+                    }
+                });
+
+                // Mark for Review & Next (commits review flag + selected answer)
+                document.getElementById('btn-mark-next').addEventListener('click', () => {
+                    const container = questionContainers[currentQuestionIndex];
+                    const qId = container.dataset.questionId;
+                    const selected = getSelectedOption(container);
+
+                    savedState[qId] = {
+                        selected_option: selected,
+                        marked_for_review: true
+                    };
+                    container.classList.add('marked-for-review');
+                    saveAnswer(container, selected, true);
+
+                    if (currentQuestionIndex < questionContainers.length - 1) {
+                        showQuestion(currentQuestionIndex + 1);
+                    } else {
+                        updatePaletteUI();
+                    }
+                });
+
+                // Clear Response
+                document.getElementById('btn-clear-response').addEventListener('click', () => {
+                    const container = questionContainers[currentQuestionIndex];
+                    const qId = container.dataset.questionId;
+                    container.querySelectorAll('.option-input').forEach(r => r.checked = false);
+                    const isMarked = !!savedState[qId]?.marked_for_review;
+                    savedState[qId] = {
+                        selected_option: null,
+                        marked_for_review: isMarked
+                    };
+                    saveAnswer(container, null, isMarked);
+                    updatePaletteUI();
+                });
+
+                // Previous Question
+                document.getElementById('btn-prev-q').addEventListener('click', () => {
+                    if (currentQuestionIndex > 0) {
+                        showQuestion(currentQuestionIndex - 1);
+                    }
+                });
+
+                // Palette Click
+                paletteButtons.forEach(btn => {
+                    btn.addEventListener('click', () => {
+                        const idx = parseInt(btn.dataset.index, 10);
+                        showQuestion(idx);
+                    });
+                });
+
+                // Palette Collapse Toggle
+                const workspace = document.getElementById('exam-workspace');
+                const toggleIcon = document.getElementById('palette-toggle-icon');
+                document.getElementById('palette-toggle-btn').addEventListener('click', () => {
+                    const collapsed = workspace.classList.toggle('palette-collapsed');
+                    toggleIcon.className = collapsed ? 'bi bi-chevron-left' : 'bi bi-chevron-right';
+                });
+
+                // Countdown Timer
+                const timerContainer = document.getElementById('timer-container');
+                const timerInterval = setInterval(() => {
+                    const now = Date.now();
+                    const timeLeft = sessionEndTime - now;
+
+                    if (timeLeft <= 0) {
+                        clearInterval(timerInterval);
+                        timerContainer.textContent = 'Time Left : 00:00';
+                        submitAnswers();
+                    } else {
+                        const totalSecs = Math.floor(timeLeft / 1000);
+                        const mins = Math.floor(totalSecs / 60);
+                        const secs = totalSecs % 60;
+                        timerContainer.textContent = `Time Left : ${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+                        if (mins < 5) {
+                            timerContainer.classList.add('warning');
+                        }
+                    }
+                }, 1000);
+
+                // Tab Switch Detection (active once exam UI starts)
+                document.addEventListener('visibilitychange', () => {
+                    if (document.visibilityState === 'hidden' && examStarted && !isExamSubmitted) {
+                        warningCount++;
+                        if (warningCount <= 2) {
+                            alert(`Warning ${warningCount}: You are not allowed to change tabs during the exam.`);
+                        } else {
+                            alert('You have changed tabs too many times. Your exam will now be submitted.');
+                            submitAnswers();
+                        }
+                    }
+                });
+
+                // Submit confirmation modal (TCS iON Exam Summary style)
+                function openSubmitConfirmation() {
+                    if (isExamSubmitted) return;
+
+                    const summary = {
+                        answered: document.getElementById('count-answered').textContent,
+                        notAnswered: document.getElementById('count-not-answered').textContent,
+                        notVisited: document.getElementById('count-not-visited').textContent,
+                        marked: document.getElementById('count-marked').textContent,
+                        answeredMarked: document.getElementById('count-answered-marked').textContent
+                    };
+
+                    const modal = document.createElement('div');
+                    modal.id = 'confirmation-modal';
+                    modal.className = 'ion-summary-backdrop';
+                    modal.innerHTML = `
+                        <div class="ion-summary-dialog">
+                            <div class="ion-modal-header">
+                                <h6 class="ion-modal-title">Exam Summary</h6>
+                                <button type="button" id="close-summary-btn" class="ion-modal-close">Close &times;</button>
+                            </div>
+                            <div class="ion-summary-body">
+                                <div style="overflow-x:auto;">
+                                    <table class="ion-summary-table">
+                                        <thead>
+                                            <tr>
+                                                <th>Section Name</th>
+                                                <th>No. of Questions</th>
+                                                <th>Answered</th>
+                                                <th>Not Answered</th>
+                                                <th>Marked for Review</th>
+                                                <th>Answered &amp; Marked for Review (will also be evaluated)</th>
+                                                <th>Not Visited</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody>
+                                            <tr>
+                                                <td><strong>All Questions</strong></td>
+                                                <td>${questionContainers.length}</td>
+                                                <td>${summary.answered}</td>
+                                                <td>${summary.notAnswered}</td>
+                                                <td>${summary.marked}</td>
+                                                <td>${summary.answeredMarked}</td>
+                                                <td>${summary.notVisited}</td>
+                                            </tr>
+                                        </tbody>
+                                    </table>
+                                </div>
+                                <div class="ion-summary-prompt">Are you sure you want to submit for final marking?</div>
+                                <div class="ion-summary-sub">No changes will be allowed after submission.</div>
+                                <div class="ion-summary-actions">
+                                    <button type="button" id="confirm-submit-btn" class="btn-ion-primary">Yes</button>
+                                    <button type="button" id="cancel-submit-btn" class="btn-ion-outline">No</button>
                                 </div>
                             </div>
                         </div>
-                    <?php
-                        $sequenceNumber++; // Increment the sequence number
-                    endforeach; ?>
-                </div>
-            </div>
+                    `;
+                    document.body.appendChild(modal);
 
-            <!-- Status Sidebar -->
-            <div class="status-sidebar">
-                <h5>Question Status</h5>
-                <div class="status-list" id="status-list">
-                    <?php
-                    $sequenceNumber = 1; // Initialize the sequence number
-                    foreach ($questions as $questionId => $question): ?>
-                        <div class="status-item" data-question-id="<?= $questionId ?>">
-                            <div class="status-indicator"></div>
-                            <div>
-                                <div>Question <?= $sequenceNumber ?></div>
-                                <small class="text-muted">Not Answered</small>
-                            </div>
-                        </div>
-                    <?php
-                        $sequenceNumber++; // Increment the sequence number
-                    endforeach; ?>
-                </div>
-            </div>
-        <?php endif; ?>
-    </div>
-    <!-- Result Section -->
-    <div id="result-container" class="mt-5 d-none text-center">
-        <div class="card border-success mx-auto" style="max-width: 500px;">
-            <div class="card-header bg-success text-white">
-                <h3 class="card-title mb-0">Exam Submitted Successfully!</h3>
-            </div>
-            <div class="card-body">
-                <!-- Score Display -->
-                <p class="fs-4">
-                    <span id="score" class="text-success fw-bold"></span>
-                </p>
+                    const closeModal = () => {
+                        if (modal.parentNode) document.body.removeChild(modal);
+                    };
 
-                <!-- Detailed Analysis Note -->
-                <div class="mt-4">
-                    <p class="text-muted">
-                        You can view the detailed analysis of your performance in the <strong>My Exam</strong> section.
-                    </p>
-                    <a href="my_exam.php" class="btn btn-outline-success">
-                        Go to My Exams
-                    </a>
-                </div>
-            </div>
-        </div>
-    </div>
-
-    <script>
-        let currentQuestionIndex = 0;
-        const questionContainers = document.querySelectorAll('.question-container');
-        const statusItems = document.querySelectorAll('.status-item');
-
-        function showQuestion(index) {
-            questionContainers.forEach((container, i) => {
-                container.style.display = i === index ? 'block' : 'none';
-            });
-            currentQuestionIndex = index;
-            updateStatusIndicator();
-        }
-
-        document.querySelectorAll('.next-btn').forEach(btn => {
-            btn.addEventListener('click', () => {
-                if (currentQuestionIndex < questionContainers.length - 1) {
-                    showQuestion(currentQuestionIndex + 1);
-                } else {
-                    submitExam();
-                }
-            });
-        });
-
-        document.querySelectorAll('.prev-btn').forEach(btn => {
-            btn.addEventListener('click', () => {
-                if (currentQuestionIndex > 0) {
-                    showQuestion(currentQuestionIndex - 1);
-                }
-            });
-        });
-
-        statusItems.forEach((item, index) => {
-            item.addEventListener('click', () => {
-                showQuestion(index);
-            });
-        });
-    </script>
-    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0-alpha3/dist/js/bootstrap.bundle.min.js"></script>
-
-    <!-- Add this script at the end of the HTML body -->
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/jquery/3.6.0/jquery.min.js"></script>
-    <!-- Bootstrap Modal -->
-    <div class="modal fade" id="myModal" tabindex="-1" aria-labelledby="exampleModalLabel" aria-hidden="true">
-        <div class="modal-dialog modal-dialog-centered">
-            <div class="modal-content">
-                <div class="modal-body">
-                    <div class="text-center">
-                        <div class="spinner-border" role="status">
-                            <span class="visually-hidden">Loading...</span>
-                        </div>
-                        <p id="loadingMessage">Submission in progress.
-                            Please do not close or reload this page.</p>
-                    </div>
-                </div>
-            </div>
-        </div>
-    </div>
-    <script>
-        // Create a new Bootstrap modal instance with backdrop: 'static' and keyboard: false options
-        const myModal = new bootstrap.Modal(document.getElementById("myModal"), {
-            backdrop: 'static',
-            keyboard: false
-        });
-        // Add event listener to intercept Escape key press
-        document.body.addEventListener('keydown', function(event) {
-            if (event.key === 'Escape') {
-                // Prevent default behavior of Escape key
-                event.preventDefault();
-            }
-        });
-    </script>
-    <script>
-        // Function to show loading modal
-        function showLoadingModal() {
-            $('#myModal').modal('show');
-        }
-
-        // Function to hide loading modal
-        function hideLoadingModal() {
-            $('#myModal').modal('hide');
-        }
-
-        // Optional: Close loading modal when the page is fully loaded
-        window.addEventListener('load', function() {
-            // Hide loading modal
-            hideLoadingModal();
-        });
-    </script>
-
-    <script>
-        document.querySelectorAll('.clear-btn').forEach(button => {
-            button.addEventListener('click', function() {
-                // if (confirm('Are you sure you want to clear your selection?')) {
-                const questionContainer = this.closest('.question-container');
-                const radioButtons = questionContainer.querySelectorAll('.option-input');
-                radioButtons.forEach(radio => {
-                    radio.checked = false;
-                });
-                // }
-            });
-        });
-    </script>
-    <script>
-        document.querySelectorAll('.clear-btn').forEach(button => {
-            button.addEventListener('click', function() {
-                const questionContainer = this.closest('.question-container');
-                const radioButtons = questionContainer.querySelectorAll('.option-input');
-                radioButtons.forEach(radio => {
-                    radio.checked = false;
-                });
-                // Add visual feedback
-                questionContainer.style.opacity = '0.5';
-                setTimeout(() => {
-                    questionContainer.style.opacity = '1';
-                }, 200);
-            });
-        });
-    </script>
-    <script>
-        document.addEventListener('DOMContentLoaded', () => {
-            const totalDurationInMinutes = <?php echo $total_duration; ?>;
-            let countdown = totalDurationInMinutes * 60;
-            let warningCount = 0; // Track the number of tab change warnings
-            let isExamSubmitted = false; // Flag to track if the exam has been submitted
-
-            // Get the URL parameters
-            const urlParams = new URLSearchParams(window.location.search);
-            const isLoginRedirect = urlParams.has('login_redirect'); // Check if login_redirect is present
-
-            // Function to handle tab change
-            function handleVisibilityChange() {
-                if (document.visibilityState === 'hidden' && !isExamSubmitted) {
-                    warningCount++;
-                    if (warningCount <= 2) {
-                        alert(`Warning ${warningCount}: You are not allowed to change tabs during the exam.`);
-                    } else {
-                        // Submit the exam after 3 warnings
-                        alert("You have changed tabs too many times. Your exam will now be submitted.");
-                        submitExam();
-                    }
-                }
-            }
-
-            // Add event listener for tab change detection
-            document.addEventListener('visibilitychange', handleVisibilityChange);
-
-            // Function to submit the exam
-            function submitExam() {
-                if (isExamSubmitted) return; // Prevent multiple submissions
-                isExamSubmitted = true; // Mark the exam as submitted
-
-                const userExamIdElement = document.getElementById('user_exam_id');
-                if (!userExamIdElement) {
-                    console.error('Error: user_exam_id element not found!');
-                    return;
-                }
-
-                const user_exam_id = userExamIdElement.value;
-                const answers = [];
-                const questionContainers = document.querySelectorAll('.question-container');
-
-                // Check if any questions are marked for review
-                const markedForReview = Array.from(questionContainers).some(container => {
-                    return container.classList.contains('marked-for-review');
-                });
-
-                // Show confirmation modal based on whether there are marked questions
-                if (markedForReview) {
-                    showConfirmationModal(
-                        'You have some questions marked for review. Do you really want to submit your exam?',
-                        () => {
-                            // User confirmed submission
-                            submitAnswers(user_exam_id, answers);
-                        },
-                        () => {
-                            // User chose to continue the exam
-                            isExamSubmitted = false; // Reset the submission flag
-                        }
-                    );
-                } else {
-                    showConfirmationModal(
-                        'Are you sure you want to submit your exam? After submission, you cannot modify your answers.',
-                        () => {
-                            // User confirmed submission
-                            submitAnswers(user_exam_id, answers);
-                        },
-                        () => {
-                            // User chose to continue the exam
-                            isExamSubmitted = false; // Reset the submission flag
-                        }
-                    );
-                }
-            }
-
-            // Function to show a confirmation modal
-            function showConfirmationModal(message, onConfirm, onCancel) {
-                const modal = document.createElement('div');
-                modal.id = 'confirmation-modal'; // Add a unique identifier
-                modal.style.position = 'fixed';
-                modal.style.top = '0';
-                modal.style.left = '0';
-                modal.style.width = '100%';
-                modal.style.height = '100%';
-                modal.style.backgroundColor = 'rgba(0, 0, 0, 0.5)';
-                modal.style.display = 'flex';
-                modal.style.justifyContent = 'center';
-                modal.style.alignItems = 'center';
-                modal.style.zIndex = '1000';
-
-                const modalContent = document.createElement('div');
-                modalContent.style.backgroundColor = '#fff';
-                modalContent.style.padding = '20px';
-                modalContent.style.borderRadius = '8px';
-                modalContent.style.textAlign = 'center';
-
-                const modalMessage = document.createElement('p');
-                modalMessage.textContent = message;
-                modalContent.appendChild(modalMessage);
-
-                const confirmButton = document.createElement('button');
-                confirmButton.textContent = 'Submit Exam';
-                confirmButton.style.margin = '10px';
-                confirmButton.style.padding = '10px 20px';
-                confirmButton.style.backgroundColor = '#dc3545';
-                confirmButton.style.color = '#fff';
-                confirmButton.style.border = 'none';
-                confirmButton.style.borderRadius = '4px';
-                confirmButton.style.cursor = 'pointer';
-                confirmButton.addEventListener('click', () => {
-                    document.body.removeChild(modal);
-                    onConfirm();
-                });
-
-                const cancelButton = document.createElement('button');
-                cancelButton.textContent = 'Continue Exam';
-                cancelButton.style.margin = '10px';
-                cancelButton.style.padding = '10px 20px';
-                cancelButton.style.backgroundColor = '#6c757d';
-                cancelButton.style.color = '#fff';
-                cancelButton.style.border = 'none';
-                cancelButton.style.borderRadius = '4px';
-                cancelButton.style.cursor = 'pointer';
-                cancelButton.addEventListener('click', () => {
-                    document.body.removeChild(modal);
-                    onCancel();
-                });
-
-                modalContent.appendChild(confirmButton);
-                modalContent.appendChild(cancelButton);
-                modal.appendChild(modalContent);
-                document.body.appendChild(modal);
-            }
-
-            // Function to submit answers to the server
-            function submitAnswers(user_exam_id, answers) {
-                const questionContainers = document.querySelectorAll('.question-container');
-
-                // Loop through all question containers
-                questionContainers.forEach(container => {
-                    const questionId = container.dataset.questionId; // Use actual question ID
-                    const selectedOption = container.querySelector('input[type="radio"]:checked');
-
-                    // Push the question ID and selected option (or null if unanswered)
-                    answers.push({
-                        question_id: questionId,
-                        selected_option: selectedOption ? selectedOption.value : null // Store null for unanswered questions
+                    modal.querySelector('#close-summary-btn').addEventListener('click', closeModal);
+                    modal.querySelector('#cancel-submit-btn').addEventListener('click', closeModal);
+                    modal.querySelector('#confirm-submit-btn').addEventListener('click', () => {
+                        closeModal();
+                        submitAnswers();
                     });
-                });
+                }
 
-                // Log the answers for debugging
-                console.log('Answers to be submitted:', answers);
+                document.getElementById('btn-submit-exam').addEventListener('click', openSubmitConfirmation);
 
-                showLoadingModal();
+                function submitAnswers() {
+                    if (isExamSubmitted) return;
+                    isExamSubmitted = true;
 
-                fetch('submit-answers.php', {
-                        method: 'POST',
-                        headers: {
-                            'Content-Type': 'application/json'
-                        },
-                        body: JSON.stringify({
-                            user_id: "<?php echo $id; ?>",
-                            exam_id: <?php echo $exam_id; ?>,
-                            user_exam_id: user_exam_id,
-                            answers: answers,
-                            form_type: 'exam'
+                    const existingModal = document.getElementById('confirmation-modal');
+                    if (existingModal) document.body.removeChild(existingModal);
+
+                    const answers = questionContainers.map(container => {
+                        const qId = container.dataset.questionId;
+                        return {
+                            question_id: qId,
+                            selected_option: savedState[qId] ? savedState[qId].selected_option : null
+                        };
+                    });
+
+                    loadingModal.show();
+
+                    fetch('submit-answers.php', {
+                            method: 'POST',
+                            headers: {
+                                'Content-Type': 'application/json'
+                            },
+                            body: JSON.stringify({
+                                user_id: userId,
+                                exam_id: examId,
+                                user_exam_id: userExamId,
+                                answers: answers,
+                                form_type: 'exam'
+                            })
                         })
-                    })
-                    .then(response => response.json())
-                    .then(result => {
-                        console.log('Result:', result); // Debugging line
-                        hideLoadingModal();
-
-                        if (result.error) {
-                            console.error('Submission Error:', result.error);
-                            return;
-                        }
-
-                        if (result.score !== undefined) {
-                            const resultContainer = document.getElementById('result-container');
-                            const examForm = document.getElementById('exam-form');
-
-                            if (resultContainer && examForm) {
-                                // Hide exam form and show result container
-                                examForm.classList.add('d-none');
+                        .then(res => res.json())
+                        .then(result => {
+                            loadingModal.hide();
+                            if (result.error) {
+                                isExamSubmitted = false;
+                                alert('Submission Error: ' + result.error);
+                                return;
+                            }
+                            if (result.score !== undefined) {
+                                sessionStorage.removeItem(storageKeyStarted);
+                                screenExam.classList.add('hidden-screen');
+                                const resultContainer = document.getElementById('result-container');
                                 resultContainer.classList.remove('d-none');
-
-                                // Display score
                                 document.getElementById('score').textContent = `Your score is: ${result.score}`;
 
-                                // Start countdown
                                 let countdown = 5;
                                 const countdownMessage = document.createElement('p');
-                                countdownMessage.id = 'countdown';
+                                countdownMessage.className = 'mt-3 text-muted';
                                 countdownMessage.textContent = `Redirecting to My Exams in ${countdown} seconds...`;
                                 resultContainer.appendChild(countdownMessage);
 
-                                const countdownInterval = setInterval(() => {
+                                const redirectTimer = setInterval(() => {
                                     countdown--;
                                     countdownMessage.textContent = `Redirecting to My Exams in ${countdown} seconds...`;
-                                    if (countdown === 0) {
-                                        clearInterval(countdownInterval);
+                                    if (countdown <= 0) {
+                                        clearInterval(redirectTimer);
                                         window.location.href = 'my_exam.php';
                                     }
                                 }, 1000);
-                            } else {
-                                console.error('Error: result-container or exam-form element not found!');
                             }
-                        }
-                    })
-                    .catch(error => {
-                        hideLoadingModal();
-                        console.error('Error submitting answers:', error);
-                    });
-            }
-
-            // Event delegation for dynamically generated buttons
-            document.addEventListener('click', (event) => {
-                if (event.target.matches('.next-btn')) {
-                    const currentQuestion = event.target.dataset.question;
-                    if (event.target.id === 'submit-exam') {
-                        submitExam(); // Submit if it's the last button
-                    } else {
-                        showNextQuestion(currentQuestion);
-                    }
-                }
-            });
-
-            function showNextQuestion(currentQuestion) {
-                const currentContainer = document.querySelector(`.question-container[data-question="${currentQuestion}"]`);
-                if (currentContainer) {
-                    currentContainer.style.display = 'none'; // Hide current question
-                }
-
-                const nextContainer = document.querySelector(`.question-container[data-question="${parseInt(currentQuestion) + 1}"]`);
-                if (nextContainer) {
-                    nextContainer.style.display = 'block'; // Show next question
-                }
-            }
-        });
-
-        // Show and hide loading modal functions
-        function showLoadingModal() {
-            $('#myModal').modal('show');
-        }
-
-        function hideLoadingModal() {
-            $('#myModal').modal('hide');
-        }
-    </script>
-    <script>
-        document.addEventListener('DOMContentLoaded', () => {
-            const totalDurationInMinutes = <?php echo $total_duration; ?>;
-            const sessionStartTime = <?php echo $session_start; ?> * 1000; // Convert to milliseconds
-            const sessionEndTime = sessionStartTime + (totalDurationInMinutes * 60 * 1000); // Calculate end time
-            let isExamSubmitted = false; // Flag to track if the exam has been submitted
-
-            // Timer display
-            const timerContainer = document.getElementById('timer-container');
-            const timerElement = document.createElement('div');
-            timerElement.id = 'timer';
-            timerContainer.appendChild(timerElement);
-
-            // Update timer every second
-            const timerInterval = setInterval(() => {
-                const now = Date.now();
-                const timeLeft = sessionEndTime - now;
-
-                if (timeLeft <= 0) {
-                    clearInterval(timerInterval);
-                    timerElement.textContent = 'Time expired!';
-                    submitExam(); // Auto-submit when time expires
-                } else {
-                    const minutes = Math.floor(timeLeft / (1000 * 60));
-                    const seconds = Math.floor((timeLeft % (1000 * 60)) / 1000);
-                    timerElement.textContent = `Time left: ${minutes}:${seconds < 10 ? '0' : ''}${seconds}`;
-                }
-            }, 1000);
-
-            // Function to save the user's selected answer
-            function saveAnswer(questionContainer, selectedOptionValue = null, markedForReview = false) {
-                const questionId = questionContainer.dataset.questionId;
-
-                // Save the selected option to the database
-                fetch('save-answer.php', {
-                        method: 'POST',
-                        headers: {
-                            'Content-Type': 'application/json'
-                        },
-                        body: JSON.stringify({
-                            user_exam_id: <?php echo $user_exam_id; ?>,
-                            question_id: questionId,
-                            selected_option: selectedOptionValue,
-                            marked_for_review: markedForReview
                         })
-                    })
-                    .then(response => response.json())
-                    .then(data => {
-                        if (!data.success) {
-                            console.error('Failed to save answer:', data.error);
-                        }
-                    })
-                    .catch(error => {
-                        console.error('Error saving answer:', error);
-                    });
-            }
-
-            // Function to toggle "Clear Selection" button visibility
-            function toggleClearButton(questionContainer) {
-                const clearButton = questionContainer.querySelector('.clear-btn');
-                const radioButtons = questionContainer.querySelectorAll('.option-input');
-                const isAnySelected = Array.from(radioButtons).some(radio => radio.checked);
-
-                // Show/hide the "Clear Selection" button
-                if (isAnySelected) {
-                    clearButton.classList.remove('hidden');
-                } else {
-                    clearButton.classList.add('hidden');
-                }
-            }
-
-            // Function to update status indicators
-            function updateStatusIndicator() {
-                const statusItems = document.querySelectorAll('.status-item');
-                const questionContainers = document.querySelectorAll('.question-container');
-
-                statusItems.forEach((item, index) => {
-                    const container = questionContainers[index];
-                    const answered = container.querySelector('input:checked');
-                    const statusIndicator = item.querySelector('.status-indicator');
-                    const statusText = item.querySelector('.text-muted');
-                    const isMarked = container.classList.contains('marked-for-review');
-
-                    if (isMarked) {
-                        statusIndicator.style.backgroundColor = '#ffc107';
-                        statusText.textContent = 'Marked for Review';
-                    } else if (answered) {
-                        statusIndicator.style.backgroundColor = '#28a745';
-                        statusText.textContent = 'Answered';
-                    } else {
-                        statusIndicator.style.backgroundColor = '';
-                        statusText.textContent = 'Not Answered';
-                    }
-                });
-            }
-
-            // Add event listeners to radio buttons to save answers immediately
-            document.querySelectorAll('.question-container input[type="radio"]').forEach(radio => {
-                radio.addEventListener('change', () => {
-                    const questionContainer = radio.closest('.question-container');
-                    const markedForReview = questionContainer.classList.contains('marked-for-review');
-                    saveAnswer(questionContainer, radio.value, markedForReview);
-                    toggleClearButton(questionContainer);
-                    updateStatusIndicator(); // Update status immediately after saving the answer
-                });
-            });
-
-            // Add event listener to the "Clear Selection" button
-            document.querySelectorAll('.clear-btn').forEach(button => {
-                button.addEventListener('click', function() {
-                    const questionContainer = this.closest('.question-container');
-                    const radioButtons = questionContainer.querySelectorAll('.option-input');
-                    radioButtons.forEach(radio => {
-                        radio.checked = false;
-                    });
-
-                    // Trigger save with null value
-                    const markedForReview = questionContainer.classList.contains('marked-for-review');
-                    saveAnswer(questionContainer, null, markedForReview);
-
-                    // Hide the "Clear Selection" button after clearing
-                    this.classList.add('hidden');
-
-                    // Update status indicators after clearing
-                    updateStatusIndicator();
-                });
-            });
-
-            // Add event listeners to "Mark for Review" buttons
-            document.querySelectorAll('.mark-btn').forEach((btn, index) => {
-                btn.addEventListener('click', () => {
-                    const container = questionContainers[index];
-                    container.classList.toggle('marked-for-review');
-                    const markedForReview = container.classList.contains('marked-for-review');
-                    btn.textContent = markedForReview ? 'Clear Review' : 'Mark for Review';
-                    const selectedOption = container.querySelector('input:checked') ? container.querySelector('input:checked').value : null;
-                    saveAnswer(container, selectedOption, markedForReview); // Save marked for review status
-                    updateStatusIndicator(); // Update status immediately after marking for review
-                });
-            });
-
-            // Repopulate user responses on page load
-            const questionContainers = document.querySelectorAll('.question-container');
-            questionContainers.forEach(container => {
-                const questionId = container.dataset.questionId;
-                const questionData = <?php echo json_encode($questions); ?>[questionId];
-                const selectedOption = questionData?.selected_option;
-                const markedForReview = questionData?.marked_for_review;
-
-                // Repopulate selected option
-                if (selectedOption) {
-                    const radioButton = container.querySelector(`input[value="${selectedOption}"]`);
-                    if (radioButton) {
-                        radioButton.checked = true;
-                    }
-                }
-
-                // Repopulate marked for review status
-                if (markedForReview === "t") { // Check if marked_for_review is "t" (true)
-                    container.classList.add('marked-for-review');
-                    const markButton = container.querySelector('.mark-btn');
-                    if (markButton) {
-                        markButton.textContent = 'Clear Review';
-                    }
-                }
-
-                // Toggle the visibility of the clear button based on the initial state
-                toggleClearButton(container);
-            });
-
-            // Call updateStatusIndicator after repopulating user responses to ensure the status indicators are correct on page load
-            updateStatusIndicator();
-
-            // Function to submit the exam
-            function submitExam() {
-                if (isExamSubmitted) return; // Prevent multiple submissions
-                isExamSubmitted = true; // Mark the exam as submitted
-
-                // Remove the confirmation modal (if it exists)
-                const confirmationModal = document.getElementById('confirmation-modal');
-                if (confirmationModal) {
-                    document.body.removeChild(confirmationModal);
-                }
-
-                const userExamIdElement = document.getElementById('user_exam_id');
-                if (!userExamIdElement) {
-                    console.error('Error: user_exam_id element not found!');
-                    return;
-                }
-
-                const user_exam_id = userExamIdElement.value;
-                const answers = [];
-                const questionContainers = document.querySelectorAll('.question-container');
-
-                // Loop through all question containers
-                questionContainers.forEach(container => {
-                    const questionId = container.dataset.questionId; // Use actual question ID
-                    const selectedOption = container.querySelector('input[type="radio"]:checked');
-
-                    // Push the question ID and selected option (or null if unanswered)
-                    answers.push({
-                        question_id: questionId,
-                        selected_option: selectedOption ? selectedOption.value : null // Store null for unanswered questions
-                    });
-                });
-
-                // Log the answers for debugging
-                console.log('Answers to be submitted:', answers);
-
-                showLoadingModal();
-
-                fetch('submit-answers.php', {
-                        method: 'POST',
-                        headers: {
-                            'Content-Type': 'application/json'
-                        },
-                        body: JSON.stringify({
-                            user_id: "<?php echo $id; ?>",
-                            exam_id: <?php echo $exam_id; ?>,
-                            user_exam_id: user_exam_id,
-                            answers: answers,
-                            form_type: 'exam'
-                        })
-                    })
-                    .then(response => response.json())
-                    .then(result => {
-                        console.log('Result:', result); // Debugging line
-                        hideLoadingModal();
-
-                        if (result.error) {
-                            console.error('Submission Error:', result.error);
-                            return;
-                        }
-
-                        if (result.score !== undefined) {
-                            const resultContainer = document.getElementById('result-container');
-                            const examForm = document.getElementById('exam-form');
-
-                            if (resultContainer && examForm) {
-                                // Hide exam form and show result container
-                                examForm.classList.add('d-none');
-                                resultContainer.classList.remove('d-none');
-
-                                // Display score
-                                document.getElementById('score').textContent = `Your score is: ${result.score}`;
-
-                                // Start countdown
-                                let countdown = 5;
-                                const countdownMessage = document.createElement('p');
-                                countdownMessage.id = 'countdown';
-                                countdownMessage.textContent = `Redirecting to My Exams in ${countdown} seconds...`;
-                                resultContainer.appendChild(countdownMessage);
-
-                                const countdownInterval = setInterval(() => {
-                                    countdown--;
-                                    countdownMessage.textContent = `Redirecting to My Exams in ${countdown} seconds...`;
-                                    if (countdown === 0) {
-                                        clearInterval(countdownInterval);
-                                        window.location.href = 'my_exam.php';
-                                    }
-                                }, 1000);
-                            } else {
-                                console.error('Error: result-container or exam-form element not found!');
-                            }
-                        }
-                    })
-                    .catch(error => {
-                        hideLoadingModal();
-                        console.error('Error submitting answers:', error);
-                    });
-            }
-
-            // Handle session expiry on page load
-            const currentTime = Date.now();
-            if (currentTime > sessionEndTime) {
-                alert('Session expired. Submitting the exam...');
-                submitExam(); // Submit the exam if the session has expired
-            }
-        });
-    </script>
-    <script>
-        document.addEventListener('DOMContentLoaded', () => {
-            const statusItems = document.querySelectorAll('.status-item');
-            const questionContainers = document.querySelectorAll('.question-container');
-            const nextButtons = document.querySelectorAll('.next-btn');
-            const prevButtons = document.querySelectorAll('.prev-btn');
-
-            // Function to highlight the active question in the sidebar
-            function highlightActiveQuestion(activeQuestionId) {
-                // Remove the 'active' class from all status items
-                statusItems.forEach(item => {
-                    item.classList.remove('active');
-                });
-
-                // Add the 'active' class to the status item corresponding to the active question
-                const activeStatusItem = document.querySelector(`.status-item[data-question-id="${activeQuestionId}"]`);
-                if (activeStatusItem) {
-                    activeStatusItem.classList.add('active');
-                }
-            }
-
-            // Function to get the currently visible question ID
-            function getActiveQuestionId() {
-                for (const container of questionContainers) {
-                    if (container.style.display !== 'none') {
-                        return container.dataset.questionId;
-                    }
-                }
-                return null; // If no question is visible
-            }
-
-            // Function to update the active question highlight
-            function updateActiveQuestionHighlight() {
-                const activeQuestionId = getActiveQuestionId();
-                if (activeQuestionId) {
-                    highlightActiveQuestion(activeQuestionId);
-                }
-            }
-
-            // Highlight the first question by default
-            if (questionContainers.length > 0) {
-                questionContainers[0].style.display = 'block'; // Ensure the first question is visible
-                const firstQuestionId = questionContainers[0].dataset.questionId;
-                highlightActiveQuestion(firstQuestionId);
-            }
-
-            // Add event listeners for Next buttons
-            nextButtons.forEach(button => {
-                button.addEventListener('click', () => {
-                    const currentQuestionContainer = button.closest('.question-container');
-                    const nextQuestionContainer = currentQuestionContainer.nextElementSibling;
-
-                    if (nextQuestionContainer && nextQuestionContainer.classList.contains('question-container')) {
-                        currentQuestionContainer.style.display = 'none';
-                        nextQuestionContainer.style.display = 'block';
-                        updateActiveQuestionHighlight();
-                    }
-                });
-            });
-
-            // Add event listeners for Previous buttons
-            prevButtons.forEach(button => {
-                button.addEventListener('click', () => {
-                    const currentQuestionContainer = button.closest('.question-container');
-                    const prevQuestionContainer = currentQuestionContainer.previousElementSibling;
-
-                    if (prevQuestionContainer && prevQuestionContainer.classList.contains('question-container')) {
-                        currentQuestionContainer.style.display = 'none';
-                        prevQuestionContainer.style.display = 'block';
-                        updateActiveQuestionHighlight();
-                    }
-                });
-            });
-
-            // Add event listeners for sidebar clicks
-            statusItems.forEach(item => {
-                item.addEventListener('click', () => {
-                    const questionId = item.dataset.questionId;
-                    const questionContainer = document.querySelector(`.question-container[data-question-id="${questionId}"]`);
-
-                    if (questionContainer) {
-                        // Hide all question containers
-                        questionContainers.forEach(container => {
-                            container.style.display = 'none';
+                        .catch(err => {
+                            loadingModal.hide();
+                            isExamSubmitted = false;
+                            console.error('Error submitting answers:', err);
                         });
+                }
 
-                        // Show the selected question container
-                        questionContainer.style.display = 'block';
-                        highlightActiveQuestion(questionId);
-                    }
-                });
+                // Initial render
+                showQuestion(0);
+
+                if (Date.now() > sessionEndTime) {
+                    alert('Session expired. Submitting the exam...');
+                    submitAnswers();
+                }
             });
-        });
-    </script>
+        </script>
+    <?php endif; ?>
 </body>
 
 </html>
