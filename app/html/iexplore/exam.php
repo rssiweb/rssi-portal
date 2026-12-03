@@ -11,6 +11,44 @@ if (!isLoggedIn("eid")) {
 
 validation();
 
+// Start the exam clock. Called when the candidate clicks "I am ready to begin".
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'start_timer') {
+    header('Content-Type: application/json');
+    $sn = $_POST['session_name'] ?? '';
+
+    $chk = pg_query_params($con, "
+        SELECT te.user_id, tus.status, tus.session_start
+        FROM test_user_sessions tus
+        JOIN test_user_exams te ON tus.user_exam_id = te.id
+        WHERE tus.id = $1", [$sn]);
+    $srow = $chk ? pg_fetch_assoc($chk) : false;
+
+    if (!$srow || (string)$srow['user_id'] !== (string)$id) {
+        echo json_encode(['success' => false, 'error' => 'Unauthorized access to this exam session.']);
+        exit;
+    }
+    if ($srow['status'] === 'submitted') {
+        echo json_encode(['success' => false, 'error' => 'This session has already been submitted.']);
+        exit;
+    }
+    if ($srow['status'] !== 'active') {
+        echo json_encode(['success' => false, 'error' => 'This exam session is not active yet (OTP not verified).']);
+        exit;
+    }
+
+    // Start the clock only once. A second call just returns the existing start time.
+    pg_query_params($con, "UPDATE test_user_sessions SET session_start = NOW() WHERE id = $1 AND session_start IS NULL AND status = 'active'", [$sn]);
+    $res = pg_query_params($con, "SELECT session_start FROM test_user_sessions WHERE id = $1", [$sn]);
+    $start = $res ? pg_fetch_result($res, 0, 0) : null;
+
+    if (!$start) {
+        echo json_encode(['success' => false, 'error' => 'Could not start the exam timer.']);
+        exit;
+    }
+    echo json_encode(['success' => true, 'session_start' => strtotime($start), 'server_now' => time()]);
+    exit;
+}
+
 // Get parameters
 $exam_id = isset($_GET['exam_id']) ? $_GET['exam_id'] : null;
 $session_name = isset($_GET['session_name']) ? $_GET['session_name'] : null;
@@ -18,7 +56,8 @@ $auth_code = isset($_GET['auth_code']) ? $_GET['auth_code'] : null;
 $login_redirect = isset($_GET['login_redirect']) ? $_GET['login_redirect'] : null;
 $questions = [];
 $total_duration = 0;
-$session_start = time();
+$session_start = null;   // filled from the DB only after the candidate clicks "I am ready to begin"
+$timer_started = false;
 $user_exam_id = null;
 
 if ($session_name) {
@@ -83,7 +122,7 @@ if (!$show_form) {
 
         if ($session_row['session_start'] !== null) {
             $session_start = strtotime($session_row['session_start']);
-            $session_end_time = $session_start + ($total_duration * 60);
+            $timer_started = true;   // exam was already begun (page reload / resume)
         }
 
         if ($status === 'submitted') {
@@ -140,11 +179,8 @@ if (!$show_form) {
         $auth_code = ($is_restricted === 't') ? str_pad(mt_rand(0, 999999), 6, '0', STR_PAD_LEFT) : null;
         $session_status = ($is_restricted === 't') ? 'pending' : 'active';
 
-        if ($is_restricted === 't') {
-            $session_query = "INSERT INTO test_user_sessions (user_exam_id, status, auth_code) VALUES ($1, $2, $3) RETURNING id";
-        } else {
-            $session_query = "INSERT INTO test_user_sessions (user_exam_id, session_start, status, auth_code) VALUES ($1, NOW(), $2, $3) RETURNING id";
-        }
+        // session_start stays NULL until the candidate clicks "I am ready to begin"
+        $session_query = "INSERT INTO test_user_sessions (user_exam_id, status, auth_code) VALUES ($1, $2, $3) RETURNING id";
         $session_result = pg_query_params($con, $session_query, array($user_exam_id, $session_status, $auth_code));
 
         if (!$session_result) {
@@ -273,19 +309,14 @@ if (!$show_form) {
                 exit;
             } else {
                 if ($auth_code === $stored_auth_code) {
-                    $update_query = "UPDATE test_user_sessions SET status = 'active', session_start = NOW() WHERE id = $1";
+                    // OTP is correct: activate the session, but do NOT start the clock yet
+                    $update_query = "UPDATE test_user_sessions SET status = 'active' WHERE id = $1";
                     $update_result = pg_query_params($con, $update_query, array($session_name));
 
                     if (!$update_result) {
                         echo "Database query failed: " . pg_last_error($con);
                         exit;
                     }
-
-                    $session_query = "SELECT session_start FROM test_user_sessions WHERE id = $1";
-                    $session_result = pg_query_params($con, $session_query, array($session_name));
-                    $session_row = pg_fetch_assoc($session_result);
-                    $session_start = strtotime($session_row['session_start']);
-                    $session_end_time = $session_start + ($total_duration * 60);
                 } else {
                     echo "<script>alert('Invalid OTP. Please try again.'); window.location.href = 'exam.php?exam_id=$exam_id&session_name=$session_name';</script>";
                     exit;
@@ -310,6 +341,7 @@ foreach ($questions as $q) {
     }
 }
 $totalQuestions = count($questions);
+$skipIntro = $timer_started || $hasProgress;   // exam already begun: go straight to the questions
 
 // Build sections for section-wise mode (or single "All Questions" section otherwise)
 $sections = [];
@@ -1448,9 +1480,9 @@ function renderGeneralInstructions($total_duration, $totalQuestions)
         <!-- =========================================================
              PAGE 1: GENERAL INSTRUCTIONS
              ========================================================= -->
-        <div id="screen-instructions" class="inst-shell <?= $hasProgress ? 'hidden-screen' : '' ?>">
+        <div id="screen-instructions" class="inst-shell <?= $skipIntro ? 'hidden-screen' : '' ?>">
             <div class="inst-top-bar">
-                <span>Rina Shiksha Sahayak Foundation &mdash; Online Examination</span>
+                <span>Rina Shiksha Sahayak Foundation &ndash; Online Examination</span>
                 <a href="logout.php" class="text-white text-decoration-none small"><i class="bi bi-box-arrow-right me-1"></i>Logout</a>
             </div>
 
@@ -1485,7 +1517,7 @@ function renderGeneralInstructions($total_duration, $totalQuestions)
              ========================================================= -->
         <div id="screen-other-instructions" class="inst-shell hidden-screen">
             <div class="inst-top-bar">
-                <span>Rina Shiksha Sahayak Foundation &mdash; Online Examination</span>
+                <span>Rina Shiksha Sahayak Foundation &ndash; Online Examination</span>
                 <a href="logout.php" class="text-white text-decoration-none small"><i class="bi bi-box-arrow-right me-1"></i>Logout</a>
             </div>
 
@@ -1509,6 +1541,7 @@ function renderGeneralInstructions($total_duration, $totalQuestions)
                             <li><strong>Tab Switching Policy:</strong> Switching browser tabs or leaving the exam window during the test is strictly prohibited. After <strong>2 warnings</strong>, the 3rd tab switch will automatically submit your examination.</li>
                             <li>Do not refresh or close the browser tab once the examination starts.</li>
                             <li>Click the <strong>Submit</strong> button in the bottom-right palette panel when you finish, or wait for the timer to expire for automatic submission.</li>
+                            <li><strong>The exam timer starts only when you click "I am ready to begin".</strong> Time spent reading these instructions is not counted.</li>
                         </ul>
                     </div>
 
@@ -1542,7 +1575,7 @@ function renderGeneralInstructions($total_duration, $totalQuestions)
         <!-- =========================================================
              PAGE 3: EXAM UI (TCS iON Style)
              ========================================================= -->
-        <div id="screen-exam" class="exam-shell <?= $hasProgress ? '' : 'hidden-screen' ?>">
+        <div id="screen-exam" class="exam-shell <?= $skipIntro ? '' : 'hidden-screen' ?>">
             <!-- Top Dark Bar -->
             <div class="exam-top-bar">
                 <div class="exam-title-gold"><?= htmlspecialchars($exam_name) ?></div>
@@ -1805,12 +1838,18 @@ function renderGeneralInstructions($total_duration, $totalQuestions)
                 const examId = <?= json_encode((int) $exam_id) ?>;
                 const userId = <?= json_encode((string) $id) ?>;
                 const totalDurationInMinutes = <?= (int) $total_duration ?>;
-                const sessionStartTime = <?= (int) $session_start ?> * 1000;
-                const sessionEndTime = sessionStartTime + (totalDurationInMinutes * 60 * 1000);
+                const sessionName = <?= json_encode($session_name) ?>;
+                // The clock starts on the server when the candidate clicks "I am ready to begin".
+                // sessionStartTime / sessionEndTime stay null until then (or are set from the DB when resuming).
+                let sessionStartTime = <?= $timer_started ? ((int) $session_start * 1000) : 'null' ?>;
+                let sessionEndTime = sessionStartTime !== null ? sessionStartTime + (totalDurationInMinutes * 60 * 1000) : null;
+                // Difference between the server clock and this browser's clock, so a wrong device clock cannot stretch or shrink the exam
+                let clockOffset = <?= time() * 1000 ?> - Date.now();
+                const nowMs = () => Date.now() + clockOffset;
                 const initialQuestions = <?= json_encode($questions) ?>;
                 const sectionsData = <?= json_encode($sections) ?>;
                 const isSectionWise = <?= $section_wise ? 'true' : 'false' ?>;
-                const hasServerProgress = <?= $hasProgress ? 'true' : 'false' ?>;
+                const hasServerProgress = <?= $skipIntro ? 'true' : 'false' ?>;
 
                 const escHtml = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({
                     '&': '&amp;',
@@ -1854,13 +1893,42 @@ function renderGeneralInstructions($total_duration, $totalQuestions)
                     btnReadyBegin.classList.toggle('enabled', agreeCheckbox.checked);
                 });
 
-                // Page 2 -> Exam UI
-                btnReadyBegin.addEventListener('click', () => {
-                    if (!agreeCheckbox.checked) return;
+                // Page 2 -> Exam UI. The server starts the clock, then the questions appear.
+                btnReadyBegin.addEventListener('click', async () => {
+                    if (!agreeCheckbox.checked || btnReadyBegin.dataset.busy === '1') return;
+                    btnReadyBegin.dataset.busy = '1';
+                    const originalLabel = btnReadyBegin.textContent;
+                    btnReadyBegin.textContent = 'Starting...';
+
+                    try {
+                        const body = new URLSearchParams({
+                            action: 'start_timer',
+                            session_name: sessionName
+                        });
+                        const res = await fetch('exam.php', {
+                            method: 'POST',
+                            body: body,
+                            credentials: 'same-origin'
+                        });
+                        const data = await res.json();
+                        if (!data.success) throw new Error(data.error || 'Could not start the exam.');
+
+                        // Use the server's start time and clock
+                        clockOffset = data.server_now * 1000 - Date.now();
+                        sessionStartTime = data.session_start * 1000;
+                        sessionEndTime = sessionStartTime + (totalDurationInMinutes * 60 * 1000);
+                    } catch (err) {
+                        alert('Unable to start the exam: ' + err.message + '\nPlease check your connection and try again.');
+                        btnReadyBegin.dataset.busy = '0';
+                        btnReadyBegin.textContent = originalLabel;
+                        return;
+                    }
+
                     examStarted = true;
                     sessionStorage.setItem(storageKeyStarted, '1');
                     screenOtherInst.classList.add('hidden-screen');
                     screenExam.classList.remove('hidden-screen');
+                    startTimer();
                     if (document.documentElement.requestFullscreen) {
                         document.documentElement.requestFullscreen().catch(() => {});
                     }
@@ -2171,26 +2239,30 @@ function renderGeneralInstructions($total_duration, $totalQuestions)
                     toggleIcon.className = collapsed ? 'bi bi-chevron-left' : 'bi bi-chevron-right';
                 });
 
-                // Countdown Timer
+                // Countdown Timer (runs only after the exam has begun)
                 const timerContainer = document.getElementById('timer-container');
-                const timerInterval = setInterval(() => {
-                    const now = Date.now();
-                    const timeLeft = sessionEndTime - now;
+                let timerInterval = null;
 
+                function tick() {
+                    const timeLeft = sessionEndTime - nowMs();
                     if (timeLeft <= 0) {
                         clearInterval(timerInterval);
                         timerContainer.textContent = 'Time Left : 00:00';
                         submitAnswers();
-                    } else {
-                        const totalSecs = Math.floor(timeLeft / 1000);
-                        const mins = Math.floor(totalSecs / 60);
-                        const secs = totalSecs % 60;
-                        timerContainer.textContent = `Time Left : ${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
-                        if (mins < 5) {
-                            timerContainer.classList.add('warning');
-                        }
+                        return;
                     }
-                }, 1000);
+                    const totalSecs = Math.floor(timeLeft / 1000);
+                    const mins = Math.floor(totalSecs / 60);
+                    const secs = totalSecs % 60;
+                    timerContainer.textContent = `Time Left : ${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+                    timerContainer.classList.toggle('warning', mins < 5);
+                }
+
+                function startTimer() {
+                    if (timerInterval || sessionEndTime === null) return;
+                    tick();
+                    timerInterval = setInterval(tick, 1000);
+                }
 
                 // Tab Switch Detection (active once exam UI starts)
                 document.addEventListener('visibilitychange', () => {
@@ -2367,10 +2439,16 @@ function renderGeneralInstructions($total_duration, $totalQuestions)
                 // Initial render
                 showQuestion(0);
 
-                if (Date.now() > sessionEndTime) {
-                    alert('Session expired. Submitting the exam...');
-                    submitAnswers();
+                if (sessionEndTime !== null) {
+                    // The exam was already begun (page reload): resume the same clock
+                    if (nowMs() > sessionEndTime) {
+                        alert('Session expired. Submitting the exam...');
+                        submitAnswers();
+                    } else {
+                        startTimer();
+                    }
                 }
+                // If the exam has not begun, the timer starts when "I am ready to begin" is clicked
             });
         </script>
     <?php endif; ?>

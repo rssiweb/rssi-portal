@@ -1,142 +1,179 @@
 <?php
 // submit-answers.php
-
 require_once __DIR__ . "/../../bootstrap.php";
-include("../../util/login_util.php");
+include("../../util/login_util_iexplore.php"); // same login helper that exam.php uses
 
-// Ensure the user is logged in
+header('Content-Type: application/json; charset=utf-8');
+
+// A submission that arrives later than (exam duration + this many seconds) is still finalised,
+// but only the answers already saved by save-answer.php are counted (the browser payload is ignored).
+const SA_SUBMIT_GRACE_SECONDS = 60;
+
+function sa_fail($code, $message)
+{
+    http_response_code($code);
+    echo json_encode(['error' => $message]);
+    exit;
+}
+
+// Run a query inside the open transaction; on failure roll back and stop
+function sa_query($con, $sql, $params = [])
+{
+    $res = pg_query_params($con, $sql, $params);
+    if ($res === false) {
+        error_log('submit-answers.php: ' . pg_last_error($con));
+        pg_query($con, 'ROLLBACK');
+        sa_fail(500, 'Could not submit the exam. Please try again.');
+    }
+    return $res;
+}
+
+// ---------- Authentication ----------
 if (!isLoggedIn("eid")) {
-    http_response_code(401); // Unauthorized
-    echo json_encode(['error' => 'User is not logged in.']);
-    exit;
+    sa_fail(401, 'User is not logged in.');
+}
+if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
+    sa_fail(405, 'Method not allowed.');
 }
 
-// Get data from the POST request
+// ---------- Input ----------
 $data = json_decode(file_get_contents('php://input'), true);
-
-// Validate form type
+if (!is_array($data)) {
+    sa_fail(400, 'Invalid request.');
+}
 if (isset($data['form_type']) && $data['form_type'] !== 'exam') {
-    http_response_code(400); // Bad Request
-    echo json_encode(['error' => 'Invalid form type.']);
-    exit;
+    sa_fail(400, 'Invalid form type.');
 }
 
-// Retrieve user ID, exam ID, and user_exam_id from the POST data
-$user_id = isset($data['user_id']) ? $data['user_id'] : null;
-$exam_id = isset($data['exam_id']) ? $data['exam_id'] : null;
-$user_exam_id = isset($data['user_exam_id']) ? $data['user_exam_id'] : null;
-$answers = isset($data['answers']) ? $data['answers'] : [];
-
-if (!$user_id || empty($answers) || !$exam_id || !$user_exam_id) {
-    http_response_code(400); // Bad Request
-    echo json_encode(['error' => 'Missing user ID, answers, exam ID, or user_exam_id.']);
-    exit;
+$user_exam_id = isset($data['user_exam_id']) ? (int)$data['user_exam_id'] : 0;
+$answers = (isset($data['answers']) && is_array($data['answers'])) ? $data['answers'] : [];
+if ($user_exam_id <= 0) {
+    sa_fail(400, 'Missing user_exam_id.');
 }
 
-// Initialize score
-$score = 0;
+// The user is taken from the login session. user_id / exam_id sent by the browser are NOT trusted.
+$ur = pg_query_params($con, "SELECT id, email, user_type FROM test_users WHERE email = $1", [$_SESSION['eid']]);
+$user = $ur ? pg_fetch_assoc($ur) : false;
+if (!$user) {
+    sa_fail(403, 'User account not found.');
+}
 
-// Process each answer (answer insertion should already have happened elsewhere in the flow)
-foreach ($answers as $answer) {
-    $question_id = $answer['question_id'];
-    $selected_option = $answer['selected_option'];
+pg_query($con, 'BEGIN');
 
-    // Fetch the correct answer for the question from the database
-    $query = "
-        SELECT correct_option
-        FROM test_questions
-        WHERE id = $1
-    ";
-    $result = pg_query_params($con, $query, array($question_id));
-    $correct_answer = pg_fetch_assoc($result)['correct_option'];
+// Lock this attempt's session so a double submit (timer + button) cannot be processed twice.
+// The attempt must belong to the logged-in user.
+$res = sa_query($con, "
+    SELECT tus.id AS session_id, tus.status, tus.session_start,
+           ue.exam_id, ue.score,
+           e.total_questions, e.course_id,
+           (tus.session_start IS NOT NULL
+            AND NOW() > tus.session_start + (e.total_duration * INTERVAL '1 minute') + make_interval(secs => $3::int)) AS too_late
+    FROM test_user_exams ue
+    JOIN test_user_sessions tus ON tus.user_exam_id = ue.id
+    JOIN test_exams e ON e.id = ue.exam_id
+    WHERE ue.id = $1 AND ue.user_id = $2
+    FOR UPDATE OF tus
+", [$user_exam_id, $user['id'], SA_SUBMIT_GRACE_SECONDS]);
+$attempt = pg_fetch_assoc($res);
 
-    // Check if the selected option is correct
-    $is_correct = ($selected_option === $correct_answer);
+if (!$attempt) {
+    pg_query($con, 'ROLLBACK');
+    sa_fail(403, 'This exam attempt was not found for your account.');
+}
 
-    // Insert the answer into the database
-    $query = "
-        UPDATE test_user_answers
-        SET selected_option = $3
-        WHERE user_exam_id = $1 AND question_id = $2
-    ";
-    pg_query_params($con, $query, array($user_exam_id, $question_id, $selected_option));
+// Already submitted: do not change anything, just return the stored score
+if ($attempt['status'] === 'submitted') {
+    pg_query($con, 'ROLLBACK');
+    echo json_encode(['score' => (int)$attempt['score'], 'already_submitted' => true]);
+    exit;
+}
+if ($attempt['status'] !== 'active') {
+    pg_query($con, 'ROLLBACK');
+    sa_fail(409, 'This exam session is not active.');
+}
+if ($attempt['session_start'] === null) {
+    pg_query($con, 'ROLLBACK');
+    sa_fail(409, 'This exam has not been started yet.');
+}
+$tooLate = ($attempt['too_late'] === 't');
 
-    // Increment the score if the answer is correct
-    if ($is_correct) {
-        $score++;
+// ---------- Save the final answers (only for questions that belong to this attempt) ----------
+if (!$tooLate && $answers) {
+    // question_id => [valid option keys] for this attempt
+    $ores = sa_query($con, "
+        SELECT ua.question_id, o.option_key
+        FROM test_user_answers ua
+        JOIN test_options o ON o.question_id = ua.question_id
+        WHERE ua.user_exam_id = $1
+    ", [$user_exam_id]);
+    $validOptions = [];
+    while ($r = pg_fetch_assoc($ores)) {
+        $validOptions[(int)$r['question_id']][$r['option_key']] = true;
+    }
+
+    // one entry per question (the last one wins), so repeated ids cannot do anything
+    $final = [];
+    foreach ($answers as $a) {
+        $qid = (int)($a['question_id'] ?? 0);
+        if ($qid <= 0 || !isset($validOptions[$qid])) {
+            continue; // not a question of this attempt
+        }
+        $sel = $a['selected_option'] ?? null;
+        $sel = ($sel === null || $sel === '') ? null : (string)$sel;
+        if ($sel !== null && !isset($validOptions[$qid][$sel])) {
+            continue; // not a real option of that question
+        }
+        $final[$qid] = $sel;
+    }
+
+    foreach ($final as $qid => $sel) {
+        sa_query($con, "
+            UPDATE test_user_answers
+            SET selected_option = $3
+            WHERE user_exam_id = $1 AND question_id = $2
+        ", [$user_exam_id, $qid, $sel]);
     }
 }
 
-// Update the user's score in the test_user_exams table
-$query = "
-    UPDATE test_user_exams
-    SET score = $1
-    WHERE id = $2
-";
-pg_query_params($con, $query, array($score, $user_exam_id));
+// ---------- Score: calculated from the saved answers in the database ----------
+$cres = sa_query($con, "
+    SELECT COUNT(*) FILTER (WHERE ua.selected_option = q.correct_option) AS correct,
+           COUNT(*) AS total
+    FROM test_user_answers ua
+    JOIN test_questions q ON q.id = ua.question_id
+    WHERE ua.user_exam_id = $1
+", [$user_exam_id]);
+$counts = pg_fetch_assoc($cres);
+$score = (int)$counts['correct'];
+$total = (int)$counts['total'];
 
-// Update the test_user_sessions table (end session and set status to inactive)
-$query = "
+sa_query($con, "UPDATE test_user_exams SET score = $1 WHERE id = $2", [$score, $user_exam_id]);
+
+// End the session
+sa_query($con, "
     UPDATE test_user_sessions
     SET session_end = CURRENT_TIMESTAMP, status = 'submitted'
-    WHERE user_exam_id = $1 AND status = 'active'
-";
-pg_query_params($con, $query, array($user_exam_id));
+    WHERE id = $1 AND status = 'active'
+", [$attempt['session_id']]);
 
-// Fetch the user's email and user_type from the test_users table
-$query = "
-    SELECT email, user_type
-    FROM test_users
-    WHERE id = $1
-";
-$result = pg_query_params($con, $query, array($user_id));
-$user_data = pg_fetch_assoc($result);
+// ---------- WBT status for linked courses (rssi-member only) ----------
+$course_id = $attempt['course_id'];
+if (!empty($course_id) && $user['user_type'] === 'rssi-member') {
+    $mres = sa_query($con, "SELECT associatenumber FROM rssimyaccount_members WHERE email = $1", [$user['email']]);
+    $member = pg_fetch_assoc($mres);
 
-if ($user_data) {
-    $user_email = $user_data['email'];
-    $user_type = $user_data['user_type'];
+    if ($member) {
+        // score divided by the number of questions this candidate actually received
+        $denominator = $total > 0 ? $total : (int)$attempt['total_questions'];
+        $f_score = $denominator > 0 ? ($score / $denominator) : 0;
 
-    // Fetch the exam name and course_id from the test_exams table
-    $query = "
-        SELECT name, total_questions, course_id
-        FROM test_exams
-        WHERE id = $1
-    ";
-    $result = pg_query_params($con, $query, array($exam_id));
-    $exam_data = pg_fetch_assoc($result);
-
-    if ($exam_data) {
-        $exam_name = $exam_data['name'];
-        $total_questions = $exam_data['total_questions'];
-        $course_id = $exam_data['course_id']; // Fetch the course_id from the exam data
-
-        // Check if the exam has a course_id and the user_type is "rssi-member"
-        if (!empty($course_id) && $user_type === 'rssi-member') {
-            // Fetch the associatenumber from rssimyaccount_members using the email
-            $query = "
-                SELECT associatenumber
-                FROM rssimyaccount_members
-                WHERE email = $1
-            ";
-            $result = pg_query_params($con, $query, array($user_email));
-            $member_data = pg_fetch_assoc($result);
-
-            if ($member_data) {
-                $associatenumber = $member_data['associatenumber'];
-
-                // Calculate the f_score (score divided by total questions)
-                $f_score = $total_questions > 0 ? ($score / $total_questions) : 0;
-
-                // Insert data into the wbt_status table using course_id instead of exam_id
-                $insert_query = "
-                    INSERT INTO wbt_status (associatenumber, courseid, timestamp, f_score, email)
-                    VALUES ($1, $2, CURRENT_TIMESTAMP, $3, $4)
-                ";
-                pg_query_params($con, $insert_query, array($associatenumber, $course_id, $f_score, $user_email));
-            }
-        }
+        sa_query($con, "
+            INSERT INTO wbt_status (associatenumber, courseid, timestamp, f_score, email)
+            VALUES ($1, $2, CURRENT_TIMESTAMP, $3, $4)
+        ", [$member['associatenumber'], $course_id, $f_score, $user['email']]);
     }
 }
 
-// Return the result as JSON
-echo json_encode(['score' => $score]);
+pg_query($con, 'COMMIT');
+
+echo json_encode(['score' => $score, 'total' => $total]);
