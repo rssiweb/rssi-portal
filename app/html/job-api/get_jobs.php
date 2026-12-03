@@ -10,11 +10,11 @@ try {
     $sort_by = $_GET['sort_by'] ?? 'newest';
 
     // Build base query
-    $query = "SELECT jp.*, r.company_name 
-              FROM job_posts jp 
-              JOIN recruiters r ON jp.recruiter_id = r.id 
-              WHERE jp.status = 'approved' 
-              AND jp.apply_by >= CURRENT_DATE";
+    $query = "SELECT jp.*, r.company_name,
+          (jp.apply_by < CURRENT_DATE) AS is_expired
+          FROM job_posts jp 
+          JOIN recruiters r ON jp.recruiter_id = r.id 
+          WHERE jp.status = 'approved'";
 
     $params = [];
 
@@ -38,20 +38,20 @@ try {
         $params[] = $job_type;
     }
 
-    // Add sorting
+    // Sorting: expired jobs always go to bottom, then apply the chosen sort within each group
     switch ($sort_by) {
         case 'apply_by':
-            $query .= " ORDER BY jp.apply_by ASC";
+            $query .= " ORDER BY (jp.apply_by < CURRENT_DATE) ASC, jp.apply_by ASC";
             break;
         case 'salary_high':
-            $query .= " ORDER BY jp.max_salary DESC NULLS LAST";
+            $query .= " ORDER BY (jp.apply_by < CURRENT_DATE) ASC, jp.max_salary DESC NULLS LAST";
             break;
         case 'salary_low':
-            $query .= " ORDER BY jp.max_salary ASC NULLS LAST";
+            $query .= " ORDER BY (jp.apply_by < CURRENT_DATE) ASC, jp.max_salary ASC NULLS LAST";
             break;
         case 'newest':
         default:
-            $query .= " ORDER BY jp.created_at DESC";
+            $query .= " ORDER BY (jp.apply_by < CURRENT_DATE) ASC, jp.created_at DESC";
             break;
     }
 

@@ -118,10 +118,12 @@ ORDER BY q.id;
 
 <!-- Delete incorrect Test-->
 
+select * from test_user_exams WHERE user_id = '876408595169' and exam_id IN (27,31)
+
 WITH target_exams AS MATERIALIZED (
     SELECT id
     FROM test_user_exams
-    WHERE user_id = '876408595169'
+    WHERE user_id = '876408595169' and exam_id IN (27,31)
 ),
 deleted_answers AS (
     DELETE FROM test_user_answers
