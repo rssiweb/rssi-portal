@@ -40,17 +40,42 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['formType']) && $_POST
             $where_conditions[] = "js.status = 'Active'";
         } elseif ($status_filter === 'inactive') {
             $where_conditions[] = "js.status = 'Inactive'";
-        } elseif ($status_filter === 'all') {
-            // Show all statuses - no condition needed
         }
+
+        $education_mode = $_POST['education_mode'] ?? 'exact';
+        $education_end  = $_POST['education_end'] ?? '';
 
         if (!empty($education_filter)) {
-            $param_count++;
-            $where_conditions[] = "js.education = $" . $param_count;
-            $params[] = $education_filter;
+            if ($education_mode === 'above') {
+                // "X and above" - rank of candidate >= rank of selected education
+                $param_count++;
+                $where_conditions[] = "js.education IN (
+                    SELECT id FROM education_levels
+                    WHERE rank >= (SELECT rank FROM education_levels WHERE id = $" . $param_count . ")
+                )";
+                $params[] = $education_filter;
+            } elseif ($education_mode === 'range' && !empty($education_end)) {
+                // "Between X and Y" - rank of candidate between ranks of X and Y
+                $param_count++;
+                $where_conditions[] = "js.education IN (
+                    SELECT id FROM education_levels
+                    WHERE rank BETWEEN
+                        (SELECT rank FROM education_levels WHERE id = $" . $param_count . ")
+                        AND
+                        (SELECT rank FROM education_levels WHERE id = $" . ($param_count + 1) . ")
+                )";
+                $params[] = $education_filter;
+                $params[] = $education_end;
+                $param_count++;
+            } else {
+                // exact match (original behavior)
+                $param_count++;
+                $where_conditions[] = "js.education = $" . $param_count;
+                $params[] = $education_filter;
+            }
         }
 
-        // Also allow search in filter mode
+        // Search term (unchanged)
         if (!empty($search_term)) {
             $param_count++;
             $where_conditions[] = "(js.name ILIKE $" . $param_count . " OR js.contact ILIKE $" . $param_count . " OR js.skills ILIKE $" . $param_count . " OR js.preferences ILIKE $" . $param_count . " OR js.email ILIKE $" . $param_count . ")";
@@ -230,7 +255,6 @@ $total_records = pg_fetch_result($count_result, 0, 0);
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <?php include 'includes/meta.php' ?>
-    
 
     <!-- Favicons -->
     <link href="../img/favicon.ico" rel="icon">
@@ -275,7 +299,6 @@ $total_records = pg_fetch_result($count_result, 0, 0);
             color: #212529;
         }
 
-        /* Loader styling */
         #progressLoader .loader {
             border: 8px solid #f3f3f3;
             border-top: 8px solid #3498db;
@@ -356,7 +379,7 @@ $total_records = pg_fetch_result($count_result, 0, 0);
         <div class="pagetitle">
             <h1><?php echo getPageTitle(); ?></h1>
             <?php echo generateDynamicBreadcrumb(); ?>
-        </div><!-- End Page Title -->
+        </div>
 
         <section class="section">
             <div class="row">
@@ -380,7 +403,7 @@ $total_records = pg_fetch_result($count_result, 0, 0);
                                 <?php unset($_SESSION['error_message']); ?>
                             <?php endif; ?>
 
-                            <!-- Add progress loader HTML -->
+                            <!-- Progress loader -->
                             <div id="pageOverlay" style="display:none; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0, 0, 0, 0.5); z-index: 9999;">
                                 <div id="progressLoader" style="position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);">
                                     <p>Loading, please wait...</p>
@@ -404,7 +427,20 @@ $total_records = pg_fetch_result($count_result, 0, 0);
                                             <label for="education" class="form-label d-block">Education</label>
                                             <select class="form-select d-inline-block" id="education" name="education">
                                                 <option value="">All Education</option>
-                                                <!-- Will be populated by JavaScript -->
+                                            </select>
+                                        </div>
+                                        <div class="d-inline-block">
+                                            <label for="educationMode" class="form-label d-block">Education Match</label>
+                                            <select class="form-select d-inline-block" id="educationMode" name="education_mode">
+                                                <option value="exact">Exact</option>
+                                                <option value="above">This and above</option>
+                                                <option value="range">Between (use range below)</option>
+                                            </select>
+                                        </div>
+                                        <div class="d-inline-block" id="rangeEndWrapper" style="display:none;">
+                                            <label for="educationEnd" class="form-label d-block">And Up To</label>
+                                            <select class="form-select d-inline-block" id="educationEnd" name="education_end">
+                                                <option value="">Select</option>
                                             </select>
                                         </div>
                                         <div class="d-inline-block">
@@ -423,6 +459,11 @@ $total_records = pg_fetch_result($count_result, 0, 0);
                                             </div>
                                         </div>
                                     </form>
+                                    <div class="col-md-12 mb-2">
+                                        <button type="button" class="btn btn-outline-info btn-sm" data-bs-toggle="modal" data-bs-target="#filterGuideModal">
+                                            <i class="bi bi-question-circle"></i> How do filters work?
+                                        </button>
+                                    </div>
                                 </div>
                             </div>
 
@@ -457,7 +498,6 @@ $total_records = pg_fetch_result($count_result, 0, 0);
                                         <tr>
                                             <th>Id</th>
                                             <th>Name</th>
-                                            <!-- <th>DOB</th> -->
                                             <th>Age</th>
                                             <th>Email</th>
                                             <th>Contact</th>
@@ -470,9 +510,7 @@ $total_records = pg_fetch_result($count_result, 0, 0);
                                             <th>Actions</th>
                                         </tr>
                                     </thead>
-                                    <tbody id="data-tbody">
-                                        <!-- Data will be loaded here dynamically -->
-                                    </tbody>
+                                    <tbody id="data-tbody"></tbody>
                                 </table>
                             </div>
 
@@ -539,7 +577,6 @@ $total_records = pg_fetch_result($count_result, 0, 0);
                     <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
                 </div>
                 <div class="modal-body">
-                    <!-- Job Seeker Details -->
                     <div class="job-seeker-details">
                         <h6 class="mb-3">Job Seeker Information</h6>
                         <div class="row">
@@ -594,12 +631,9 @@ $total_records = pg_fetch_result($count_result, 0, 0);
                         </div>
                     </div>
 
-                    <!-- Remarks Section -->
                     <div class="mt-4">
                         <h6 class="mb-3">Remarks History</h6>
-                        <div class="remarks-content" id="viewRemarksContent">
-                            <!-- Remarks will be loaded here -->
-                        </div>
+                        <div class="remarks-content" id="viewRemarksContent"></div>
                     </div>
                 </div>
                 <div class="modal-footer">
@@ -768,30 +802,224 @@ $total_records = pg_fetch_result($count_result, 0, 0);
         </div>
     </div>
 
+    <!-- ===== Filter User Guide Modal ===== -->
+    <div class="modal fade" id="filterGuideModal" tabindex="-1" aria-labelledby="filterGuideModalLabel" aria-hidden="true">
+        <div class="modal-dialog modal-lg modal-dialog-scrollable">
+            <div class="modal-content">
+                <div class="modal-header bg-info text-white">
+                    <h5 class="modal-title" id="filterGuideModalLabel">
+                        <i class="bi bi-funnel"></i> How to Use the Job Seeker Filters
+                    </h5>
+                    <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal" aria-label="Close"></button>
+                </div>
+                <div class="modal-body">
+                    <div class="alert alert-light border">
+                        <strong>Quick idea:</strong> Filters narrow down the list of job seekers.
+                        Use <em>Status</em> to pick active/inactive, <em>Education</em> to match a
+                        qualification level, and <em>Search</em> to find someone by name, phone,
+                        skills, or email.
+                    </div>
+
+                    <div class="accordion" id="filterGuideAccordion">
+                        <div class="accordion-item">
+                            <h2 class="accordion-header">
+                                <button class="accordion-button" type="button" data-bs-toggle="collapse" data-bs-target="#guideStatus">
+                                    <i class="bi bi-toggle-on me-2"></i> Status Filter
+                                </button>
+                            </h2>
+                            <div id="guideStatus" class="accordion-collapse collapse show" data-bs-parent="#filterGuideAccordion">
+                                <div class="accordion-body">
+                                    <ul class="mb-0">
+                                        <li><strong>Active</strong> &ndash; job seekers currently available (default).</li>
+                                        <li><strong>Inactive</strong> &ndash; job seekers you've marked unavailable.</li>
+                                        <li><strong>All</strong> &ndash; both active and inactive.</li>
+                                    </ul>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div class="accordion-item">
+                            <h2 class="accordion-header">
+                                <button class="accordion-button collapsed" type="button" data-bs-toggle="collapse" data-bs-target="#guideEducation">
+                                    <i class="bi bi-mortarboard me-2"></i> Education Match Modes
+                                </button>
+                            </h2>
+                            <div id="guideEducation" class="accordion-collapse collapse" data-bs-parent="#filterGuideAccordion">
+                                <div class="accordion-body">
+                                    <p>The <strong>Education</strong> dropdown works together with the
+                                        <strong>Education Match</strong> dropdown. Three modes are available:
+                                    </p>
+                                    <table class="table table-sm table-bordered">
+                                        <thead class="table-light">
+                                            <tr>
+                                                <th style="width:30%">Mode</th>
+                                                <th>What it returns</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody>
+                                            <tr>
+                                                <td><span class="badge bg-secondary">Exact</span></td>
+                                                <td>Only candidates with <em>exactly</em> that qualification.
+                                                    <br><small class="text-muted">Example: Graduate → Graduate only. Post-Graduate is excluded.</small>
+                                                </td>
+                                            </tr>
+                                            <tr>
+                                                <td><span class="badge bg-success">This and above</span></td>
+                                                <td>Candidates with that qualification <em>or higher</em>.
+                                                    <br><small class="text-muted">Example: 12th Pass → 12th, ITI, Diploma, Graduate, PG.</small>
+                                                </td>
+                                            </tr>
+                                            <tr>
+                                                <td><span class="badge bg-primary">Between</span></td>
+                                                <td>Candidates within a band. Pick the lower bound in <strong>Education</strong>
+                                                    and the upper bound in <strong>And Up To</strong>.
+                                                    <br><small class="text-muted">Example: 10th → Graduate returns 10th, 12th, ITI, Diploma, Graduate.</small>
+                                                </td>
+                                            </tr>
+                                        </tbody>
+                                    </table>
+                                    <div class="alert alert-warning mb-0">
+                                        <i class="bi bi-exclamation-triangle"></i>
+                                        If you select <strong>Between</strong> but forget the <strong>And Up To</strong>
+                                        value, it falls back to <strong>Exact</strong>. Always pick both ends.
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div class="accordion-item">
+                            <h2 class="accordion-header">
+                                <button class="accordion-button collapsed" type="button" data-bs-toggle="collapse" data-bs-target="#guideSearch">
+                                    <i class="bi bi-search me-2"></i> Search Mode vs Filter Mode
+                                </button>
+                            </h2>
+                            <div id="guideSearch" class="accordion-collapse collapse" data-bs-parent="#filterGuideAccordion">
+                                <div class="accordion-body">
+                                    <table class="table table-sm table-bordered mb-0">
+                                        <thead class="table-light">
+                                            <tr>
+                                                <th>Mode</th>
+                                                <th>Behaviour</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody>
+                                            <tr>
+                                                <td><strong>Filter Mode</strong> (default)</td>
+                                                <td>Status and Education filters apply. The Search box narrows results <em>within</em> those filters.</td>
+                                            </tr>
+                                            <tr>
+                                                <td><strong>Search Mode</strong> (checkbox on)</td>
+                                                <td>Status and Education are disabled. Search runs across <em>all</em> records regardless of status or education.</td>
+                                            </tr>
+                                        </tbody>
+                                    </table>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div class="accordion-item">
+                            <h2 class="accordion-header">
+                                <button class="accordion-button collapsed" type="button" data-bs-toggle="collapse" data-bs-target="#guideExamples">
+                                    <i class="bi bi-lightbulb me-2"></i> Worked Examples
+                                </button>
+                            </h2>
+                            <div id="guideExamples" class="accordion-collapse collapse" data-bs-parent="#filterGuideAccordion">
+                                <div class="accordion-body">
+                                    <p class="mb-2"><strong>Graduates only (data-entry role)</strong></p>
+                                    <ol class="small mb-3">
+                                        <li>Status = Active</li>
+                                        <li>Education = Graduate, Match = Exact</li>
+                                        <li>Click <em>Apply Filters</em></li>
+                                    </ol>
+                                    <p class="mb-2"><strong>12th or higher (field role)</strong></p>
+                                    <ol class="small mb-3">
+                                        <li>Status = Active</li>
+                                        <li>Education = 12th Pass, Match = This and above</li>
+                                        <li>Click <em>Apply Filters</em></li>
+                                    </ol>
+                                    <p class="mb-2"><strong>Between 10th and Graduate (helper role)</strong></p>
+                                    <ol class="small mb-3">
+                                        <li>Status = Active</li>
+                                        <li>Education = 10th Pass, Match = Between, And Up To = Graduate</li>
+                                        <li>Click <em>Apply Filters</em></li>
+                                    </ol>
+                                    <p class="mb-2"><strong>Find one person by phone</strong></p>
+                                    <ol class="small mb-0">
+                                        <li>Tick <em>Enable Search Mode</em></li>
+                                        <li>Type the number in Search</li>
+                                        <li>Click <em>Search</em></li>
+                                    </ol>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div class="accordion-item">
+                            <h2 class="accordion-header">
+                                <button class="accordion-button collapsed" type="button" data-bs-toggle="collapse" data-bs-target="#guideTips">
+                                    <i class="bi bi-info-circle me-2"></i> Things That Might Confuse You
+                                </button>
+                            </h2>
+                            <div id="guideTips" class="accordion-collapse collapse" data-bs-parent="#filterGuideAccordion">
+                                <div class="accordion-body">
+                                    <ul class="mb-0 small">
+                                        <li>Filters are stored in the page URL &ndash; copying the URL shares the same filtered view.</li>
+                                        <li>Changing <strong>Records Per Load</strong> reloads the list from the top; it doesn't just resize the view.</li>
+                                        <li><strong>Load More</strong> fetches the next page of the <em>same</em> filtered result, not new records.</li>
+                                        <li><strong>Export to Excel</strong> uses the current filter values, not the on-screen paged view.</li>
+                                        <li>Talent-pool registrations appear here like normal records; you can spot them in SQL via <code>created_by = 'talent_pool'</code>.</li>
+                                    </ul>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Got it</button>
+                </div>
+            </div>
+        </div>
+    </div>
+    <!-- ===== /Filter User Guide Modal ===== -->
+
     <!-- JavaScript Libraries -->
     <script src="https://code.jquery.com/jquery-3.7.1.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.2.3/dist/js/bootstrap.bundle.min.js"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/select2/4.0.13/js/select2.min.js"></script>
-    <!-- Template Main JS File -->
-      <script src="../assets_new/js/main.js"></script>
-  
+    <script src="../assets_new/js/main.js"></script>
 
     <script>
         const API_BASE = window.location.hostname === 'localhost' ?
             'http://localhost:8082/job-api/' :
             'https://login.rssi.in/job-api/';
+
         let offset = 0;
         let isLastBatch = false;
         let currentFilters = {
             status_filter: 'active',
             education_filter: '',
+            education_mode: 'exact',
+            education_end: '',
             search_term: ''
         };
         let totalFilteredRecords = 0;
         let currentOffset = 0;
         let currentLimit = 20;
 
-        // Toggle search mode functionality
+        // ------------------------------------------------------------
+        // Toggle helper — owns the "And Up To" visibility logic.
+        // Defined at top level so both the ready() block and the
+        // standalone change handler can call it.
+        // ------------------------------------------------------------
+        function toggleRangeEndVisibility() {
+            const mode = $('#educationMode').val();
+            if (mode === 'range') {
+                $('#rangeEndWrapper').show();
+            } else {
+                $('#rangeEndWrapper').hide();
+                $('#educationEnd').val('');
+            }
+        }
+
         $(document).ready(function() {
             const toggleSearch = $('#toggleSearchMode');
             const statusField = $('#status');
@@ -799,73 +1027,78 @@ $total_records = pg_fetch_result($count_result, 0, 0);
             const searchField = $('#search');
             const applyFiltersBtn = $('#applyFilters');
 
-            // Load education filter dropdown
-            loadEducationFilterDropdown();
-
-            // Read URL parameters first
-            readURLParameters();
-
+            // ------------------------------------------------------------
+            // Search Mode toggle — disables/hides education filters when on
+            // ------------------------------------------------------------
             function toggleSearchMode() {
-                if (toggleSearch.is(':checked')) {
-                    // Search mode enabled
-                    statusField.prop('disabled', true);
-                    educationField.prop('disabled', true);
-                    searchField.prop('disabled', false);
-                    applyFiltersBtn.text('Search');
+                const on = toggleSearch.is(':checked');
 
-                    // Clear other filters when switching to search mode
+                statusField.prop('disabled', on);
+                educationField.prop('disabled', on);
+                $('#educationMode').prop('disabled', on);
+                $('#educationEnd').prop('disabled', on);
+                searchField.prop('disabled', !on);
+
+                applyFiltersBtn.text(on ? 'Search' : 'Apply Filters');
+
+                if (on) {
+                    // Search mode enabled — clear and hide education filters
                     currentFilters.status_filter = 'all';
                     currentFilters.education_filter = '';
+                    currentFilters.education_mode = 'exact';
+                    currentFilters.education_end = '';
                     statusField.val('all');
                     educationField.val('');
+                    $('#educationMode').val('exact');
+                    $('#educationEnd').val('');
+                    $('#rangeEndWrapper').hide();
                 } else {
-                    // Search mode disabled - reset to active only
-                    statusField.prop('disabled', false);
-                    educationField.prop('disabled', false);
-                    searchField.prop('disabled', true);
-                    applyFiltersBtn.text('Apply Filters');
-
-                    // Reset to active only and clear search
+                    // Filter mode — reset to active only and clear search
                     statusField.val('active');
                     currentFilters.status_filter = 'active';
                     currentFilters.education_filter = '';
-                    currentFilters.search_term = ''; // Clear search term
+                    currentFilters.search_term = '';
                     educationField.val('');
-                    searchField.val(''); // Clear search input field
+                    searchField.val('');
+                    // Respect whatever Match mode is selected
+                    toggleRangeEndVisibility();
                 }
-                // Update URL when mode changes
+
                 updateURLParameters();
             }
 
-            // Initial state - disable search field by default
-            toggleSearchMode();
+            // Bootstrap the page:
+            // 1) Load dropdown options (also restores from URL)
+            // 2) Read URL params into currentFilters
+            // 3) Sync "And Up To" visibility to the restored mode
+            // 4) Fetch first page
+            loadEducationFilterDropdown();
+            readURLParameters();
+            toggleRangeEndVisibility();
+            fetchRecords();
 
-            // On checkbox change
+            // Checkbox change → toggle mode + re-fetch
             toggleSearch.change(function() {
                 toggleSearchMode();
-                // Apply filters immediately when mode changes
                 applyFilters();
             });
 
-            // Handle Enter key in search field
+            // Enter key inside Search field → apply filters
             searchField.keypress(function(event) {
-                if (event.which === 13) { // Enter key
+                if (event.which === 13) {
                     event.preventDefault();
                     applyFilters();
                 }
             });
 
-            // Handle form submit (for Enter key in any field)
+            // Form submit → apply filters (covers Enter in any field)
             $('#filterForm').on('submit', function(event) {
                 event.preventDefault();
                 applyFilters();
                 return false;
             });
 
-            // Initial load
-            fetchRecords();
-
-            // Load more button
+            // Load more
             $("#loadMoreBtn").click(() => {
                 fetchRecords();
             });
@@ -880,24 +1113,32 @@ $total_records = pg_fetch_result($count_result, 0, 0);
 
             // Initialize dropdowns
             var dropdownElementList = [].slice.call(document.querySelectorAll('.dropdown-toggle'));
-            var dropdownList = dropdownElementList.map(function(dropdownToggleEl) {
+            dropdownElementList.map(function(dropdownToggleEl) {
                 return new bootstrap.Dropdown(dropdownToggleEl);
             });
 
-            // Add event listener for when the new application modal is shown
+            // Load education levels when "New Application" modal opens
             const newApplicationModal = document.getElementById('newApplicationModal');
             newApplicationModal.addEventListener('shown.bs.modal', function() {
-                // Load education levels when modal is shown
                 loadEducationDropdown('newEducation');
             });
         });
 
-        // Handle browser back/forward buttons
+        // Standalone change handler for Match mode — routes through helper
+        $('#educationMode').on('change', function() {
+            toggleRangeEndVisibility();
+        });
+
+        // Back/forward navigation — re-read URL and re-fetch
         window.addEventListener('popstate', function() {
             readURLParameters();
+            toggleRangeEndVisibility();
             applyFilters();
         });
 
+        // ------------------------------------------------------------
+        // Data fetching
+        // ------------------------------------------------------------
         const fetchRecords = async (reset = false) => {
             if (reset) {
                 offset = 0;
@@ -921,6 +1162,8 @@ $total_records = pg_fetch_result($count_result, 0, 0);
                     limit: limit,
                     status_filter: currentFilters.status_filter,
                     education_filter: currentFilters.education_filter,
+                    education_mode: currentFilters.education_mode || 'exact',
+                    education_end: currentFilters.education_end || '',
                     search_term: currentFilters.search_term,
                     search_mode: $('#toggleSearchMode').is(':checked')
                 });
@@ -931,16 +1174,14 @@ $total_records = pg_fetch_result($count_result, 0, 0);
                     const tbody = $("#data-tbody");
                     const records = data.records;
 
-                    // Update global variables with response data
                     totalFilteredRecords = data.totalFiltered || 0;
                     currentOffset = data.currentOffset || 0;
 
                     if (records.length > 0) {
-                        records.forEach((record, index) => {
+                        records.forEach((record) => {
                             const hasRemarks = record.remarks && record.remarks.trim() !== '';
                             const rowClass = hasRemarks ? 'has-remarks' : '';
 
-                            // Calculate age from DOB
                             let age = '--';
                             if (record.dob) {
                                 const dob = new Date(record.dob);
@@ -971,7 +1212,6 @@ $total_records = pg_fetch_result($count_result, 0, 0);
                                 class="${rowClass}">
                                 <td>${escapeHtml(record.id)}</td>
                                 <td>${escapeHtml(record.name)}</td>
-                                <!--<td>${escapeHtml(record.dob || 'N/A')}</td>-->
                                 <td>${age}</td>
                                 <td>${escapeHtml(record.email || 'N/A')}</td>
                                 <td>${escapeHtml(record.contact)}</td>
@@ -1016,7 +1256,6 @@ $total_records = pg_fetch_result($count_result, 0, 0);
                             $('#loadMoreBtn').hide();
                         }
 
-                        // Update records info with proper showing X of Y format
                         updateRecordsInfo();
                     } else if (reset) {
                         tbody.html('<tr><td colspan="13" class="text-center">No records found</td></tr>');
@@ -1043,7 +1282,7 @@ $total_records = pg_fetch_result($count_result, 0, 0);
                 '"': '&quot;',
                 "'": '&#039;'
             };
-            return text ? text.replace(/[&<>"']/g, m => map[m]) : '';
+            return text ? String(text).replace(/[&<>"']/g, m => map[m]) : '';
         }
 
         function updateRecordsInfo() {
@@ -1056,7 +1295,6 @@ $total_records = pg_fetch_result($count_result, 0, 0);
             } else {
                 infoText = `<strong>${showingCount}</strong> of <strong>${totalCount}</strong> records showing`;
 
-                // Add additional info when not all records are loaded
                 if (showingCount < totalCount && !isLastBatch) {
                     infoText += ` <span class="text-muted">(${totalCount - showingCount} more available)</span>`;
                 } else if (isLastBatch) {
@@ -1067,23 +1305,32 @@ $total_records = pg_fetch_result($count_result, 0, 0);
             $('#recordsInfo').html(infoText);
         }
 
+        // ------------------------------------------------------------
+        // Filters
+        // ------------------------------------------------------------
         function applyFilters() {
-            const searchMode = $('#toggleSearchMode').is(':checked');
+            const mode = $('#educationMode').val();
+
+            // Guard: Between needs an upper bound
+            if (mode === 'range' && !$('#educationEnd').val()) {
+                alert('Please select the "And Up To" education level, or switch Match mode away from "Between".');
+                $('#educationEnd').focus();
+                return;
+            }
 
             currentFilters = {
                 status_filter: $('#status').val(),
                 education_filter: $('#education').val(),
+                education_mode: mode,
+                education_end: $('#educationEnd').val() || '',
                 search_term: $('#search').val()
             };
 
-            // Reset the offset and total when filters change
             offset = 0;
             currentOffset = 0;
             totalFilteredRecords = 0;
 
-            // Update URL parameters without reloading page
             updateURLParameters();
-
             fetchRecords(true);
         }
 
@@ -1091,45 +1338,57 @@ $total_records = pg_fetch_result($count_result, 0, 0);
             const params = new URLSearchParams();
             params.set('status', currentFilters.status_filter);
             params.set('education', currentFilters.education_filter);
+            params.set('education_mode', currentFilters.education_mode || 'exact');
+            params.set('education_end', currentFilters.education_end || '');
             params.set('search', currentFilters.search_term);
             params.set('search_mode', $('#toggleSearchMode').is(':checked') ? '1' : '0');
-
-            // Update URL without reloading page
-            const newUrl = window.location.pathname + '?' + params.toString();
-            window.history.pushState({}, '', newUrl);
+            window.history.pushState({}, '', window.location.pathname + '?' + params.toString());
         }
 
         function readURLParameters() {
             const urlParams = new URLSearchParams(window.location.search);
 
-            // Set status filter
+            // Status
             if (urlParams.has('status')) {
                 $('#status').val(urlParams.get('status'));
                 currentFilters.status_filter = urlParams.get('status');
             }
 
-            // Set education filter
+            // Education (lower bound)
             if (urlParams.has('education')) {
                 $('#education').val(urlParams.get('education'));
                 currentFilters.education_filter = urlParams.get('education');
             }
 
-            // Set search term - but only if search_mode is enabled
+            // Education match mode
+            if (urlParams.has('education_mode')) {
+                $('#educationMode').val(urlParams.get('education_mode'));
+                currentFilters.education_mode = urlParams.get('education_mode');
+            } else {
+                currentFilters.education_mode = 'exact';
+            }
+
+            // Education (upper bound)
+            if (urlParams.has('education_end')) {
+                $('#educationEnd').val(urlParams.get('education_end'));
+                currentFilters.education_end = urlParams.get('education_end');
+            } else {
+                currentFilters.education_end = '';
+            }
+
+            // Search term — only if search mode is on
             const searchMode = urlParams.has('search_mode') ? urlParams.get('search_mode') === '1' : false;
             if (urlParams.has('search') && searchMode) {
                 $('#search').val(urlParams.get('search'));
                 currentFilters.search_term = urlParams.get('search');
             } else {
-                // Clear search if search_mode is disabled
                 $('#search').val('');
                 currentFilters.search_term = '';
             }
 
-            // Set search mode checkbox
+            // Search mode checkbox
             if (urlParams.has('search_mode')) {
                 $('#toggleSearchMode').prop('checked', searchMode);
-
-                // Trigger the toggle to update UI state
                 if (searchMode) {
                     $('#toggleSearchMode').trigger('change');
                 }
@@ -1137,8 +1396,8 @@ $total_records = pg_fetch_result($count_result, 0, 0);
         }
 
         function loadEducationFilterDropdown() {
-
             const educationFilter = document.getElementById('education');
+            const educationEnd = document.getElementById('educationEnd');
 
             $.ajax({
                 url: API_BASE + 'get_education_levels.php',
@@ -1146,22 +1405,28 @@ $total_records = pg_fetch_result($count_result, 0, 0);
                 dataType: 'json',
                 success: function(response) {
                     if (response.success && response.data && response.data.length > 0) {
-                        // Keep the "All Education" option
                         let options = '<option value="">All Education</option>';
-
+                        let endOptions = '<option value="">Select</option>';
                         response.data.forEach(education => {
                             options += `<option value="${education.id}">${education.name}</option>`;
+                            endOptions += `<option value="${education.id}">${education.name}</option>`;
                         });
-
                         educationFilter.innerHTML = options;
+                        if (educationEnd) educationEnd.innerHTML = endOptions;
 
-                        // Restore selected value from URL parameters if exists
+                        // Restore selections from URL
                         const urlParams = new URLSearchParams(window.location.search);
                         if (urlParams.has('education')) {
-                            const selectedValue = urlParams.get('education');
-                            educationFilter.value = selectedValue;
-                            currentFilters.education_filter = selectedValue;
+                            educationFilter.value = urlParams.get('education');
+                            currentFilters.education_filter = urlParams.get('education');
                         }
+                        if (urlParams.has('education_end') && educationEnd) {
+                            educationEnd.value = urlParams.get('education_end');
+                            currentFilters.education_end = urlParams.get('education_end');
+                        }
+
+                        // Sync visibility to the (possibly restored) mode
+                        toggleRangeEndVisibility();
                     }
                 },
                 error: function(xhr, status, error) {
@@ -1171,10 +1436,7 @@ $total_records = pg_fetch_result($count_result, 0, 0);
         }
 
         function loadEducationDropdown(dropdownId, selectedValue = '') {
-
             const dropdown = document.getElementById(dropdownId);
-
-            // Show loading state
             dropdown.innerHTML = '<option value="" selected disabled>Loading education levels...</option>';
 
             $.ajax({
@@ -1183,9 +1445,7 @@ $total_records = pg_fetch_result($count_result, 0, 0);
                 dataType: 'json',
                 success: function(response) {
                     if (response.success && response.data && response.data.length > 0) {
-                        // Clear and populate dropdown
                         dropdown.innerHTML = '<option value="" selected disabled>Select qualification</option>';
-
                         response.data.forEach(education => {
                             const option = document.createElement('option');
                             option.value = education.id;
@@ -1206,6 +1466,9 @@ $total_records = pg_fetch_result($count_result, 0, 0);
             });
         }
 
+        // ------------------------------------------------------------
+        // Row actions
+        // ------------------------------------------------------------
         function updateStatus(id, status) {
             if (confirm('Are you sure you want to change the status to ' + status + '?')) {
                 const form = document.createElement('form');
@@ -1245,21 +1508,19 @@ $total_records = pg_fetch_result($count_result, 0, 0);
             const exportText = exportBtn.querySelector('.export-text');
             const exportLoading = exportBtn.querySelector('.export-loading');
 
-            // Show loading state
             exportText.style.display = 'none';
             exportLoading.style.display = 'inline';
             exportBtn.disabled = true;
 
-            // Get current filter parameters
             const params = new URLSearchParams();
             params.append('status', currentFilters.status_filter);
             params.append('education', currentFilters.education_filter);
+            params.append('education_mode', currentFilters.education_mode || 'exact');
+            params.append('education_end', currentFilters.education_end || '');
             params.append('search', currentFilters.search_term);
 
-            // Redirect to export script with current filters
             window.location.href = 'export_job_seekers.php?' + params.toString();
 
-            // Reset button state after a delay (in case download doesn't start)
             setTimeout(() => {
                 exportText.style.display = 'inline';
                 exportLoading.style.display = 'none';
@@ -1279,10 +1540,7 @@ $total_records = pg_fetch_result($count_result, 0, 0);
                 document.getElementById('editPreferences').value = row.dataset.preferences || '';
                 document.getElementById('editAddress').value = row.dataset.address || '';
 
-                // Calculate and display age
                 calculateEditAge();
-
-                // Load education dropdown with selected value
                 loadEducationDropdown('editEducation', row.dataset.education);
             } else {
                 alert('Error: Could not find job seeker data');
@@ -1301,7 +1559,6 @@ $total_records = pg_fetch_result($count_result, 0, 0);
                 document.getElementById('viewPreferences').textContent = row.dataset.preferences || 'N/A';
                 document.getElementById('viewAddress').textContent = row.dataset.address || 'N/A';
 
-                // Calculate and show age
                 if (row.dataset.dob) {
                     const dob = new Date(row.dataset.dob);
                     const today = new Date();
@@ -1315,7 +1572,6 @@ $total_records = pg_fetch_result($count_result, 0, 0);
                     document.getElementById('viewAge').textContent = 'N/A';
                 }
 
-                // Get status from the 11th column (index 10 since we have 13 columns)
                 const statusCell = row.cells[10];
                 const status = statusCell ? statusCell.textContent : 'N/A';
                 const statusElement = document.getElementById('viewStatus');
@@ -1346,6 +1602,9 @@ $total_records = pg_fetch_result($count_result, 0, 0);
             }, 500);
         }
 
+        // ------------------------------------------------------------
+        // Age calculations
+        // ------------------------------------------------------------
         function calculateEditAge() {
             const dobInput = document.getElementById('editDob');
             const ageSpan = document.getElementById('editCalculatedAge');
@@ -1362,7 +1621,6 @@ $total_records = pg_fetch_result($count_result, 0, 0);
                     dobInput.classList.add('is-invalid');
                     return false;
                 }
-
                 if (dob > today) {
                     ageSpan.innerHTML = `<span class="text-danger">Future date not allowed</span>`;
                     errorSpan.textContent = 'Date cannot be in the future';
@@ -1373,12 +1631,10 @@ $total_records = pg_fetch_result($count_result, 0, 0);
 
                 let age = today.getFullYear() - dob.getFullYear();
                 const monthDiff = today.getMonth() - dob.getMonth();
-
                 if (monthDiff < 0 || (monthDiff === 0 && today.getDate() < dob.getDate())) {
                     age--;
                 }
 
-                // Update the age display
                 if (age < 18) {
                     ageSpan.innerHTML = `<span class="text-danger">${age} (Minimum 18 required)</span>`;
                     errorSpan.textContent = 'Age must be at least 18 years';
@@ -1421,7 +1677,6 @@ $total_records = pg_fetch_result($count_result, 0, 0);
                     dobInput.classList.add('is-invalid');
                     return false;
                 }
-
                 if (dob > today) {
                     ageSpan.innerHTML = `<span class="text-danger">Future date not allowed</span>`;
                     errorSpan.textContent = 'Date cannot be in the future';
@@ -1432,12 +1687,10 @@ $total_records = pg_fetch_result($count_result, 0, 0);
 
                 let age = today.getFullYear() - dob.getFullYear();
                 const monthDiff = today.getMonth() - dob.getMonth();
-
                 if (monthDiff < 0 || (monthDiff === 0 && today.getDate() < dob.getDate())) {
                     age--;
                 }
 
-                // Update the age display
                 if (age < 18) {
                     ageSpan.innerHTML = `<span class="text-danger">${age} (Minimum 18 required)</span>`;
                     errorSpan.textContent = 'Age must be at least 18 years';
@@ -1464,17 +1717,18 @@ $total_records = pg_fetch_result($count_result, 0, 0);
             }
         }
 
+        // ------------------------------------------------------------
+        // Form submissions
+        // ------------------------------------------------------------
         function handleEditSubmit(event) {
             event.preventDefault();
 
-            // Validate DOB
             const dobValid = calculateEditAge();
             if (!dobValid) {
                 alert('Please fix the Date of Birth error before submitting');
                 return false;
             }
 
-            // Validate contact
             const contact = document.getElementById('editContact').value;
             if (!/^\d{10}$/.test(contact)) {
                 document.getElementById('editContact').classList.add('is-invalid');
@@ -1484,7 +1738,6 @@ $total_records = pg_fetch_result($count_result, 0, 0);
                 document.getElementById('editContact').classList.remove('is-invalid');
             }
 
-            // Validate education
             const education = document.getElementById('editEducation').value;
             if (!education) {
                 alert('Please select educational qualification');
@@ -1499,9 +1752,7 @@ $total_records = pg_fetch_result($count_result, 0, 0);
             loadingSpinner.style.display = 'inline';
             submitBtn.disabled = true;
 
-            const form = event.target;
-            const formData = new FormData(form);
-
+            const formData = new FormData(event.target);
             fetch('', {
                     method: 'POST',
                     body: formData
@@ -1534,9 +1785,7 @@ $total_records = pg_fetch_result($count_result, 0, 0);
             loadingSpinner.style.display = 'inline';
             submitBtn.disabled = true;
 
-            const form = event.target;
-            const formData = new FormData(form);
-
+            const formData = new FormData(event.target);
             fetch('', {
                     method: 'POST',
                     body: formData
@@ -1562,14 +1811,12 @@ $total_records = pg_fetch_result($count_result, 0, 0);
         function handleNewApplicationSubmit(event) {
             event.preventDefault();
 
-            // Validate DOB
             const dobValid = calculateNewAge();
             if (!dobValid) {
                 alert('Please fix the Date of Birth error before submitting');
                 return false;
             }
 
-            // Validate contact
             const contact = document.getElementById('newContact').value;
             if (!/^\d{10}$/.test(contact)) {
                 document.getElementById('newContact').classList.add('is-invalid');
@@ -1579,7 +1826,6 @@ $total_records = pg_fetch_result($count_result, 0, 0);
                 document.getElementById('newContact').classList.remove('is-invalid');
             }
 
-            // Validate education
             const education = document.getElementById('newEducation').value;
             if (!education) {
                 alert('Please select educational qualification');
@@ -1594,9 +1840,7 @@ $total_records = pg_fetch_result($count_result, 0, 0);
             loadingSpinner.style.display = 'inline';
             submitBtn.disabled = true;
 
-            const form = event.target;
-            const formData = new FormData(form);
-
+            const formData = new FormData(event.target);
             fetch('', {
                     method: 'POST',
                     body: formData
@@ -1619,18 +1863,17 @@ $total_records = pg_fetch_result($count_result, 0, 0);
             return false;
         }
 
+        // ------------------------------------------------------------
+        // Modal reset handlers
+        // ------------------------------------------------------------
         document.addEventListener('DOMContentLoaded', function() {
             const editModal = document.getElementById('editModal');
             editModal.addEventListener('hidden.bs.modal', function() {
                 const submitBtn = document.getElementById('editSubmitBtn');
-                const submitText = submitBtn.querySelector('.submit-text');
-                const loadingSpinner = submitBtn.querySelector('.loading-spinner');
-
-                submitText.style.display = 'inline';
-                loadingSpinner.style.display = 'none';
+                submitBtn.querySelector('.submit-text').style.display = 'inline';
+                submitBtn.querySelector('.loading-spinner').style.display = 'none';
                 submitBtn.disabled = false;
 
-                // Reset form validation
                 document.getElementById('editDobError').style.display = 'none';
                 document.getElementById('editDob').classList.remove('is-invalid');
                 document.getElementById('editContact').classList.remove('is-invalid');
@@ -1639,11 +1882,8 @@ $total_records = pg_fetch_result($count_result, 0, 0);
             const addRemarkModal = document.getElementById('addRemarkModal');
             addRemarkModal.addEventListener('hidden.bs.modal', function() {
                 const submitBtn = document.getElementById('addRemarkSubmitBtn');
-                const submitText = submitBtn.querySelector('.submit-text');
-                const loadingSpinner = submitBtn.querySelector('.loading-spinner');
-
-                submitText.style.display = 'inline';
-                loadingSpinner.style.display = 'none';
+                submitBtn.querySelector('.submit-text').style.display = 'inline';
+                submitBtn.querySelector('.loading-spinner').style.display = 'none';
                 submitBtn.disabled = false;
                 document.getElementById('remark').value = '';
             });
@@ -1651,14 +1891,10 @@ $total_records = pg_fetch_result($count_result, 0, 0);
             const newApplicationModal = document.getElementById('newApplicationModal');
             newApplicationModal.addEventListener('hidden.bs.modal', function() {
                 const submitBtn = document.getElementById('newApplicationSubmitBtn');
-                const submitText = submitBtn.querySelector('.submit-text');
-                const loadingSpinner = submitBtn.querySelector('.loading-spinner');
-
-                submitText.style.display = 'inline';
-                loadingSpinner.style.display = 'none';
+                submitBtn.querySelector('.submit-text').style.display = 'inline';
+                submitBtn.querySelector('.loading-spinner').style.display = 'none';
                 submitBtn.disabled = false;
 
-                // Reset form fields and validation
                 document.getElementById('newApplicationForm').reset();
                 document.getElementById('newCalculatedAge').textContent = '--';
                 document.getElementById('newDobError').style.display = 'none';
