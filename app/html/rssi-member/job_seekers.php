@@ -127,6 +127,50 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['formType']) && $_POST
     exit;
 }
 
+// Handle AJAX: generate a password reset link for a candidate (admin action)
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['formType']) && $_POST['formType'] === 'generate_reset_link') {
+    $id = (int)($_POST['id'] ?? 0);
+
+    $r = pg_query_params($con, "SELECT id, name, contact FROM job_seeker_data WHERE id = $1 LIMIT 1", [$id]);
+    $seeker = $r ? pg_fetch_assoc($r) : null;
+
+    if (!$seeker) {
+        echo json_encode(["success" => false, "message" => "Candidate not found."]);
+        exit;
+    }
+
+    $validMinutes = 60;   // link validity
+    $raw  = bin2hex(random_bytes(32));
+    $hash = password_hash($raw, PASSWORD_DEFAULT);
+    $exp  = date('Y-m-d H:i:s', time() + $validMinutes * 60);
+
+    // Invalidate any older unused links so only the newest one works
+    pg_query_params($con, "UPDATE candidate_reset_tokens SET used_at = NOW() WHERE seeker_id = $1 AND used_at IS NULL", [$id]);
+
+    $ins = pg_query_params(
+        $con,
+        "INSERT INTO candidate_reset_tokens (seeker_id, token_hash, expires_at, created_by) VALUES ($1, $2, $3, $4)",
+        [$id, $hash, $exp, $associatenumber]
+    );
+
+    if (!$ins) {
+        echo json_encode(["success" => false, "message" => "Could not create reset link."]);
+        exit;
+    }
+
+    $scheme = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') ? 'https' : 'http';
+    $link = $scheme . '://' . $_SERVER['HTTP_HOST'] . '/job-api/candidate_reset_password.php?token=' . $raw;
+
+    echo json_encode([
+        "success"       => true,
+        "link"          => $link,
+        "name"          => $seeker['name'],
+        "contact"       => $seeker['contact'],
+        "validMinutes"  => $validMinutes
+    ]);
+    exit;
+}
+
 // Handle actions
 if ($_SERVER["REQUEST_METHOD"] === "POST") {
     if (isset($_POST['action'])) {
@@ -437,7 +481,7 @@ $total_records = pg_fetch_result($count_result, 0, 0);
                                                 <option value="range">Between (use range below)</option>
                                             </select>
                                         </div>
-                                        <div class="d-inline-block" id="rangeEndWrapper" style="display:none;">
+                                        <div id="rangeEndWrapper" style="display:none;">
                                             <label for="educationEnd" class="form-label d-block">And Up To</label>
                                             <select class="form-select d-inline-block" id="educationEnd" name="education_end">
                                                 <option value="">Select</option>
@@ -979,6 +1023,35 @@ $total_records = pg_fetch_result($count_result, 0, 0);
             </div>
         </div>
     </div>
+    <!-- Reset Link Modal -->
+    <div class="modal fade" id="resetLinkModal" tabindex="-1" aria-labelledby="resetLinkModalLabel" aria-hidden="true">
+        <div class="modal-dialog">
+            <div class="modal-content">
+                <div class="modal-header">
+                    <h5 class="modal-title" id="resetLinkModalLabel"><i class="bi bi-key"></i> Password Reset Link</h5>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                </div>
+                <div class="modal-body">
+                    <p class="mb-2">Reset link for <strong id="resetLinkName"></strong>
+                        (<span id="resetLinkContact"></span>)</p>
+                    <div class="input-group mb-2">
+                        <input type="text" class="form-control" id="resetLinkInput" readonly>
+                        <button class="btn btn-outline-secondary" type="button" id="copyResetLinkBtn" onclick="copyResetLink()">
+                            <i class="bi bi-clipboard"></i> Copy
+                        </button>
+                    </div>
+                    <small class="text-muted">Valid for <span id="resetLinkValidity"></span> minutes and works once.
+                        Generating a new link cancels older ones.</small>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Close</button>
+                    <a href="#" target="_blank" rel="noopener" class="btn btn-success" id="resetLinkWhatsapp">
+                        <i class="bi bi-whatsapp"></i> Send via WhatsApp
+                    </a>
+                </div>
+            </div>
+        </div>
+    </div>
     <!-- ===== /Filter User Guide Modal ===== -->
 
     <!-- JavaScript Libraries -->
@@ -1013,9 +1086,9 @@ $total_records = pg_fetch_result($count_result, 0, 0);
         function toggleRangeEndVisibility() {
             const mode = $('#educationMode').val();
             if (mode === 'range') {
-                $('#rangeEndWrapper').show();
+                $('#rangeEndWrapper').css('display', 'inline-block');
             } else {
-                $('#rangeEndWrapper').hide();
+                $('#rangeEndWrapper').css('display', 'none');
                 $('#educationEnd').val('');
             }
         }
@@ -1240,6 +1313,9 @@ $total_records = pg_fetch_result($count_result, 0, 0);
                                             <li><a class="dropdown-item" href="#" data-bs-toggle="modal" data-bs-target="#addRemarkModal" onclick="setJobSeekerId(${record.id})">
                                                 <i class="bi bi-chat-left-text me-2"></i>Add Remark
                                             </a></li>
+                                            <li><a class="dropdown-item" href="#" onclick="generateResetLink(${record.id}); return false;">
+    <i class="bi bi-key me-2"></i>Generate Reset Link
+</a></li>
                                         </ul>
                                     </div>
                                 </td>
@@ -1902,6 +1978,69 @@ $total_records = pg_fetch_result($count_result, 0, 0);
                 document.getElementById('newContact').classList.remove('is-invalid');
             });
         });
+
+        function generateResetLink(id) {
+            const row = document.querySelector(`tr[data-job-seeker-id="${id}"]`);
+            if (!row) {
+                alert('Error: Could not find job seeker data');
+                return;
+            }
+
+            if (!confirm(`Generate a password reset link for ${row.dataset.name}?`)) return;
+
+            $('#pageOverlay').show();
+
+            $.ajax({
+                url: '',
+                type: 'POST',
+                dataType: 'json',
+                data: {
+                    formType: 'generate_reset_link',
+                    id: id
+                }
+            }).done(function(res) {
+                if (!res.success) {
+                    alert(res.message || 'Failed to generate link.');
+                    return;
+                }
+
+                $('#resetLinkName').text(res.name);
+                $('#resetLinkContact').text(res.contact);
+                $('#resetLinkInput').val(res.link);
+                $('#resetLinkValidity').text(res.validMinutes);
+
+                // WhatsApp message (10-digit Indian numbers get the 91 prefix)
+                let phone = String(res.contact || '').replace(/\D/g, '');
+                if (phone.length === 10) phone = '91' + phone;
+
+                const msg = `Hello ${res.name},\n\nUse this link to set a new password for your RSSI Talent Pool account:\n${res.link}\n\nThe link is valid for ${res.validMinutes} minutes and can be used only once.\n\nRegards,\nRSSI NGO`;
+                $('#resetLinkWhatsapp').attr('href', `https://wa.me/${phone}?text=${encodeURIComponent(msg)}`);
+
+                $('#copyResetLinkBtn').html('<i class="bi bi-clipboard"></i> Copy');
+                bootstrap.Modal.getOrCreateInstance(document.getElementById('resetLinkModal')).show();
+            }).fail(function() {
+                alert('Network error. Please try again.');
+            }).always(function() {
+                $('#pageOverlay').hide();
+            });
+        }
+
+        function copyResetLink() {
+            const input = document.getElementById('resetLinkInput');
+            const btn = document.getElementById('copyResetLinkBtn');
+
+            const done = () => {
+                btn.innerHTML = '<i class="bi bi-check2"></i> Copied';
+            };
+
+            if (navigator.clipboard && window.isSecureContext) {
+                navigator.clipboard.writeText(input.value).then(done);
+            } else {
+                input.select();
+                document.execCommand('copy');
+                done();
+            }
+        }
     </script>
 </body>
 
