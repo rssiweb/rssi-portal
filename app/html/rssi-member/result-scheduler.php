@@ -356,6 +356,7 @@ for ($i = 0; $i < 4; $i++) {
                                                     <td><?= htmlspecialchars($row['id']) ?></td>
                                                     <td><?= htmlspecialchars($row['exam_type']) ?></td>
                                                     <td><?= htmlspecialchars($row['academic_year']) ?></td>
+                                                    <td><?= date('d/m/Y h:i A', $publish_timestamp) ?></td>
                                                     <?php
                                                     $fee_label = ($row['fee_check_enabled'] === 't')
                                                         ? ($row['fee_check_month']
@@ -366,7 +367,6 @@ for ($i = 0; $i < 4; $i++) {
                                                     $fee_month_val = $row['fee_check_month'] ? date('Y-m', strtotime($row['fee_check_month'])) : '';
                                                     ?>
                                                     <td><?= $fee_label ?></td>
-                                                    <td><?= date('d/m/Y h:i A', $publish_timestamp) ?></td>
                                                     <td><?= $status ?></td>
                                                     <td>
                                                         <?= htmlspecialchars($creator_name) ?>
