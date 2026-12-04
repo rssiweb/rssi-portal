@@ -2,13 +2,12 @@
 require_once __DIR__ . '/../bootstrap.php';
 include(__DIR__ . "/../util/login_util.php");
 
-// Security: Multiple checks
+// Security: Multiple checks (currently disabled)
 function isAllowedAccess()
 {
     $valid_api_key = 'YOUR_SECRET_API_KEY';
     $provided_api_key = $_GET['api_key'] ?? '';
 
-    // Allowed origins
     $allowed_origins = [
         'http://localhost:8082',
         'https://login.rssi.in',
@@ -17,13 +16,7 @@ function isAllowedAccess()
     ];
     $origin = $_SERVER['HTTP_ORIGIN'] ?? '';
 
-    // Allowed referer domains
-    $allowed_domains = [
-        'localhost',
-        'login.rssi.in',
-        'rssi.in',
-        'www.rssi.in'
-    ];
+    $allowed_domains = ['localhost', 'login.rssi.in', 'rssi.in', 'www.rssi.in'];
     $referer = $_SERVER['HTTP_REFERER'] ?? '';
     $is_allowed_referer = false;
 
@@ -49,43 +42,303 @@ function isAllowedAccess()
 //     exit;
 // }
 
-// Set initial values from GET parameters
-$student_id = $_GET['student_id'] ?? '';
-$exam_type = $_GET['exam_type'] ?? '';
-$academic_year = $_GET['academic_year'] ?? '';
+/* ------------------------------------------------------------------
+ * Helper functions
+ * ------------------------------------------------------------------ */
 
-// Initialize flags
-$student_exists = false;
+function getPublicationRow($con, $exam_type, $academic_year)
+{
+    $res = pg_query_params(
+        $con,
+        "SELECT publish_date, fee_check_enabled, fee_check_month
+         FROM result_publication_dates
+         WHERE exam_type = $1 AND academic_year = $2",
+        [$exam_type, $academic_year]
+    );
+    return ($res && pg_num_rows($res) > 0) ? pg_fetch_assoc($res) : null;
+}
+
+function getStudentInfoForDate($con, $studentId, $targetDate)
+{
+    // First try the history table
+    $query = "SELECT category_type, class
+              FROM student_category_history
+              WHERE student_id = $1
+                AND is_valid = true
+                AND (
+                    (effective_from <= $2::date
+                        AND (effective_until >= $2::date OR effective_until IS NULL))
+                    OR
+                    (TO_CHAR(effective_from, 'YYYY-MM') = TO_CHAR($2::date, 'YYYY-MM'))
+                )
+              ORDER BY effective_from DESC, created_at DESC
+              LIMIT 1";
+
+    $result = pg_query_params($con, $query, [$studentId, $targetDate]);
+    if ($result && ($row = pg_fetch_assoc($result))) {
+        return $row;
+    }
+
+    // Fallback to the original student record
+    $originalResult = pg_query_params(
+        $con,
+        "SELECT type_of_admission AS category_type, class
+         FROM rssimyprofile_student
+         WHERE student_id = $1",
+        [$studentId]
+    );
+    $row = $originalResult ? pg_fetch_assoc($originalResult) : false;
+    return $row ?: ['category_type' => null, 'class' => null];
+}
+
+function fetchTotal($con, $sql, $params)
+{
+    $r = pg_query_params($con, $sql, $params);
+    if (!$r) {
+        return 0.0;
+    }
+    $row = pg_fetch_assoc($r);
+    return (float)($row['total'] ?? 0);
+}
+
+/**
+ * Total outstanding fee (cumulative from April of the academic year
+ * up to and including the check month).
+ *
+ * $feeCheckMonth      : optional 'Y-m-d' (1st of month). The check never goes
+ *                       beyond this month, but never later than the month the
+ *                       original logic would have used (current month for active
+ *                       students, last attended month for inactive students).
+ * $countLaterPayments : when true, payments recorded under ANY month after the
+ *                       check month (till March of the academic year) are
+ *                       credited against the dues up to the check month.
+ */
+function getStudentFeeDueStatus($con, $student_id, $feeCheckMonth = null, $countLaterPayments = true)
+{
+    $res = pg_query_params(
+        $con,
+        "SELECT filterstatus, doa, class FROM rssimyprofile_student WHERE student_id = $1",
+        [$student_id]
+    );
+
+    if (!$res || pg_num_rows($res) === 0) {
+        return 0; // Student not found
+    }
+
+    $student     = pg_fetch_assoc($res);
+    $doa         = $student['doa'];
+    $is_inactive = ($student['filterstatus'] === 'Inactive');
+
+    if ($is_inactive) {
+        // Inactive: use the last attended month
+        $att = pg_query_params(
+            $con,
+            "SELECT MAX(punch_in) AS last_attended_date FROM attendance WHERE user_id = $1",
+            [$student_id]
+        );
+        $attRow = $att ? pg_fetch_assoc($att) : [];
+        $lastAttendanceDate = $attRow['last_attended_date'] ?? null;
+
+        if (!$lastAttendanceDate) {
+            $lastAttendanceDate = $doa;
+        }
+
+        // If last attendance is on the 1st, shift to the previous month
+        if (date('d', strtotime($lastAttendanceDate)) == '01') {
+            $lastAttendanceDate = date('Y-m-t', strtotime($lastAttendanceDate . ' -1 month'));
+        }
+
+        $current_month = date('m', strtotime($lastAttendanceDate));
+        $current_year  = date('Y', strtotime($lastAttendanceDate));
+    } else {
+        // Active: current month
+        $current_month = date('m');
+        $current_year  = date('Y');
+    }
+
+    // Admin-controlled cutoff: never check beyond this month
+    if (
+        $feeCheckMonth !== null
+        && strtotime($feeCheckMonth) < strtotime("$current_year-$current_month-01")
+    ) {
+        $current_month = date('m', strtotime($feeCheckMonth));
+        $current_year  = date('Y', strtotime($feeCheckMonth));
+    }
+
+    $cm = (int)$current_month;
+    $cy = (int)$current_year;
+
+    // Student not admitted yet in the check month -> nothing can be due
+    if ($doa) {
+        $doaTs = strtotime($doa);
+        if (strtotime("$cy-$cm-01") < strtotime(date('Y-m-01', $doaTs))) {
+            return 0;
+        }
+        $doaMonth = (int)date('m', $doaTs);
+        $doaYear  = (int)date('Y', $doaTs);
+    } else {
+        $doaMonth = 0;
+        $doaYear  = 0;
+    }
+
+    // Academic-year aware list of months: April -> check month
+    $monthsToProcess = [];
+    if ($cm >= 4) {
+        for ($m = 4; $m <= $cm; $m++) {
+            $monthsToProcess[] = [$cy, $m];
+        }
+    } else {
+        for ($m = 4; $m <= 12; $m++) {
+            $monthsToProcess[] = [$cy - 1, $m];
+        }
+        for ($m = 1; $m <= $cm; $m++) {
+            $monthsToProcess[] = [$cy, $m];
+        }
+    }
+
+    $totalDue = 0.0;
+
+    foreach ($monthsToProcess as [$loopYear, $m]) {
+
+        // Skip months before admission
+        if ($doaYear && ($loopYear < $doaYear || ($loopYear == $doaYear && $m < $doaMonth))) {
+            continue;
+        }
+
+        $loopMonthName = date('F', mktime(0, 0, 0, $m, 1));
+        $loopMonthDate = sprintf('%04d-%02d-01', $loopYear, $m);
+
+        // Student type and class for that month
+        $info            = getStudentInfoForDate($con, $student_id, $loopMonthDate);
+        $loopStudentType = $info['category_type'];
+        $loopClass       = $info['class'] ?? $student['class'];
+
+        // Admission fee applies in April or in the admission month
+        $includeAdmission = ($m == 4) || ($loopYear == $doaYear && $m == $doaMonth);
+
+        // Base fees
+        $baseFee = fetchTotal(
+            $con,
+            "SELECT COALESCE(SUM(fs.amount), 0) AS total
+             FROM fee_structure fs
+             JOIN fee_categories fc ON fs.category_id = fc.id
+             WHERE fs.class = $1
+               AND fs.student_type = $2
+               AND $3::date BETWEEN fs.effective_from AND COALESCE(fs.effective_until, '9999-12-31')
+               AND (fc.category_name <> 'Admission Fee' OR $4::boolean)",
+            [$loopClass, $loopStudentType, $loopMonthDate, $includeAdmission ? 'true' : 'false']
+        );
+
+        // Student specific fees
+        $ssfFee = fetchTotal(
+            $con,
+            "SELECT COALESCE(SUM(amount), 0) AS total
+             FROM student_specific_fees
+             WHERE student_id = $1
+               AND $2::date BETWEEN effective_from AND COALESCE(effective_until, '9999-12-31')",
+            [$student_id, $loopMonthDate]
+        );
+
+        // Concessions
+        $concession = fetchTotal(
+            $con,
+            "SELECT COALESCE(SUM(concession_amount), 0) AS total
+             FROM student_concessions
+             WHERE student_id = $1
+               AND $2::date BETWEEN effective_from AND COALESCE(effective_until, '9999-12-31')",
+            [$student_id, $loopMonthDate]
+        );
+
+        // Payments (core fees only)
+        $paid = fetchTotal(
+            $con,
+            "SELECT COALESCE(SUM(p.amount), 0) AS total
+             FROM fee_payments p
+             JOIN fee_categories fc ON p.category_id = fc.id
+             WHERE p.student_id = $1
+               AND p.month = $2
+               AND p.academic_year = $3
+               AND fc.category_name IN ('Admission Fee', 'Monthly Fee')",
+            [$student_id, $loopMonthName, (string)$loopYear]
+        );
+
+        $totalDue += ($baseFee + $ssfFee - $concession) - $paid;
+    }
+
+    // Payments recorded under ANY month after the cutoff (till March of the
+    // academic year) are credited against the dues up to the cutoff.
+    if ($countLaterPayments && $totalDue > 0) {
+        $ayStartYear = ($cm >= 4) ? $cy : $cy - 1;
+        $laterPaid   = 0.0;
+
+        // Start from the month after the cutoff
+        $y = $cy;
+        $m = $cm + 1;
+        if ($m > 12) {
+            $m = 1;
+            $y++;
+        }
+
+        // Walk until March of the academic year (stop when we reach next April)
+        while (!($y == $ayStartYear + 1 && $m == 4)) {
+
+            $laterPaid += fetchTotal(
+                $con,
+                "SELECT COALESCE(SUM(p.amount), 0) AS total
+                 FROM fee_payments p
+                 JOIN fee_categories fc ON p.category_id = fc.id
+                 WHERE p.student_id = $1
+                   AND p.month = $2
+                   AND p.academic_year = $3
+                   AND fc.category_name IN ('Admission Fee', 'Monthly Fee')",
+                [$student_id, date('F', mktime(0, 0, 0, $m, 1)), (string)$y]
+            );
+
+            $m++;
+            if ($m > 12) {
+                $m = 1;
+                $y++;
+            }
+        }
+
+        $totalDue -= $laterPaid;
+    }
+
+    return $totalDue;
+}
+
+/* ------------------------------------------------------------------
+ * Request handling
+ * ------------------------------------------------------------------ */
+
+$student_id    = trim($_GET['student_id'] ?? '');
+$exam_type     = trim($_GET['exam_type'] ?? '');
+$academic_year = trim($_GET['academic_year'] ?? '');
+
+$student_exists   = false;
 $no_records_found = false;
 $result_published = false;
 
-// NEW FUNCTION: Check if result is published
-function isResultPublished($con, $exam_type, $academic_year)
-{
-    $query = "SELECT publish_date FROM result_publication_dates 
-              WHERE exam_type = $1 AND academic_year = $2";
-    $result = pg_query_params($con, $query, [$exam_type, $academic_year]);
+if (isset($_GET['student_id'], $_GET['exam_type'], $_GET['academic_year'])) {
 
-    if ($result && pg_num_rows($result) > 0) {
-        $row = pg_fetch_assoc($result);
-        $publish_date = strtotime($row['publish_date']);
-        $current_date = time();
-
-        return $current_date >= $publish_date;
+    // Basic input validation
+    if (
+        $student_id === '' || strlen($student_id) > 50
+        || !in_array($exam_type, ['First Term', 'Half Yearly', 'Annual'], true)
+        || !preg_match('/^\d{4}-\d{4}$/', $academic_year)
+    ) {
+        echo '<div class="alert alert-warning text-center">
+                <h4>No Result Found</h4>
+                <p>Please check your Student ID, Exam Type, and Academic Year</p>
+              </div>';
+        exit;
     }
 
-    // If no record exists, consider result as not published
-    return false;
-}
-
-// Check if required parameters are provided
-if (isset($_GET['student_id']) && isset($_GET['exam_type']) && isset($_GET['academic_year'])) {
-
-    // Check if result is published
-    $result_published = isResultPublished($con, $exam_type, $academic_year);
+    // Is the result published?
+    $publication      = getPublicationRow($con, $exam_type, $academic_year);
+    $result_published = $publication && time() >= strtotime($publication['publish_date']);
 
     if (!$result_published) {
-        // Result not published yet
         echo '<div class="alert alert-info text-center">
                 <i class="glyphicon glyphicon-time"></i>
                 <h4>Result Not Published Yet</h4>
@@ -95,346 +348,34 @@ if (isset($_GET['student_id']) && isset($_GET['exam_type']) && isset($_GET['acad
         exit;
     }
 
-    // Add this function to your result file if not already present
-    function getStudentInfoForDate($con, $studentId, $targetDate)
-    {
-        // First try to get from history table
-        $query = "SELECT category_type, class 
-              FROM student_category_history 
-              WHERE student_id = $1 
-              AND is_valid = true
-              AND (
-                  (effective_from <= '$targetDate' AND (effective_until >= '$targetDate' OR effective_until IS NULL))
-                  OR
-                  (TO_CHAR(effective_from, 'YYYY-MM') = TO_CHAR('$targetDate'::date, 'YYYY-MM'))
-              )
-              ORDER BY effective_from DESC, created_at DESC
-              LIMIT 1";
+    // Fee due check (controlled from the publication entry)
+    if ($publication['fee_check_enabled'] === 't') {
+        $cutoff     = $publication['fee_check_month'] ?: null;
+        $due_amount = getStudentFeeDueStatus($con, $student_id, $cutoff);
 
-        $result = pg_query_params($con, $query, array($studentId));
-        if ($row = pg_fetch_assoc($result)) {
-            return $row; // Return historical data if found
+        if ($due_amount > 0) {
+            $cutoffLabel = $cutoff ? date('F Y', strtotime($cutoff)) : date('F Y');
+            echo '<div class="alert alert-warning text-center">
+                    <i class="glyphicon glyphicon-exclamation-sign"></i>
+                    <h4>Fee Due Detected</h4>
+                    <p>We cannot display your result as there is an outstanding fee amount of
+                       <strong>₹' . number_format($due_amount, 2) . '</strong> up to ' . htmlspecialchars($cutoffLabel) . '.</p>
+                    <p>Please contact the Centre In-charge to clear your dues and access your result.</p>
+                  </div>';
+            exit;
         }
-
-        // Fallback to original student record if no history exists
-        $originalQuery = "SELECT type_of_admission as category_type, class 
-                     FROM rssimyprofile_student 
-                     WHERE student_id = $1";
-        $originalResult = pg_query_params($con, $originalQuery, array($studentId));
-        return pg_fetch_assoc($originalResult) ?? ['category_type' => null, 'class' => null];
     }
-
-    // NEW: CHECK FEE DUE STATUS BEFORE DISPLAYING RESULT - USING YOUR EXACT CALCULATION LOGIC
-    function getStudentFeeDueStatus($con, $student_id, $academic_year)
-    {
-        // First, check if student is active or inactive
-        $status_query = "SELECT filterstatus, doa, class, type_of_admission FROM rssimyprofile_student 
-                     WHERE student_id = '$student_id'";
-        $status_result = pg_query($con, $status_query);
-
-        if (!$status_result || pg_num_rows($status_result) === 0) {
-            return 0; // Student not found
-        }
-
-        $student = pg_fetch_assoc($status_result);
-        $is_inactive = ($student['filterstatus'] === 'Inactive');
-
-        // For inactive students: use last attended month instead of current month
-        if ($is_inactive) {
-            // Get the last attendance date
-            $last_attendance_query = "SELECT MAX(punch_in) as last_attended_date 
-                                  FROM attendance 
-                                  WHERE user_id = '$student_id'";
-            $last_attendance_result = pg_query($con, $last_attendance_query);
-            $last_attendance = pg_fetch_assoc($last_attendance_result);
-
-            $lastAttendanceDate = $last_attendance['last_attended_date'] ?? $student['doa'];
-
-            // If no attendance record, use admission date
-            if (!$lastAttendanceDate) {
-                $lastAttendanceDate = $student['doa'];
-            }
-
-            // If last attendance date is the 1st of the month, shift to previous month's last day
-            if (date('d', strtotime($lastAttendanceDate)) == '01') {
-                $lastAttendanceDate = date('Y-m-t', strtotime($lastAttendanceDate . ' -1 month'));
-            }
-
-            // Extract month and year from last attendance
-            $current_month = date('m', strtotime($lastAttendanceDate));
-            $current_year = date('Y', strtotime($lastAttendanceDate));
-        } else {
-            // For active students: use current month (original logic)
-            $current_month = date('m');
-            $current_year = date('Y');
-        }
-
-        $monthYear = $current_year . '-' . $current_month;
-        list($year, $monthNumber) = explode('-', $monthYear);
-        $month = date('F', strtotime("$year-$monthNumber-01"));
-
-        $firstDayOfMonth = "$year-$monthNumber-01";
-        $lastDayOfMonth = date('Y-m-t', strtotime($firstDayOfMonth));
-
-        // Get student basic info
-        $student_query = "SELECT s.student_id, s.studentname, s.class, s.doa, s.type_of_admission 
-                      FROM rssimyprofile_student s 
-                      WHERE s.student_id = '$student_id'";
-        $student_result = pg_query($con, $student_query);
-
-        if (!$student_result || pg_num_rows($student_result) === 0) {
-            return 0; // Student not found, no due
-        }
-
-        $student = pg_fetch_assoc($student_result);
-
-        // Get student info for the relevant month using your function
-        $currentInfo = getStudentInfoForDate($con, $student_id, $firstDayOfMonth);
-        $studentType = $currentInfo['category_type'];
-        $currentClass = $currentInfo['class'] ?? $student['class'];
-
-        // 1. Get current month's base fees
-        $feeQuery = "SELECT fc.id, fc.category_name, fs.amount, fc.fee_type
-        FROM fee_structure fs
-        JOIN fee_categories fc ON fs.category_id = fc.id
-        WHERE fs.class = '$currentClass'
-        AND fs.student_type = '$studentType'
-        AND '$firstDayOfMonth' BETWEEN fs.effective_from AND COALESCE(fs.effective_until, '9999-12-31')";
-
-        $feeResult = pg_query($con, $feeQuery);
-        $feeItems = pg_fetch_all($feeResult) ?? [];
-
-        // 2. Calculate current month's fees with Admission Fee logic
-        $feeDetails = [
-            'Admission Fee' => 0,
-            'Monthly Fee' => 0,
-            'Miscellaneous' => 0
-        ];
-
-        foreach ($feeItems as $fee) {
-            if ($fee['category_name'] == 'Admission Fee') {
-                $admissionDate = strtotime($student['doa']);
-                $admissionMonth = date('m', $admissionDate);
-                if ($monthNumber == '04' || ($monthNumber == $admissionMonth && $year == date('Y', $admissionDate))) {
-                    $feeDetails['Admission Fee'] = $fee['amount'];
-                }
-            } elseif ($fee['category_name'] == 'Monthly Fee') {
-                $feeDetails['Monthly Fee'] = $fee['amount'];
-            } else {
-                $feeDetails['Miscellaneous'] += $fee['amount'];
-            }
-        }
-        $currentMonthFees = array_sum($feeDetails);
-
-        // 3. Get current month's STUDENT-SPECIFIC fees
-        $studentSpecificQuery = "SELECT fc.id, fc.category_name, ssf.amount, fc.fee_type
-        FROM student_specific_fees ssf
-        JOIN fee_categories fc ON ssf.category_id = fc.id
-        WHERE ssf.student_id = '$student_id'
-        AND '$firstDayOfMonth' BETWEEN ssf.effective_from AND COALESCE(ssf.effective_until, '9999-12-31')";
-
-        $studentSpecificResult = pg_query($con, $studentSpecificQuery);
-        $studentSpecificItems = pg_fetch_all($studentSpecificResult) ?? [];
-
-        // 4. Calculate total student-specific fees
-        $studentSpecificTotal = 0;
-        foreach ($studentSpecificItems as $fee) {
-            $studentSpecificTotal += $fee['amount'];
-        }
-
-        // 5. Combine both fee types
-        $totalCurrentMonthFees = $currentMonthFees + $studentSpecificTotal;
-
-        // 6. Get current month's payments
-        $paymentsQuery = "SELECT 
-            COALESCE(SUM(amount), 0) as paid_amount,
-            COALESCE(SUM(CASE 
-                WHEN category_id IN (
-                    SELECT id FROM fee_categories 
-                    WHERE category_name IN ('Admission Fee', 'Monthly Fee')
-                ) THEN amount 
-                ELSE 0 
-            END), 0) as core_paid_amount
-         FROM fee_payments
-         WHERE student_id = '$student_id'
-         AND month = '$month'
-         AND academic_year = '$year'";
-
-        $paymentsResult = pg_query($con, $paymentsQuery);
-        $paymentData = pg_fetch_assoc($paymentsResult);
-        $paidAmount = (float)($paymentData['paid_amount'] ?? 0);
-        $corePaidAmount = (float)($paymentData['core_paid_amount'] ?? 0);
-
-        // 7. Get current concessions
-        $concessionQuery = "SELECT COALESCE(SUM(concession_amount), 0) as concession_amount
-               FROM student_concessions
-               WHERE student_id = '$student_id'
-               AND '$firstDayOfMonth' BETWEEN effective_from AND COALESCE(effective_until, '9999-12-31')";
-        $concessionResult = pg_query($con, $concessionQuery);
-        $concessionAmount = (float)(pg_fetch_assoc($concessionResult)['concession_amount'] ?? 0);
-
-        // 8. Calculate carry forward (CUMULATIVE till previous month)
-        $carryForward = 0;
-
-        if ($monthNumber != '04') { // No carry forward in April
-
-            $monthsToProcess = [];
-
-            // Academic year aware month list
-            if ($monthNumber >= 4) {
-                // Apr → current month-1 (same year)
-                for ($m = 4; $m < $monthNumber; $m++) {
-                    $monthsToProcess[] = [$year, $m];
-                }
-            } else {
-                // Jan–Mar
-                // Apr–Dec of previous year
-                for ($m = 4; $m <= 12; $m++) {
-                    $monthsToProcess[] = [$year - 1, $m];
-                }
-                // Jan → current month-1
-                for ($m = 1; $m < $monthNumber; $m++) {
-                    $monthsToProcess[] = [$year, $m];
-                }
-            }
-
-            // Admission date
-            $doa = $student['doa'];
-            $doaMonth = date('m', strtotime($doa));
-            $doaYear  = date('Y', strtotime($doa));
-
-            foreach ($monthsToProcess as [$loopYear, $m]) {
-
-                // Skip months before admission
-                if ($loopYear < $doaYear || ($loopYear == $doaYear && $m < $doaMonth)) {
-                    continue;
-                }
-
-                $loopMonthNum  = str_pad($m, 2, '0', STR_PAD_LEFT);
-                $loopMonthName = date('F', mktime(0, 0, 0, $m, 1));
-                $loopMonthDate = "$loopYear-$loopMonthNum-01";
-
-                // Student type & class for that month
-                $info = getStudentInfoForDate($con, $student_id, $loopMonthDate);
-                $loopStudentType = $info['category_type'];
-                $loopClass = $info['class'] ?? $student['class'];
-
-                // Base fees
-                $feeQuery = "
-            SELECT COALESCE(SUM(fs.amount), 0) AS total
-            FROM fee_structure fs
-            JOIN fee_categories fc ON fs.category_id = fc.id
-            WHERE fs.class = '$loopClass'
-              AND fs.student_type = '$loopStudentType'
-              AND '$loopMonthDate' BETWEEN fs.effective_from 
-              AND COALESCE(fs.effective_until, '9999-12-31')
-              AND (
-                  fc.category_name != 'Admission Fee'
-                  OR (
-                      fc.category_name = 'Admission Fee'
-                      AND (
-                          '$loopMonthNum' = '04'
-                          OR (
-                              EXTRACT(MONTH FROM DATE '{$student['doa']}') = '$loopMonthNum'
-                              AND EXTRACT(YEAR FROM DATE '{$student['doa']}') = '$loopYear'
-                          )
-                      )
-                  )
-              )
-        ";
-                $feeResult = pg_query($con, $feeQuery);
-                $baseFee = (float)(pg_fetch_assoc($feeResult)['total'] ?? 0);
-
-                // Student specific fees
-                $ssfQuery = "
-            SELECT COALESCE(SUM(amount), 0) AS total
-            FROM student_specific_fees
-            WHERE student_id = '$student_id'
-              AND '$loopMonthDate' BETWEEN effective_from 
-              AND COALESCE(effective_until, '9999-12-31')
-        ";
-                $ssfResult = pg_query($con, $ssfQuery);
-                $ssfFee = (float)(pg_fetch_assoc($ssfResult)['total'] ?? 0);
-
-                // Concessions
-                $conQuery = "
-            SELECT COALESCE(SUM(concession_amount), 0) AS total
-            FROM student_concessions
-            WHERE student_id = '$student_id'
-              AND '$loopMonthDate' BETWEEN effective_from 
-              AND COALESCE(effective_until, '9999-12-31')
-        ";
-                $conResult = pg_query($con, $conQuery);
-                $concession = (float)(pg_fetch_assoc($conResult)['total'] ?? 0);
-
-                // Payments
-                $payQuery = "
-            SELECT COALESCE(SUM(p.amount), 0) AS total
-            FROM fee_payments p
-            JOIN fee_categories fc ON p.category_id = fc.id
-            WHERE p.student_id = '$student_id'
-              AND p.month = '$loopMonthName'
-              AND p.academic_year = '$loopYear'
-              AND fc.category_name IN ('Admission Fee', 'Monthly Fee')
-        ";
-                $payResult = pg_query($con, $payQuery);
-                $paid = (float)(pg_fetch_assoc($payResult)['total'] ?? 0);
-
-                // Month due
-                $monthDue = ($baseFee + $ssfFee - $concession) - $paid;
-
-                $carryForward += $monthDue;
-            }
-        }
-
-        // 9. Calculate current month's net fee and due amount - YOUR EXACT FORMULA
-        $netFee = ($totalCurrentMonthFees) - $concessionAmount;
-        $dueAmount = ($netFee - $corePaidAmount) + $carryForward;
-
-        return $dueAmount;
-    }
-
-    // Check if student has fee due
-    $due_amount = getStudentFeeDueStatus($con, $student_id, $academic_year);
-    $has_fee_due = $due_amount > 0;
-
-    if ($has_fee_due) {
-        // Fee due found - hold result and show contact message
-        echo '<div class="alert alert-warning text-center">
-        <i class="glyphicon glyphicon-exclamation-sign"></i>
-        <h4>Fee Due Detected</h4>
-        <p>We cannot display your result as there is an outstanding fee amount of <strong>₹' . number_format($due_amount, 2) . '</strong>.</p>
-        <p>Please contact the Centre In-charge to clear your dues and access your result.</p>
-      </div>';
-        exit;
-    }
-
-    // Extract the start year from the academic year
-    list($start_year, $end_year) = explode('-', $academic_year);
-    $start_year = intval($start_year);
-
-    // Determine the start and end dates based on the exam type and academic year
-    $today_date = date('Y-m-d');
-    if ($exam_type == 'First Term') {
-        $start_date = "$start_year-04-01";
-        $end_date = "$start_year-07-31";
-    } elseif ($exam_type == 'Half Yearly') {
-        $start_date = "$start_year-08-01";
-        $end_date = "$start_year-11-30";
-    } else {  // annual
-        $start_date = "$start_year-12-01";
-        $end_date = ($start_year + 1) . "-03-31";
-    }
-    $end_date = min($end_date, $today_date);
 
     // Fetch student details
-    $student_query = "SELECT * FROM rssimyprofile_student WHERE student_id = $1";
-    $student_result = pg_query_params($con, $student_query, [$student_id]);
+    $student_result = pg_query_params(
+        $con,
+        "SELECT * FROM rssimyprofile_student WHERE student_id = $1",
+        [$student_id]
+    );
 
-    // Check if student exists
     if ($student_result && pg_num_rows($student_result) > 0) {
         $student_details = pg_fetch_assoc($student_result);
-        $student_exists = true;
+        $student_exists  = true;
 
         // Fetch exam details and marks
         $marks_query = "
@@ -492,35 +433,32 @@ if (isset($_GET['student_id']) && isset($_GET['exam_type']) && isset($_GET['acad
         AND exams.academic_year = $3";
         $marks_result = pg_query_params($con, $marks_query, [$student_id, $exam_type, $academic_year]);
 
-        // Process and arrange marks data according to subject sequence
         if ($marks_result && pg_num_rows($marks_result) > 0) {
             $marks_data = [];
             while ($row = pg_fetch_assoc($marks_result)) {
                 $marks_data[] = $row;
             }
 
-            // Define the subject sequence
-            $subject_sequence = ['Hindi', 'English', 'Mathematics', 'GK', 'Hamara Parivesh', 'Computer', 'Sulekh+Imla', 'Art & Craft'];
-            $ordered_marks_data = [];
-            $total_full_marks = 0;
+            $subject_sequence     = ['Hindi', 'English', 'Mathematics', 'GK', 'Hamara Parivesh', 'Computer', 'Sulekh+Imla', 'Art & Craft'];
+            $ordered_marks_data   = [];
+            $total_full_marks     = 0;
             $total_obtained_marks = 0;
 
-            // Arrange marks data according to subject sequence
             foreach ($subject_sequence as $subject) {
                 foreach ($marks_data as $key => $data) {
                     if ($data['subject'] === $subject) {
                         $ordered_marks_data[] = $data;
-                        $total_full_marks += $data['full_marks_written'] + $data['full_marks_viva'];
+                        $total_full_marks     += $data['full_marks_written'] + $data['full_marks_viva'];
                         $total_obtained_marks += $data['written_marks'] + $data['viva_marks'];
                         unset($marks_data[$key]);
                     }
                 }
             }
 
-            // Add any remaining subjects that were not in the defined sequence
+            // Subjects not in the defined sequence
             foreach ($marks_data as $data) {
                 $ordered_marks_data[] = $data;
-                $total_full_marks += $data['full_marks_written'] + $data['full_marks_viva'];
+                $total_full_marks     += $data['full_marks_written'] + $data['full_marks_viva'];
                 $total_obtained_marks += $data['written_marks'] + $data['viva_marks'];
             }
         } else {
@@ -529,28 +467,32 @@ if (isset($_GET['student_id']) && isset($_GET['exam_type']) && isset($_GET['acad
     }
 }
 
-// SQL query to fetch class and category from exam_marks_data based on filter criteria
-$class_category_query = "
-    SELECT emd.class, emd.category 
-    FROM exam_marks_data emd
-    INNER JOIN exams e ON emd.exam_id = e.exam_id
-    WHERE emd.student_id = $1 
-      AND e.exam_type = $2 
-      AND e.academic_year = $3
-    LIMIT 1;";
+// Class and category for the exam
+$class_category_data = false;
+if ($student_id !== '' && $exam_type !== '' && $academic_year !== '') {
+    $class_category_result = pg_query_params(
+        $con,
+        "SELECT emd.class, emd.category
+         FROM exam_marks_data emd
+         INNER JOIN exams e ON emd.exam_id = e.exam_id
+         WHERE emd.student_id = $1
+           AND e.exam_type = $2
+           AND e.academic_year = $3
+         LIMIT 1",
+        [$student_id, $exam_type, $academic_year]
+    );
+    $class_category_data = $class_category_result ? pg_fetch_assoc($class_category_result) : false;
+}
+$class_category_data = $class_category_data ?: ['class' => '', 'category' => ''];
 
-// Execute query
-$class_category_result = pg_query_params($con, $class_category_query, [$student_id, $exam_type, $academic_year]);
-$class_category_data = pg_fetch_assoc($class_category_result);
-
-// Calculate percentage and grade
-if (isset($total_obtained_marks) && isset($total_full_marks) && $total_full_marks > 0) {
-    $percentage = ($total_obtained_marks / $total_full_marks) * 100;
+// Percentage and grade
+if (isset($total_obtained_marks, $total_full_marks) && $total_full_marks > 0) {
+    $percentage          = ($total_obtained_marks / $total_full_marks) * 100;
     $formattedPercentage = number_format($percentage, 2);
 
-    // Determine latest exam date (written & viva)
+    // Latest exam date (written and viva)
     $written_date = null;
-    $viva_date = null;
+    $viva_date    = null;
 
     foreach ($ordered_marks_data as $row) {
         if (!empty($row['exam_date_written']) && $row['exam_date_written'] !== '0000-00-00') {
@@ -563,75 +505,70 @@ if (isset($total_obtained_marks) && isset($total_full_marks) && $total_full_mark
 
     $latest_exam_date = max($written_date, $viva_date);
 
-    // Fetch applicable grade rule based on latest exam date
-    $rule_query = "
-        SELECT rule_id
-        FROM grade_rules
-        WHERE valid_from <= $1
-        AND (valid_to IS NULL OR valid_to >= $1)
-        ORDER BY valid_from DESC
-        LIMIT 1
-    ";
-    $rule_result = pg_query_params($con, $rule_query, [$latest_exam_date]);
-
+    // Grade rule applicable on the latest exam date
+    $rule_id = null;
+    $rule_result = pg_query_params(
+        $con,
+        "SELECT rule_id
+         FROM grade_rules
+         WHERE valid_from <= $1
+           AND (valid_to IS NULL OR valid_to >= $1)
+         ORDER BY valid_from DESC
+         LIMIT 1",
+        [$latest_exam_date]
+    );
     if ($rule_result && pg_num_rows($rule_result) > 0) {
-        $rule_row = pg_fetch_assoc($rule_result);
-        $rule_id = $rule_row['rule_id'];
-    } else {
-        $rule_id = null;
+        $rule_id = pg_fetch_assoc($rule_result)['rule_id'];
     }
 
-    // Fetch grade & description from grade_rule_details
+    $grade            = "N/A";
+    $gradeDescription = "No grading rule applied";
+    $failMax          = 0;
+
     if ($rule_id !== null) {
-        $grade_query = "
-            SELECT grade, description
-            FROM grade_rule_details
-            WHERE rule_id = $1
-            AND $2 BETWEEN min_percentage AND max_percentage
-            LIMIT 1
-        ";
-        $grade_result = pg_query_params($con, $grade_query, [$rule_id, $percentage]);
+        $grade_result = pg_query_params(
+            $con,
+            "SELECT grade, description
+             FROM grade_rule_details
+             WHERE rule_id = $1
+               AND $2 BETWEEN min_percentage AND max_percentage
+             LIMIT 1",
+            [$rule_id, $percentage]
+        );
 
         if ($grade_result && pg_num_rows($grade_result) > 0) {
-            $grade_row = pg_fetch_assoc($grade_result);
-            $grade = $grade_row['grade'];
+            $grade_row        = pg_fetch_assoc($grade_result);
+            $grade            = $grade_row['grade'];
             $gradeDescription = $grade_row['description'];
         } else {
-            $grade = "N/A";
+            $grade            = "N/A";
             $gradeDescription = "Grade not defined";
         }
-    } else {
-        $grade = "N/A";
-        $gradeDescription = "No grading rule applied";
-    }
 
-    // Fetch fail cutoff directly from DB
-    $fail_query = "
-        SELECT max_percentage
-        FROM grade_rule_details
-        WHERE rule_id = $1
-        AND LOWER(description) = 'fail'
-    ";
-
-    $fail_result = pg_query_params($con, $fail_query, [$rule_id]);
-
-    $failMax = 0;
-
-    if ($fail_result) {
-        while ($row = pg_fetch_assoc($fail_result)) {
-            if ($row['max_percentage'] > $failMax) {
-                $failMax = $row['max_percentage'];
+        // Fail cutoff
+        $fail_result = pg_query_params(
+            $con,
+            "SELECT max_percentage
+             FROM grade_rule_details
+             WHERE rule_id = $1
+               AND LOWER(description) = 'fail'",
+            [$rule_id]
+        );
+        if ($fail_result) {
+            while ($row = pg_fetch_assoc($fail_result)) {
+                if ($row['max_percentage'] > $failMax) {
+                    $failMax = $row['max_percentage'];
+                }
             }
         }
     }
 
-    // Determine Pass / Fail
     $passOrFail = ($percentage > $failMax) ? 'Pass' : 'Fail';
 }
 
 // Output the result HTML
 ?>
-<?php if ($student_exists && !$no_records_found && isset($marks_result)): ?>
+<?php if ($student_exists && !$no_records_found && isset($marks_result) && isset($ordered_marks_data, $percentage)): ?>
     <div class="result-card">
         <!-- Student Information -->
         <div class="panel panel-info">
@@ -667,14 +604,14 @@ if (isset($total_obtained_marks) && isset($total_full_marks) && $total_full_mark
                         </thead>
                         <tbody>
                             <?php
-                            $grandFullMarks = 0;
+                            $grandFullMarks    = 0;
                             $grandWrittenMarks = 0;
-                            $grandVivaMarks = 0;
-                            $grandTotalMarks = 0;
+                            $grandVivaMarks    = 0;
+                            $grandTotalMarks   = 0;
 
                             foreach ($ordered_marks_data as $row):
                                 $written_marks = ($row['written_attendance_status'] == 'A') ? 'A' : $row['written_marks'];
-                                $viva_marks = ($row['viva_attendance_status'] == 'A') ? 'A' : $row['viva_marks'];
+                                $viva_marks    = ($row['viva_attendance_status'] == 'A') ? 'A' : $row['viva_marks'];
 
                                 // Calculate total marks
                                 if ($row['written_attendance_status'] == 'A' && $row['viva_attendance_status'] != 'A') {
@@ -734,7 +671,7 @@ if (isset($total_obtained_marks) && isset($total_full_marks) && $total_full_mark
                     </div>
                     <div class="col-md-3">
                         <strong>Grade:</strong><br>
-                        <?php echo $grade . ' - ' . $gradeDescription; ?>
+                        <?php echo htmlspecialchars($grade . ' - ' . $gradeDescription); ?>
                     </div>
                     <div class="col-md-3">
                         <strong>Result:</strong><br>

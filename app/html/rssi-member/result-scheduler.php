@@ -34,42 +34,99 @@ if (strtotime($end_date) < strtotime($start_date)) {
     $start_date = date('Y-m-d', strtotime('-1 month'));
 }
 
-if ($_POST && $_SERVER['REQUEST_METHOD'] === 'POST') {
-    $exam_type = $_POST['exam_type'];
-    $academic_year = $_POST['academic_year'];
-    $publish_date = $_POST['publish_date'];
+$flash = '';
 
-    // Check if entry already exists
-    $check_query = "SELECT * FROM result_publication_dates 
-                    WHERE exam_type = $1 AND academic_year = $2";
-    $check_result = pg_query_params($con, $check_query, [$exam_type, $academic_year]);
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    $action        = $_POST['action'] ?? 'create';
+    $record_id     = (int)($_POST['id'] ?? 0);
+    $exam_type     = trim($_POST['exam_type'] ?? '');
+    $academic_year = trim($_POST['academic_year'] ?? '');
+    $publish_date  = $_POST['publish_date'] ?? '';
 
-    if ($check_result === false) {
-        echo "<script>alert('Database error while checking existing records!');</script>";
-    } else {
-        if (pg_num_rows($check_result) > 0) {
-            // Entry already exists - show exact details
-            $existing_record = pg_fetch_assoc($check_result);
-            $existing_date = date('M j, Y g:i A', strtotime($existing_record['publish_date']));
+    $fee_check_enabled = isset($_POST['fee_check_enabled']) ? 't' : 'f';
+    $fee_check_month   = null;
+    $error = '';
 
-            echo "<script>alert('Result already published!\\\\n\\\\nThe $exam_type exam for academic year $academic_year has already been published/scheduled to be published on $existing_date.');</script>";
+    if ($fee_check_enabled === 't') {
+        $m = $_POST['fee_check_month'] ?? '';
+        if (!preg_match('/^\d{4}-(0[1-9]|1[0-2])$/', $m)) {
+            $error = 'Please select the month up to which fees must be cleared.';
         } else {
-            // New entry - proceed with insert
-            $query = "INSERT INTO result_publication_dates (exam_type, academic_year, publish_date, created_by) 
-                      VALUES ($1, $2, $3, $4)";
-
-            $result = pg_query_params($con, $query, [$exam_type, $academic_year, $publish_date, $associatenumber]);
-
-            if ($result) {
-                echo "<script>alert('Publication date set successfully for $exam_type - $academic_year!');</script>";
-                // Prevent form resubmission on page refresh
-                echo "<script>window.location.replace(window.location.pathname + '?start_date=$start_date&end_date=$end_date');</script>";
-                exit;
-            } else {
-                echo "<script>alert('Error setting publication date! Please try again.');</script>";
-            }
+            $fee_check_month = $m . '-01';
         }
     }
+
+    if (!$error && ($exam_type === '' || $academic_year === '' || $publish_date === '')) {
+        $error = 'All fields are required.';
+    }
+
+    if (!$error) {
+        // Duplicate check (ignore the record being edited)
+        $check = pg_query_params(
+            $con,
+            "SELECT publish_date FROM result_publication_dates
+             WHERE exam_type = $1 AND academic_year = $2 AND id <> $3",
+            [$exam_type, $academic_year, $action === 'update' ? $record_id : 0]
+        );
+
+        if ($check === false) {
+            $error = 'Database error while checking existing records!';
+        } elseif (pg_num_rows($check) > 0) {
+            $existing = pg_fetch_assoc($check);
+            $error = "Result already scheduled!\n\nThe $exam_type exam for $academic_year is already set for "
+                . date('M j, Y g:i A', strtotime($existing['publish_date'])) . ".";
+        }
+    }
+
+    if (!$error) {
+        if ($action === 'update') {
+            $ok = pg_query_params(
+                $con,
+                "UPDATE result_publication_dates
+                 SET exam_type = $1, academic_year = $2, publish_date = $3,
+                     fee_check_enabled = $4, fee_check_month = $5,
+                     updated_by = $6, updated_at = NOW()
+                 WHERE id = $7",
+                [
+                    $exam_type,
+                    $academic_year,
+                    $publish_date,
+                    $fee_check_enabled,
+                    $fee_check_month,
+                    $associatenumber,
+                    $record_id
+                ]
+            );
+            $okMsg = 'Publication entry updated successfully!';
+        } else {
+            $ok = pg_query_params(
+                $con,
+                "INSERT INTO result_publication_dates
+                 (exam_type, academic_year, publish_date, fee_check_enabled, fee_check_month, created_by)
+                 VALUES ($1, $2, $3, $4, $5, $6)",
+                [
+                    $exam_type,
+                    $academic_year,
+                    $publish_date,
+                    $fee_check_enabled,
+                    $fee_check_month,
+                    $associatenumber
+                ]
+            );
+            $okMsg = 'Publication date set successfully!';
+        }
+
+        if ($ok) {
+            echo "<script>alert(" . json_encode($okMsg) . ");
+                  window.location.replace(" . json_encode(
+                strtok($_SERVER['REQUEST_URI'], '?') . '?start_date=' . urlencode($start_date) . '&end_date=' . urlencode($end_date)
+            ) . ");</script>";
+            exit;
+        }
+        $error = 'Error saving publication entry! Please try again.';
+    }
+
+    $flash = $error;
 }
 ?>
 <?php
@@ -104,7 +161,7 @@ for ($i = 0; $i < 4; $i++) {
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <?php include 'includes/meta.php' ?>
 
-    
+
 
     <!-- Favicons -->
     <link href="../img/favicon.ico" rel="icon">
@@ -147,6 +204,12 @@ for ($i = 0; $i < 4; $i++) {
         <section class="section dashboard">
             <div class="row">
 
+                <?php if ($flash): ?>
+                    <script>
+                        alert(<?= json_encode($flash) ?>);
+                    </script>
+                <?php endif; ?>
+
                 <!-- Set Publication Date Form -->
                 <div class="col-12">
                     <div class="card">
@@ -177,6 +240,18 @@ for ($i = 0; $i < 4; $i++) {
                                 <div class="col-md-4">
                                     <label for="publish_date" class="form-label">Publication Date & Time</label>
                                     <input type="datetime-local" class="form-control" name="publish_date" required>
+                                </div>
+
+                                <input type="hidden" name="action" value="create">
+
+                                <div class="col-md-4">
+                                    <div class="form-check mb-2">
+                                        <input class="form-check-input" type="checkbox" name="fee_check_enabled" id="fee_check_enabled" checked>
+                                        <label class="form-check-label" for="fee_check_enabled">Hold results for students with fee dues</label>
+                                    </div>
+                                    <label for="fee_check_month" class="form-label">Fees must be cleared up to</label>
+                                    <input type="month" class="form-control" name="fee_check_month" id="fee_check_month">
+                                    <small class="text-muted">Dues up to and including this month are checked. Later months are ignored.</small>
                                 </div>
 
                                 <div class="col-12">
@@ -237,8 +312,10 @@ for ($i = 0; $i < 4; $i++) {
                                             <th>Exam Type</th>
                                             <th>Academic Year</th>
                                             <th>Publication Date</th>
+                                            <th>Fee Check</th>
                                             <th>Status</th>
                                             <th>Created By</th>
+                                            <th>Action</th>
                                         </tr>
                                     </thead>
                                     <tbody>
@@ -279,11 +356,32 @@ for ($i = 0; $i < 4; $i++) {
                                                     <td><?= htmlspecialchars($row['id']) ?></td>
                                                     <td><?= htmlspecialchars($row['exam_type']) ?></td>
                                                     <td><?= htmlspecialchars($row['academic_year']) ?></td>
+                                                    <?php
+                                                    $fee_label = ($row['fee_check_enabled'] === 't')
+                                                        ? ($row['fee_check_month']
+                                                            ? 'Cleared till ' . date('M Y', strtotime($row['fee_check_month']))
+                                                            : 'Current month')
+                                                        : 'No fee check';
+                                                    $publish_local = date('Y-m-d\TH:i', $publish_timestamp);
+                                                    $fee_month_val = $row['fee_check_month'] ? date('Y-m', strtotime($row['fee_check_month'])) : '';
+                                                    ?>
+                                                    <td><?= $fee_label ?></td>
                                                     <td><?= date('d/m/Y h:i A', $publish_timestamp) ?></td>
                                                     <td><?= $status ?></td>
                                                     <td>
                                                         <?= htmlspecialchars($creator_name) ?>
                                                         <div class="text-muted small"><?= $created_date ?></div>
+                                                    </td>
+                                                    <td>
+                                                        <button type="button" class="btn btn-sm btn-outline-primary edit-btn"
+                                                            data-id="<?= (int)$row['id'] ?>"
+                                                            data-exam="<?= htmlspecialchars($row['exam_type']) ?>"
+                                                            data-year="<?= htmlspecialchars($row['academic_year']) ?>"
+                                                            data-publish="<?= $publish_local ?>"
+                                                            data-fee-enabled="<?= $row['fee_check_enabled'] === 't' ? '1' : '0' ?>"
+                                                            data-fee-month="<?= $fee_month_val ?>">
+                                                            <i class="bi bi-pencil-square"></i> Edit
+                                                        </button>
                                                     </td>
                                                 </tr>
                                             <?php
@@ -307,6 +405,54 @@ for ($i = 0; $i < 4; $i++) {
             </div>
         </section>
 
+        <div class="modal fade" id="editModal" tabindex="-1">
+            <div class="modal-dialog">
+                <form method="POST" class="modal-content">
+                    <div class="modal-header">
+                        <h5 class="modal-title">Update Publication Entry</h5>
+                        <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+                    </div>
+                    <div class="modal-body row g-3">
+                        <input type="hidden" name="action" value="update">
+                        <input type="hidden" name="id" id="edit_id">
+
+                        <div class="col-md-6">
+                            <label class="form-label">Exam Type</label>
+                            <select class="form-select" name="exam_type" id="edit_exam_type" required>
+                                <option value="First Term">First Term</option>
+                                <option value="Half Yearly">Half Yearly</option>
+                                <option value="Annual">Annual</option>
+                            </select>
+                        </div>
+                        <div class="col-md-6">
+                            <label class="form-label">Academic Year</label>
+                            <select class="form-select" name="academic_year" id="edit_academic_year" required>
+                                <?php foreach ($years as $year): ?>
+                                    <option value="<?= $year ?>"><?= $year ?></option>
+                                <?php endforeach; ?>
+                            </select>
+                        </div>
+                        <div class="col-12">
+                            <label class="form-label">Publication Date & Time</label>
+                            <input type="datetime-local" class="form-control" name="publish_date" id="edit_publish_date" required>
+                        </div>
+                        <div class="col-12">
+                            <div class="form-check mb-2">
+                                <input class="form-check-input" type="checkbox" name="fee_check_enabled" id="edit_fee_enabled">
+                                <label class="form-check-label" for="edit_fee_enabled">Hold results for students with fee dues</label>
+                            </div>
+                            <label class="form-label">Fees must be cleared up to</label>
+                            <input type="month" class="form-control" name="fee_check_month" id="edit_fee_month">
+                        </div>
+                    </div>
+                    <div class="modal-footer">
+                        <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
+                        <button type="submit" class="btn btn-primary">Save Changes</button>
+                    </div>
+                </form>
+            </div>
+        </div>
+
     </main><!-- End #main -->
 
     <a href="#" class="back-to-top d-flex align-items-center justify-content-center"><i class="bi bi-arrow-up-short"></i></a>
@@ -315,8 +461,8 @@ for ($i = 0; $i < 4; $i++) {
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.2.3/dist/js/bootstrap.bundle.min.js" integrity="sha384-kenU1KFdBIe4zVF0s0G1M5b4hcpxyD9F7jL+jjXkk+Q2h455rYXK/7HAuoJl+0I4" crossorigin="anonymous"></script>
 
     <!-- Template Main JS File -->
-      <script src="../assets_new/js/main.js"></script>
-  
+    <script src="../assets_new/js/main.js"></script>
+
 
     <script>
         $(document).ready(function() {
@@ -354,6 +500,42 @@ for ($i = 0; $i < 4; $i++) {
             // const now = new Date();
             // now.setMinutes(now.getMinutes() - now.getTimezoneOffset());
             // document.querySelector('input[name="publish_date"]').min = now.toISOString().slice(0, 16);
+
+            // Toggle month field with the checkbox
+            function bindToggle(chk, month) {
+                const sync = () => {
+                    month.disabled = !chk.checked;
+                    if (!chk.checked) month.value = '';
+                };
+                chk.addEventListener('change', sync);
+                sync();
+            }
+            bindToggle(document.getElementById('fee_check_enabled'), document.getElementById('fee_check_month'));
+            bindToggle(document.getElementById('edit_fee_enabled'), document.getElementById('edit_fee_month'));
+
+            // Suggest "month before publication month" when a publish date is picked
+            $('input[name="publish_date"]').first().on('change', function() {
+                const d = new Date(this.value);
+                if (isNaN(d)) return;
+                d.setDate(1);
+                d.setMonth(d.getMonth() - 1);
+                const el = document.getElementById('fee_check_month');
+                if (!el.disabled && !el.value) el.value = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0');
+            });
+
+            // Open edit modal (delegated, so it works with DataTables paging)
+            $(document).on('click', '.edit-btn', function() {
+                const b = this.dataset;
+                $('#edit_id').val(b.id);
+                $('#edit_exam_type').val(b.exam);
+                $('#edit_academic_year').val(b.year);
+                $('#edit_publish_date').val(b.publish);
+                const chk = document.getElementById('edit_fee_enabled');
+                chk.checked = b.feeEnabled === '1';
+                chk.dispatchEvent(new Event('change'));
+                $('#edit_fee_month').val(b.feeMonth);
+                new bootstrap.Modal(document.getElementById('editModal')).show();
+            });
         });
     </script>
 

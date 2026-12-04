@@ -15,7 +15,9 @@ $id = $_GET['get_aid'] ?? 'Active';
 $month = $_GET['get_month'] ?? date('Y-m');
 $selectedCategories = $_GET['categories'] ?? [];
 $selectedClasses = $_GET['classes'] ?? [];
-$selected_location = $_GET['get_location'] ?? '';
+$selected_location = (isset($_GET['get_location']) && ctype_digit($_GET['get_location']))
+    ? $_GET['get_location']
+    : '';
 
 // Date range
 $startDate = date("Y-m-01", strtotime($month));
@@ -69,7 +71,8 @@ if (!empty($selected_location)) {
 }
 
 $whereClause = !empty($conditions) ? ' AND ' . implode(' AND ', $conditions) : '';
-$requireCategorySelection = empty($validCategories) && empty($validClasses);
+// Location is now the only mandatory filter
+$requireLocationSelection = ($selected_location === '');
 
 // Main query (same logic)
 $query = "
@@ -193,13 +196,14 @@ ORDER BY
 ";
 // Execute query if category or class is selected
 $studentIDCount = null;
-if (!$requireCategorySelection) {
+$attendanceData = [];
+if (!$requireLocationSelection) {
     $result = pg_query($con, $query);
     if (!$result) {
         echo "Query failed.";
         exit();
     }
-    $attendanceData = pg_fetch_all($result);
+    $attendanceData = pg_fetch_all($result) ?: [];   // pg_fetch_all returns false when there are no rows
     $studentIDCount = count(array_unique(array_column($attendanceData, 'student_id')));
 }
 ?>
@@ -325,7 +329,7 @@ if (!$requireCategorySelection) {
                                         <div class="col-12 col-sm-2">
                                             <div class="form-group">
                                                 <!-- Location Filter (value = ID, label = name) -->
-                                                <select name="get_location" id="get_location" class="form-select">
+                                                <select name="get_location" id="get_location" class="form-select" required>
                                                     <option value="">All Locations</option>
                                                     <?php foreach ($locations as $location): ?>
                                                         <option value="<?= (int)$location['id'] ?>"
@@ -334,7 +338,7 @@ if (!$requireCategorySelection) {
                                                         </option>
                                                     <?php endforeach; ?>
                                                 </select>
-                                                <small class="form-text text-muted">Location</small>
+                                                <small class="form-text text-muted">Location (required)</small>
                                             </div>
                                         </div>
 
@@ -345,9 +349,9 @@ if (!$requireCategorySelection) {
                                         </div>
                                     </div>
                                 </form>
-                                <?php if ($requireCategorySelection): ?>
+                                <?php if ($requireLocationSelection): ?>
                                     <div class="alert alert-warning mt-3">
-                                        Please select at least one category or class to view attendance data.
+                                        Please select a location to view attendance data.
                                     </div>
                                 <?php else: ?>
                                     <?php
