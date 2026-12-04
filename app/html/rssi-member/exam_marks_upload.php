@@ -73,7 +73,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
 <?php
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
-    // Arrays to hold SQL cases and parameters
+    $post_exam_id = $_POST['exam_id'] ?? '';
+
     $written_marks_cases = [];
     $viva_marks_cases = [];
     $written_params = [];
@@ -82,116 +83,120 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $viva_param_index = 1;
     $history_entries = [];
 
-    // Prepare the update cases for written marks
-    if (isset($_POST['written_marks']) && !empty($_POST['written_marks'])) {
+    /**
+     * Returns [changed(bool), newValue(string|null)]
+     * Empty input => NULL (clears the marks); non-numeric input => ignored.
+     */
+    function resolveMark($input, $current)
+    {
+        $input = trim((string)$input);
+
+        if ($input === '') {
+            $new = null;
+        } elseif (is_numeric($input)) {
+            $new = $input;
+        } else {
+            return [false, null]; // invalid value, ignore
+        }
+
+        if ($new === null && $current === null) {
+            return [false, null];             // both empty, no change
+        }
+        if ($new === null || $current === null) {
+            return [true, $new];              // one is empty, the other isn't
+        }
+        return [((float)$current != (float)$new), $new];
+    }
+
+    // ---------- Written marks ----------
+    if (!empty($_POST['written_marks'])) {
         foreach ($_POST['written_marks'] as $key => $written_mark) {
-            if (is_numeric($written_mark)) {
-                list($exam_id, $student_id) = explode('_', $key);
+            list($exam_id, $student_id) = explode('_', $key, 2);
 
-                // Fetch current written marks
-                $current_written_marks_query = "SELECT written_marks FROM exam_marks_data WHERE exam_id = $1 AND student_id = $2";
-                $current_written_marks_result = pg_query_params($con, $current_written_marks_query, [$exam_id, $student_id]);
-                $current_written_mark = pg_fetch_result($current_written_marks_result, 0, 0);
+            $r = pg_query_params($con, "SELECT written_marks FROM exam_marks_data WHERE exam_id = $1 AND student_id = $2", [$exam_id, $student_id]);
+            $current = pg_fetch_result($r, 0, 0); // null if DB value is NULL
 
-                if ($current_written_mark != $written_mark) {
-                    $written_marks_cases[] = "WHEN exam_id = $" . $written_param_index . " AND student_id = $" . ($written_param_index + 1) . " THEN $" . ($written_param_index + 2);
-                    $written_params[] = $exam_id;
-                    $written_params[] = $student_id;
-                    $written_params[] = $written_mark;
-                    $written_param_index += 3;
+            list($changed, $new) = resolveMark($written_mark, $current);
+            if ($changed) {
+                $written_marks_cases[] = "WHEN exam_id = $" . $written_param_index . " AND student_id = $" . ($written_param_index + 1) . " THEN $" . ($written_param_index + 2) . "::numeric";
+                $written_params[] = $exam_id;
+                $written_params[] = $student_id;
+                $written_params[] = $new; // null stays null
+                $written_param_index += 3;
 
-                    // Prepare history entry
-                    $history_entries[] = [$exam_id, $student_id, 'written', $written_mark, $associatenumber];
-                }
+                $history_entries[] = [$exam_id, $student_id, 'written', $new, $associatenumber];
             }
         }
     }
 
-    // Prepare the update cases for viva marks
-    if (isset($_POST['viva_marks']) && !empty($_POST['viva_marks'])) {
+    // ---------- Viva marks ----------
+    if (!empty($_POST['viva_marks'])) {
         foreach ($_POST['viva_marks'] as $key => $viva_mark) {
-            if (is_numeric($viva_mark)) {
-                list($exam_id, $student_id) = explode('_', $key);
+            list($exam_id, $student_id) = explode('_', $key, 2);
 
-                // Fetch current viva marks
-                $current_viva_marks_query = "SELECT viva_marks FROM exam_marks_data WHERE exam_id = $1 AND student_id = $2";
-                $current_viva_marks_result = pg_query_params($con, $current_viva_marks_query, [$exam_id, $student_id]);
-                $current_viva_mark = pg_fetch_result($current_viva_marks_result, 0, 0);
+            $r = pg_query_params($con, "SELECT viva_marks FROM exam_marks_data WHERE exam_id = $1 AND student_id = $2", [$exam_id, $student_id]);
+            $current = pg_fetch_result($r, 0, 0);
 
-                if ($current_viva_mark != $viva_mark) {
-                    $viva_marks_cases[] = "WHEN exam_id = $" . $viva_param_index . " AND student_id = $" . ($viva_param_index + 1) . " THEN $" . ($viva_param_index + 2);
-                    $viva_params[] = $exam_id;
-                    $viva_params[] = $student_id;
-                    $viva_params[] = $viva_mark;
-                    $viva_param_index += 3;
+            list($changed, $new) = resolveMark($viva_mark, $current);
+            if ($changed) {
+                $viva_marks_cases[] = "WHEN exam_id = $" . $viva_param_index . " AND student_id = $" . ($viva_param_index + 1) . " THEN $" . ($viva_param_index + 2) . "::numeric";
+                $viva_params[] = $exam_id;
+                $viva_params[] = $student_id;
+                $viva_params[] = $new;
+                $viva_param_index += 3;
 
-                    // Prepare history entry
-                    $history_entries[] = [$exam_id, $student_id, 'viva', $viva_mark, $associatenumber];
-                }
+                $history_entries[] = [$exam_id, $student_id, 'viva', $new, $associatenumber];
             }
         }
     }
 
-    // Build and execute the written marks update query
+    // ---------- Update written ----------
     if (!empty($written_marks_cases)) {
-        $written_marks_query = "UPDATE exam_marks_data SET written_marks = CASE " . implode(' ', $written_marks_cases) . " ELSE written_marks END WHERE (exam_id, student_id) IN (";
+        $q = "UPDATE exam_marks_data SET written_marks = CASE " . implode(' ', $written_marks_cases) . " ELSE written_marks END WHERE (exam_id, student_id) IN (";
         for ($i = 0; $i < count($written_params); $i += 3) {
-            $written_marks_query .= "($" . ($i + 1) . ", $" . ($i + 2) . "),";
+            $q .= "($" . ($i + 1) . ", $" . ($i + 2) . "),";
         }
-        $written_marks_query = rtrim($written_marks_query, ',') . ")";
+        $q = rtrim($q, ',') . ")";
 
-        $result = pg_query_params($con, $written_marks_query, $written_params);
-        if (!$result) {
+        if (!pg_query_params($con, $q, $written_params)) {
             die("Error in SQL query (Written Marks): " . pg_last_error($con));
         }
     }
 
-    // Build and execute the viva marks update query
+    // ---------- Update viva ----------
     if (!empty($viva_marks_cases)) {
-        $viva_marks_query = "UPDATE exam_marks_data SET viva_marks = CASE " . implode(' ', $viva_marks_cases) . " ELSE viva_marks END WHERE (exam_id, student_id) IN (";
+        $q = "UPDATE exam_marks_data SET viva_marks = CASE " . implode(' ', $viva_marks_cases) . " ELSE viva_marks END WHERE (exam_id, student_id) IN (";
         for ($i = 0; $i < count($viva_params); $i += 3) {
-            $viva_marks_query .= "($" . ($i + 1) . ", $" . ($i + 2) . "),";
+            $q .= "($" . ($i + 1) . ", $" . ($i + 2) . "),";
         }
-        $viva_marks_query = rtrim($viva_marks_query, ',') . ")";
+        $q = rtrim($q, ',') . ")";
 
-        $result = pg_query_params($con, $viva_marks_query, $viva_params);
-        if (!$result) {
+        if (!pg_query_params($con, $q, $viva_params)) {
             die("Error in SQL query (Viva Marks): " . pg_last_error($con));
         }
     }
 
-    // Insert update history
+    // ---------- History ----------
     if (!empty($history_entries)) {
-        $update_history_query = "INSERT INTO exam_update_history (exam_id, student_id, mode_of_exam, marks, updated_by) VALUES ";
-        $history_params = [];
-        $history_index = 1;
-
+        $q = "INSERT INTO exam_update_history (exam_id, student_id, mode_of_exam, marks, updated_by) VALUES ";
+        $hp = [];
+        $idx = 1;
         foreach ($history_entries as $entry) {
-            list($exam_id, $student_id, $mode_of_exam, $marks, $updated_by) = $entry;
-            $update_history_query .= "($" . $history_index . ", $" . ($history_index + 1) . ", $" . ($history_index + 2) . ", $" . ($history_index + 3) . ", $" . ($history_index + 4) . "),";
-            $history_params[] = $exam_id;
-            $history_params[] = $student_id;
-            $history_params[] = $mode_of_exam;
-            $history_params[] = $marks;
-            $history_params[] = $updated_by;
-            $history_index += 5;
+            list($h_exam, $h_student, $h_mode, $h_marks, $h_by) = $entry;
+            $q .= "($" . $idx . ", $" . ($idx + 1) . ", $" . ($idx + 2) . ", $" . ($idx + 3) . ", $" . ($idx + 4) . "),";
+            array_push($hp, $h_exam, $h_student, $h_mode, $h_marks, $h_by);
+            $idx += 5;
         }
+        $q = rtrim($q, ',');
 
-        // Remove trailing comma and execute the query
-        $update_history_query = rtrim($update_history_query, ',');
-        $result = pg_query_params($con, $update_history_query, $history_params);
-        if (!$result) {
+        if (!pg_query_params($con, $q, $hp)) {
             die("Error in SQL query (Update History): " . pg_last_error($con));
         }
     }
 
-    
-    
-
-    // Output JavaScript to show alert and redirect
     echo "<script>
             alert('Data has been successfully updated.');
-            window.location.href = 'exam_marks_upload.php?exam_id=" . urlencode($exam_id) . "';
+            window.location.href = 'exam_marks_upload.php?exam_id=" . urlencode($post_exam_id) . "';
         </script>";
     exit();
 }
@@ -216,7 +221,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <?php include 'includes/meta.php' ?>
 
-    
+
 
     <!-- Favicons -->
     <link href="../img/favicon.ico" rel="icon">
@@ -432,8 +437,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.2.3/dist/js/bootstrap.bundle.min.js" integrity="sha384-kenU1KFdBIe4zVF0s0G1M5b4hcpxyD9F7jL+jjXkk+Q2h455rYXK/7HAuoJl+0I4" crossorigin="anonymous"></script>
 
     <!-- Template Main JS File -->
-      <script src="../assets_new/js/main.js"></script>
-  
+    <script src="../assets_new/js/main.js"></script>
+
     <script>
         document.addEventListener("DOMContentLoaded", function() {
             const form = document.getElementById("filter_form"); // Assuming the form has id="exam"

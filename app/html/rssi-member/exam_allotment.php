@@ -327,6 +327,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
                                     <?php $serialNumber = 1; // Initialize serial number 
                                     ?>
                                     <h2 class="mt-4">Search Results</h2>
+
+                                    <?php if ($role == 'Admin') : ?>
+                                        <!-- Bulk action bar -->
+                                        <div class="mb-2">
+                                            <button type="button" id="bulk_disable_btn" class="btn btn-danger btn-sm" disabled>
+                                                <i class="bi bi-cloud-slash"></i>&nbsp;Disable selected (<span id="bulk_count">0</span>)
+                                            </button>
+                                        </div>
+                                    <?php endif; ?>
+
                                     <div class="table-responsive">
                                         <table class="table table-bordered" id="table-id">
                                             <thead>
@@ -342,6 +352,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
                                                     <th>Date of exam</th>
                                                     <th>Assigned to</th>
                                                     <?php if ($role == 'Admin') : ?>
+                                                        <th><input type="checkbox" id="select_all" title="Select all"></th>
                                                         <th>Unlink</th>
                                                         <th>Edit</th>
                                                     <?php endif; ?>
@@ -405,6 +416,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
                                                         <?php if ($role == 'Admin') : ?>
                                                             <td>
                                                                 <?php if ($row['estatus'] != 'disabled') : ?>
+                                                                    <input type="checkbox" class="row-check" value="<?= htmlspecialchars($row['exam_id']) ?>">
+                                                                <?php endif; ?>
+                                                            </td>
+                                                            <td>
+                                                                <?php if ($row['estatus'] != 'disabled') : ?>
                                                                     <form name="close_<?= htmlspecialchars($row['exam_id']) ?>" action="#" method="POST" style="display: -webkit-inline-box;">
                                                                         <input type="hidden" name="form-type" value="eclose">
                                                                         <input type="hidden" name="eid" value="<?= htmlspecialchars($row['exam_id']) ?>">
@@ -455,8 +471,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
         $(document).ready(function() {
             $('#table-id').DataTable({
                 paging: false,
-                "order": [] // Disable initial sorting
-                // other options...
+                order: [], // Disable initial sorting
+                <?php if ($role == 'Admin') : ?>
+                    columnDefs: [{
+                        orderable: false,
+                        targets: 10 // checkbox column
+                    }]
+                <?php endif; ?>
             });
         });
     </script>
@@ -598,6 +619,91 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
                     alert("Please select an Exam Type or check 'Search by Exam ID'");
                     document.getElementById("exam_type").focus();
                 }
+            });
+        });
+    </script>
+    <!-- Bulk disable -->
+    <script>
+        $(document).ready(function() {
+            const $bulkBtn = $('#bulk_disable_btn');
+            if (!$bulkBtn.length) return;
+
+            const table = $('#table-id').DataTable();
+
+            function updateBulkState() {
+                const checked = $(table.rows().nodes()).find('.row-check:checked').length;
+                $('#bulk_count').text(checked);
+                $bulkBtn.prop('disabled', checked === 0);
+            }
+
+            // Select all (only rows visible after DataTables search filtering)
+            $('#select_all').on('change', function() {
+                const state = this.checked;
+                $(table.rows({
+                        search: 'applied'
+                    }).nodes())
+                    .find('.row-check')
+                    .prop('checked', state);
+                updateBulkState();
+            });
+
+            $(document).on('change', '.row-check', function() {
+                const $all = $(table.rows().nodes()).find('.row-check');
+                const total = $all.length;
+                const checked = $all.filter(':checked').length;
+                $('#select_all').prop('checked', total > 0 && total === checked);
+                updateBulkState();
+            });
+
+            $bulkBtn.on('click', async function() {
+                // Read from the whole table (not just the current DOM page)
+                const ids = $(table.rows().nodes())
+                    .find('.row-check:checked')
+                    .map(function() {
+                        return this.value;
+                    })
+                    .get();
+
+                if (ids.length === 0) return;
+                if (!confirm('Disable ' + ids.length + ' selected exam(s)? This cannot be undone from here.')) return;
+
+                $bulkBtn.prop('disabled', true);
+                let success = 0;
+                const failed = [];
+
+                for (const id of ids) {
+                    const fd = new FormData();
+                    fd.append('form-type', 'eclose');
+                    fd.append('eid', id);
+                    try {
+                        const res = await fetch('payment-api.php', {
+                            method: 'POST',
+                            body: fd
+                        });
+                        const text = (await res.text()).trim();
+                        if (text === 'success') {
+                            success++;
+                            // Mark row as disabled in the UI
+                            const $chk = $(table.rows().nodes()).find('.row-check').filter(function() {
+                                return this.value === id;
+                            });
+                            const $row = $chk.closest('tr');
+                            $row.find('form[name^="close_"]').replaceWith('disabled');
+                            $chk.remove();
+                        } else {
+                            failed.push(id);
+                        }
+                    } catch (e) {
+                        failed.push(id);
+                    }
+                }
+
+                $('#select_all').prop('checked', false);
+                updateBulkState();
+
+                let msg = success + ' exam(s) disabled.';
+                if (failed.length) msg += '\nFailed: ' + failed.join(', ');
+                alert(msg);
             });
         });
     </script>
