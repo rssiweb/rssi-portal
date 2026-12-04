@@ -153,11 +153,11 @@ validation();
                                     </div>
 
                                     <div class="col-md-4">
-                                        <a href="attendance-analytics.php" class="card-link">
+                                        <a href="user_trend_analytics.php" class="card-link">
                                             <div class="card text-center">
                                                 <div class="card-body">
                                                     <i class="bi bi-graph-up-arrow icon"></i>
-                                                    <h5 class="card-title mt-3">Attendance Analytics Dashboard</h5>
+                                                    <h5 class="card-title mt-3">User Trend Analytics</h5>
                                                 </div>
                                             </div>
                                         </a>

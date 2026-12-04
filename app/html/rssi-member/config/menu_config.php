@@ -133,7 +133,7 @@ class MenuConfig
                     'in_out_tracker.php' => ['title' => 'In-Out Tracker', 'show_in_menu' => false],
                     'monthly_attd_report.php' => ['title' => 'Monthly Attendance Report', 'show_in_menu' => false],
                     'monthly_attd_report_associate.php' => ['title' => 'Monthly Associate Report', 'show_in_menu' => false],
-                    'attendance-analytics.php' => ['title' => 'Attendance Analytics', 'show_in_menu' => false],
+                    'user_trend_analytics.php' => ['title' => 'User Trend Analytics', 'show_in_menu' => false],
                     'remote_attendance.php' => ['title' => 'Remote Attendance', 'show_in_menu' => false],
                     'sas.php' => ['title' => 'SAS', 'show_in_menu' => false],
                     'attendance_followup.php' => ['title' => 'Associate Attendance Follow-up', 'show_in_menu' => false]
