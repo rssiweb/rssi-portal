@@ -172,7 +172,8 @@ class MenuConfig
                     'exam_marks_upload.php' => ['title' => 'Upload Exam Marks', 'show_in_menu' => false],
                     'exam_summary_report.php' => ['title' => 'Exam Summary Report', 'show_in_menu' => false],
                     'reexam.php' => ['title' => 'Re-exam', 'show_in_menu' => false],
-                    'reexam_record.php' => ['title' => 'Re-exam Records', 'show_in_menu' => false]
+                    'reexam_record.php' => ['title' => 'Re-exam Records', 'show_in_menu' => false],
+                    'performance_report.php' => ['title' => 'Performance Report', 'show_in_menu' => false]
                 ]
             ],
 

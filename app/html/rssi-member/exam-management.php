@@ -30,7 +30,7 @@ validation();
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <?php include 'includes/meta.php' ?>
 
-    
+
 
     <!-- Favicons -->
     <link href="../img/favicon.ico" rel="icon">
@@ -138,6 +138,17 @@ validation();
                                         </a>
                                     </div>
                                     <div class="col-md-4">
+                                        <a href="performance_report.php" class="card-link">
+                                            <div class="card text-center">
+                                                <div class="card-body">
+                                                    <i class="bi bi-file-earmark-bar-graph icon"></i>
+                                                    <h5 class="card-title mt-3">Performance Report</h5>
+                                                    <p class="text-muted text-center small mt-2">Analyze term-wise exam performance and class results</p>
+                                                </div>
+                                            </div>
+                                        </a>
+                                    </div>
+                                    <div class="col-md-4">
                                         <a href="reexam.php" class="card-link">
                                             <div class="card text-center">
                                                 <div class="card-body">
@@ -198,8 +209,8 @@ validation();
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.2.3/dist/js/bootstrap.bundle.min.js" integrity="sha384-kenU1KFdBIe4zVF0s0G1M5b4hcpxyD9F7jL+jjXkk+Q2h455rYXK/7HAuoJl+0I4" crossorigin="anonymous"></script>
 
     <!-- Template Main JS File -->
-      <script src="../assets_new/js/main.js"></script>
-  
+    <script src="../assets_new/js/main.js"></script>
+
 
 </body>
 
