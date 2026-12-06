@@ -44,36 +44,71 @@ for ($i = 0; $i < 4; $i++) {
 // Handle form submission for Admin
 if ($role == 'Admin' || $role == 'Offline Manager') {
     if ($_POST) {
-        $noticeid = uniqid();
+
         $refnumber = $_POST['refnumber'];
         $category = $_POST['category'];
         $noticesub = $_POST['noticesub'];
         $noticebody = htmlspecialchars($_POST['noticebody'], ENT_QUOTES, 'UTF-8');
         $now = date('Y-m-d H:i:s');
 
-        // Check if using URL instead of file upload
-        $doclink = null;
+        // Insert notice first to generate auto-increment noticeid
+        $insert_query = "INSERT INTO notice
+                         (refnumber, date, subject, issuedby, category, noticebody)
+                         VALUES ($1, $2, $3, $4, $5, $6)
+                         RETURNING noticeid";
 
-        if (isset($_POST['use_url']) && !empty($_POST['notice_url'])) {
-            // Use URL provided
-            $doclink = $_POST['notice_url'];
-        } elseif (!empty($_FILES['notice']['name']) && $_FILES['notice']['error'] === UPLOAD_ERR_OK) {
-            // Upload file
-            $notice = $_FILES['notice'];
-            $filename = $noticeid . "_notice_" . time();
-            $parent = '1LPHtex89XQK_HPmMsbthQyQXlLmyQuJ0';
-            $doclink = uploadeToDrive($notice, $parent, $filename);
-        }
+        $result = pg_query_params($con, $insert_query, [
+            $refnumber,
+            $now,
+            $noticesub,
+            $associatenumber,
+            $category,
+            $noticebody
+        ]);
 
-        if ($doclink !== null) {
-            // Insert with URL/doclink
-            $notice = "INSERT INTO notice (noticeid, refnumber, date, subject, url, issuedby, category, noticebody) VALUES ('$noticeid','$refnumber','$now','$noticesub','$doclink','$associatenumber','$category','$noticebody')";
+        if ($result && pg_num_rows($result) > 0) {
+
+            // Get the auto-generated notice ID
+            $noticeid = pg_fetch_result($result, 0, 'noticeid');
+
+            // Check if using URL instead of file upload
+            $doclink = null;
+
+            if (isset($_POST['use_url']) && !empty($_POST['notice_url'])) {
+
+                // Use URL provided
+                $doclink = $_POST['notice_url'];
+            } elseif (!empty($_FILES['notice']['name']) && $_FILES['notice']['error'] === UPLOAD_ERR_OK) {
+
+                // Upload file using generated notice ID
+                $notice = $_FILES['notice'];
+                $filename = $noticeid . "_notice_" . time();
+
+                $parent = '1LPHtex89XQK_HPmMsbthQyQXlLmyQuJ0';
+                $doclink = uploadeToDrive($notice, $parent, $filename);
+            }
+
+            // Update document URL if available
+            if ($doclink !== null) {
+
+                $update_query = "UPDATE notice SET url = $1 WHERE noticeid = $2";
+
+                $update_result = pg_query_params($con, $update_query, [
+                    $doclink,
+                    $noticeid
+                ]);
+
+                if (!$update_result) {
+                    error_log("Notice document URL update failed for notice ID: " . $noticeid);
+                }
+            }
+
+            $cmdtuples = 1;
         } else {
-            // Insert without URL
-            $notice = "INSERT INTO notice (noticeid, refnumber, date, subject, issuedby, category, noticebody) VALUES ('$noticeid','$refnumber','$now','$noticesub','$associatenumber','$category','$noticebody')";
+
+            $cmdtuples = 0;
+            error_log("Notice insertion failed: " . pg_last_error($con));
         }
-        $result = pg_query($con, $notice);
-        $cmdtuples = pg_affected_rows($result);
     }
 }
 
