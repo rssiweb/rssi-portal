@@ -42,7 +42,7 @@ for ($i = 0; $i < 4; $i++) {
 }
 
 // Handle form submission for Admin
-if ($role == 'Admin') {
+if ($role == 'Admin' || $role == 'Offline Manager') {
     if ($_POST) {
         $noticeid = uniqid();
         $refnumber = $_POST['refnumber'];
@@ -111,7 +111,12 @@ if ($search_term) {
 }
 
 // Build the query
-$query = "SELECT * FROM notice WHERE 1=1 $academic_year_filter $search_filter ORDER BY date DESC";
+$query = "SELECT notice.*, rssimyaccount_members.fullname AS issuedby_name
+          FROM notice
+          LEFT JOIN rssimyaccount_members
+          ON notice.issuedby = rssimyaccount_members.associatenumber
+          WHERE 1=1 $academic_year_filter $search_filter
+          ORDER BY notice.date DESC";
 $result = pg_query($con, $query);
 
 if (!$result) {
@@ -260,7 +265,7 @@ $resultArr = pg_fetch_all($result);
                                     }
                                 </script>
                             <?php } ?>
-                            <?php if ($role == 'Admin') { ?>
+                            <?php if ($role == 'Admin' || $role == 'Offline Manager') { ?>
                                 <form autocomplete="off" name="ams" id="ams" action="ams.php" method="POST" enctype="multipart/form-data">
                                     <div class="form-group" style="display: inline-block;">
                                         <div class="col2" style="display: inline-block;">
@@ -421,10 +426,10 @@ $resultArr = pg_fetch_all($result);
                                             <th>Notice Id</th>
                                             <th>Ref. Number</th>
                                             <th>Category</th>
-                                            <th>Date</th>
                                             <th>Subject</th>
                                             <th>Details</th>
                                             <th>Document</th>
+                                            <th>Issued On</th>
                                         </tr>
                                     </thead>
                                     <tbody>
@@ -436,7 +441,6 @@ $resultArr = pg_fetch_all($result);
                                                     <td><?php echo htmlspecialchars($array['noticeid']); ?></td>
                                                     <td><?php echo htmlspecialchars($array['refnumber']); ?></td>
                                                     <td><?php echo htmlspecialchars($array['category']); ?></td>
-                                                    <td><?php echo @date("d/m/Y g:i a", strtotime($array['date'])); ?></td>
                                                     <td><?php echo htmlspecialchars($array['subject']); ?></td>
                                                     <td>
                                                         <form name="noticebody_<?php echo $array['noticeid']; ?>" action="#" method="POST" style="display: -webkit-inline-box;">
@@ -460,6 +464,10 @@ $resultArr = pg_fetch_all($result);
                                                     <?php } else { ?>
                                                         <td><a href="<?php echo htmlspecialchars($array['url']); ?>" target="_blank"><i class="bi bi-file-earmark-pdf" style="font-size: 16px; color:#777777" title="<?php echo htmlspecialchars($array['noticeid']); ?>"></i></a></td>
                                                     <?php } ?>
+                                                    </td>
+                                                    <td>
+                                                        <?php echo date("d/m/Y g:i a", strtotime($array['date'])); ?>
+                                                        <span class="text-muted">by <?php echo htmlspecialchars($array['issuedby_name'] ?? $array['issuedby']); ?></span>
                                                     </td>
                                                 </tr>
                                             <?php }
