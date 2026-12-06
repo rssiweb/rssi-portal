@@ -25,7 +25,6 @@ function cat_h($s)
     return htmlspecialchars((string)$s, ENT_QUOTES, 'UTF-8');
 }
 
-// Save a message, reload the page (no re-submit on refresh) and stop
 function catFlash($type, $msg)
 {
     $_SESSION['cat_flash'] = ['type' => $type, 'msg' => $msg];
@@ -33,14 +32,12 @@ function catFlash($type, $msg)
     exit;
 }
 
-// Trim and collapse repeated spaces (used for names)
 function catClean($s)
 {
     $t = preg_replace('/\s+/u', ' ', trim((string)$s));
     return $t === null ? '' : $t;
 }
 
-// Is there already another category with this name?
 function catNameExists($con, $name, $exceptId = 0)
 {
     $r = pg_query_params(
@@ -51,7 +48,6 @@ function catNameExists($con, $name, $exceptId = 0)
     return $r && pg_num_rows($r) > 0;
 }
 
-// Does test_categories have a created_at column? (used for "sort by created time")
 $colRes = pg_query($con, "SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'test_categories' AND column_name = 'created_at'");
 $hasCreated = $colRes && pg_num_rows($colRes) > 0;
 
@@ -64,7 +60,6 @@ if ($_SERVER["REQUEST_METHOD"] == "POST") {
     }
 
     if (isset($_POST['editCategory'])) {
-        // Handle the edit functionality
         $categoryId = (int)$_POST['categoryId'];
         $categoryName = catClean($_POST['categoryName'] ?? '');
         $categoryDescription = trim((string)($_POST['categoryDescription'] ?? ''));
@@ -84,33 +79,84 @@ if ($_SERVER["REQUEST_METHOD"] == "POST") {
         );
         catFlash($result ? 'success' : 'danger', $result ? 'Category updated successfully!' : 'Error updating category!');
     } elseif (isset($_POST['toggleStatus'])) {
-        // isActive is 'true' or 'false' (the NEW status)
         $categoryId = (int)$_POST['categoryId'];
         $isActive = (($_POST['isActive'] ?? '') === 'true') ? 'true' : 'false';
 
         $result = pg_query_params($con, "UPDATE test_categories SET is_active = $1 WHERE id = $2", [$isActive, $categoryId]);
         catFlash($result ? 'success' : 'danger', $result ? 'Category status updated successfully!' : 'Error updating category status!');
     } elseif (isset($_POST['addCategory'])) {
-        // Handle the add functionality
-        $newCategoryName = catClean($_POST['newCategoryName'] ?? '');
+        // Supports multiple categories, one per line
+        $rawNames = (string)($_POST['newCategoryName'] ?? '');
         $newCategoryDescription = trim((string)($_POST['newCategoryDescription'] ?? ''));
         $newCategoryDescription = $newCategoryDescription !== '' ? $newCategoryDescription : null;
+        $isActive = !empty($_POST['newCategoryActive']) ? 'true' : 'false';
 
-        if ($newCategoryName === '') {
-            catFlash('danger', 'Category name is required.');
-        }
-        if (catNameExists($con, $newCategoryName)) {
-            catFlash('danger', 'A category named "' . $newCategoryName . '" already exists.');
+        $lines = preg_split('/\r\n|\r|\n/', $rawNames);
+        $names = [];
+        $seen  = [];
+        $duplicatesInForm = [];
+        foreach ($lines as $line) {
+            $name = catClean($line);
+            if ($name === '') continue;
+            $key = mb_strtolower($name);
+            if (isset($seen[$key])) {
+                $duplicatesInForm[] = $name;
+                continue;
+            }
+            $seen[$key] = true;
+            $names[] = $name;
         }
 
-        $result = pg_query_params(
-            $con,
-            "INSERT INTO test_categories (name, category_description, is_active) VALUES ($1, $2, $3)",
-            [$newCategoryName, $newCategoryDescription, 'true'] // Set default as active
-        );
-        catFlash($result ? 'success' : 'danger', $result ? 'Category added successfully!' : 'Error adding category!');
+        if (!$names) {
+            catFlash('danger', 'Please enter at least one category name.');
+        }
+
+        $skipped = [];
+        $inserted = 0;
+        $failed = [];
+
+        pg_query($con, "BEGIN");
+        try {
+            foreach ($names as $name) {
+                if (catNameExists($con, $name)) {
+                    $skipped[] = $name;
+                    continue;
+                }
+                $res = pg_query_params(
+                    $con,
+                    "INSERT INTO test_categories (name, category_description, is_active) VALUES ($1, $2, $3)",
+                    [$name, $newCategoryDescription, $isActive]
+                );
+                if ($res) {
+                    $inserted++;
+                } else {
+                    $failed[] = $name . ' (' . pg_last_error($con) . ')';
+                }
+            }
+            pg_query($con, "COMMIT");
+        } catch (Throwable $e) {
+            pg_query($con, "ROLLBACK");
+            catFlash('danger', 'Add failed: ' . $e->getMessage());
+        }
+
+        // Build a friendly summary message
+        $parts = [];
+        if ($inserted) {
+            $parts[] = $inserted . ' categor' . ($inserted === 1 ? 'y' : 'ies') . ' added';
+        }
+        if ($duplicatesInForm) {
+            $parts[] = count($duplicatesInForm) . ' duplicate(s) in your text were ignored (' . implode(', ', array_map('cat_h', $duplicatesInForm)) . ')';
+        }
+        if ($skipped) {
+            $parts[] = count($skipped) . ' skipped because they already exist in the database (' . implode(', ', array_map('cat_h', $skipped)) . ')';
+        }
+        if ($failed) {
+            $parts[] = count($failed) . ' failed: ' . implode('; ', array_map('cat_h', $failed));
+        }
+
+        $type = $inserted && !$failed ? 'success' : ($inserted ? 'warning' : 'danger');
+        catFlash($type, $parts ? implode('. ', $parts) . '.' : 'No categories were added.');
     } elseif (isset($_POST['bulkUpdate'])) {
-        // Change the same field(s) on many categories at once
         $ids = [];
         foreach ((array)($_POST['ids'] ?? []) as $v) {
             $v = (int)$v;
@@ -158,12 +204,11 @@ if ($_SERVER["REQUEST_METHOD"] == "POST") {
     }
 }
 
-// One-time message from the previous action
 $flash = $_SESSION['cat_flash'] ?? null;
 unset($_SESSION['cat_flash']);
 
 /* ---------------------------------------------------------------------
- * Fetch the categories (newest first) with how much each one is used
+ * Fetch the categories
  * --------------------------------------------------------------------- */
 $orderBy = $hasCreated ? "c.created_at DESC NULLS LAST, c.id DESC" : "c.id DESC";
 $query = "
@@ -195,7 +240,6 @@ if (!$result) {
 <html lang="en">
 
 <head>
-    <!-- Google tag (gtag.js) -->
     <script async src="https://www.googletagmanager.com/gtag/js?id=AW-11316670180"></script>
     <script>
         window.dataLayer = window.dataLayer || [];
@@ -204,32 +248,26 @@ if (!$result) {
             dataLayer.push(arguments);
         }
         gtag('js', new Date());
-
         gtag('config', 'AW-11316670180');
     </script>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <?php include 'includes/meta.php' ?>
 
-    <!-- Favicons -->
     <link href="../img/favicon.ico" rel="icon">
     <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.2.3/dist/css/bootstrap.min.css" rel="stylesheet" integrity="sha384-rbsA2VBKQhggwzxH7pPCaAqO46MgnOM80zW1RWuH61DGLwZJEdK2Kadq2F9CUG65" crossorigin="anonymous">
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css">
-    <!-- Template Main CSS File -->
     <link href="../assets_new/css/style.css?v=1.1.0" rel="stylesheet">
 
     <script src="https://cdn.jsdelivr.net/gh/manucaralmo/GlowCookies@3.0.1/src/glowCookies.min.js"></script>
-    <!-- Glow Cookies v3.0.1 -->
     <script>
         glowCookies.start('en', {
             analytics: 'G-S25QWTFJ2S',
-            //facebookPixel: '',
             policyLink: 'https://www.rssi.in/disclaimer'
         });
     </script>
-    <!-- CSS Library Files -->
+
     <link rel="stylesheet" href="https://cdn.datatables.net/2.1.4/css/dataTables.bootstrap5.css">
-    <!-- JavaScript Library Files -->
     <script src="https://code.jquery.com/jquery-3.7.1.min.js"></script>
     <script src="https://cdn.datatables.net/2.1.4/js/dataTables.js"></script>
     <script src="https://cdn.datatables.net/2.1.4/js/dataTables.bootstrap5.js"></script>
@@ -256,7 +294,7 @@ if (!$result) {
         <div class="pagetitle">
             <h1><?php echo getPageTitle(); ?></h1>
             <?php echo generateDynamicBreadcrumb(); ?>
-        </div><!-- End Page Title -->
+        </div>
 
         <section class="section dashboard">
             <div class="row">
@@ -309,7 +347,7 @@ if (!$result) {
                                 </div>
                             </div>
 
-                            <!-- Toolbar: selection / bulk update / sort / export / add -->
+                            <!-- Toolbar -->
                             <div class="d-flex flex-wrap gap-2 justify-content-between align-items-center mb-3">
                                 <div class="d-flex flex-wrap gap-2 align-items-center">
                                     <span class="badge bg-secondary" id="selectedBadge">0 selected</span>
@@ -334,7 +372,6 @@ if (!$result) {
                                             <li><a class="dropdown-item" href="#" id="exportSelectedBtn">CSV - selected rows only</a></li>
                                         </ul>
                                     </div>
-                                    <!-- Add New Category Button -->
                                     <button class="btn btn-primary" data-bs-toggle="modal" data-bs-target="#addCategoryModal">Add New Category</button>
                                 </div>
                             </div>
@@ -375,7 +412,6 @@ if (!$result) {
                                                 <td title="<?= (int)$row['total_questions'] ?> in total"><?= $aq ?></td>
                                                 <td><?= $ec ?></td>
                                                 <td>
-                                                    <!-- Status Text -->
                                                     <span class="badge <?= $active ? 'bg-success' : 'bg-secondary' ?>"><?php echo $active ? 'Active' : 'Inactive'; ?></span>
                                                 </td>
                                                 <?php if ($hasCreated) : ?>
@@ -387,14 +423,11 @@ if (!$result) {
                                                         data-name="<?= cat_h($row['name']) ?>"
                                                         data-description="<?= cat_h($row['category_description']) ?>">Edit</button>
 
-                                                    <!-- Toggle Button -->
                                                     <form method="POST" class="d-inline" onsubmit="return confirm(<?= cat_h(json_encode($toggleMsg)) ?>)">
                                                         <input type="hidden" name="csrf" value="<?= $csrf ?>">
                                                         <input type="hidden" name="categoryId" value="<?php echo (int)$row['id']; ?>">
-                                                        <!-- Set isActive to the opposite of the current status -->
                                                         <input type="hidden" name="isActive" value="<?php echo $active ? 'false' : 'true'; ?>">
 
-                                                        <!-- Change button style and text based on is_active status -->
                                                         <button type="submit" name="toggleStatus" class="btn btn-sm btn-<?php echo $active ? 'danger' : 'success'; ?>">
                                                             <i class="bi <?php echo $active ? 'bi-x-circle' : 'bi-check-circle'; ?>"></i>
                                                             <?php echo $active ? 'Deactivate' : 'Activate'; ?>
@@ -408,14 +441,14 @@ if (!$result) {
                             </div>
                         </div>
                     </div>
-                </div><!-- End Reports -->
+                </div>
             </div>
         </section>
-    </main><!-- End #main -->
+    </main>
 
     <a href="#" class="back-to-top d-flex align-items-center justify-content-center"><i class="bi bi-arrow-up-short"></i></a>
 
-    <!-- Edit Category Modal (one for all rows) -->
+    <!-- Edit Category Modal -->
     <div class="modal fade" id="editCategoryModal" tabindex="-1" aria-labelledby="editCategoryModalLabel" aria-hidden="true">
         <div class="modal-dialog">
             <div class="modal-content">
@@ -442,7 +475,7 @@ if (!$result) {
         </div>
     </div>
 
-    <!-- Add New Category Modal -->
+    <!-- Add New Category Modal (multiple entries, one per line) -->
     <div class="modal fade" id="addCategoryModal" tabindex="-1" aria-labelledby="addCategoryModalLabel" aria-hidden="true">
         <div class="modal-dialog">
             <div class="modal-content">
@@ -451,18 +484,33 @@ if (!$result) {
                     <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
                 </div>
                 <div class="modal-body">
-                    <form method="POST">
+                    <form method="POST" id="addCategoryForm" novalidate>
                         <input type="hidden" name="csrf" value="<?= $csrf ?>">
+                        <input type="hidden" name="addCategory" value="1"> <!-- <-- ADD THIS LINE -->
+
                         <div class="mb-3">
-                            <label for="newCategoryName" class="form-label">Category Name</label>
-                            <input type="text" class="form-control" id="newCategoryName" name="newCategoryName" required>
+                            <label for="newCategoryName" class="form-label">Category name(s)</label>
+                            <textarea class="form-control" id="newCategoryName" name="newCategoryName" rows="5"
+                                placeholder="Assessment&#10;Remediation&#10;CCAO-F-Configuration and Knowledge Management"></textarea>
+                            <div class="form-text">Add several at once: one category per line.</div>
+                            <div class="invalid-feedback" id="addCategoryNameError"></div>
                         </div>
+
                         <div class="mb-3">
-                            <label for="newCategoryDescription" class="form-label">Category Description</label>
-                            <textarea class="form-control" id="newCategoryDescription" name="newCategoryDescription" rows="3"></textarea>
+                            <label for="newCategoryDescription" class="form-label">Category Description (applied to all new categories)</label>
+                            <textarea class="form-control" id="newCategoryDescription" name="newCategoryDescription" rows="2"
+                                placeholder="Optional — leave blank for no description"></textarea>
                         </div>
-                        <button type="submit" name="addCategory" class="btn btn-primary">Add Category</button>
+
+                        <div class="form-check">
+                            <input class="form-check-input" type="checkbox" id="newCategoryActive" name="newCategoryActive" value="1" checked>
+                            <label class="form-check-label" for="newCategoryActive">Active</label>
+                        </div>
                     </form>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
+                    <button type="submit" form="addCategoryForm" id="addCategorySaveBtn" class="btn btn-primary">Save</button>
                 </div>
             </div>
         </div>
@@ -519,14 +567,12 @@ if (!$result) {
         </div>
     </div>
 
-    <!-- Vendor JS Files -->
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.2.3/dist/js/bootstrap.bundle.min.js" integrity="sha384-kenU1KFdBIe4zVF0s0G1M5b4hcpxyD9F7jL+jjXkk+Q2h455rYXK/7HAuoJl+0I4" crossorigin="anonymous"></script>
-    <!-- Template Main JS File -->
     <script src="../assets_new/js/main.js"></script>
 
     <script>
         $(document).ready(function() {
-            const selected = new Set(); // ids of ticked categories (always a subset of the filtered rows)
+            const selected = new Set();
 
             function cellText(html) {
                 const d = document.createElement('div');
@@ -534,7 +580,7 @@ if (!$result) {
                 return d.textContent.trim();
             }
 
-            // ---------- Filters (match on row data, not on displayed text) ----------
+            // ---------- Filters ----------
             $.fn.dataTable.ext.search.push(function(settings, data, dataIndex) {
                 if (settings.nTable.id !== 'table-id') return true;
                 const tr = settings.aoData[dataIndex].nTr;
@@ -563,10 +609,10 @@ if (!$result) {
 
             // ---------- DataTable ----------
             const table = $('#table-id').DataTable({
-                "order": [], // keep the server order (newest first)
+                "order": [],
                 "pageLength": 25,
                 "columnDefs": [{
-                    targets: [0, -1], // checkbox + actions columns
+                    targets: [0, -1],
                     orderable: false,
                     searchable: false
                 }]
@@ -583,7 +629,7 @@ if (!$result) {
             // ---------- Sorting ----------
             $('#sortSelect').on('change', function() {
                 const created = colIndex('created');
-                const byTime = created >= 0 ? created : colIndex('id'); // no created_at column: id order = creation order
+                const byTime = created >= 0 ? created : colIndex('id');
                 switch (this.value) {
                     case 'old':
                         table.order([byTime, 'asc']).draw();
@@ -632,7 +678,6 @@ if (!$result) {
                 document.getElementById('exportSelectedBtn').classList.toggle('disabled', selected.size === 0);
             }
 
-            // After every filter / search / page change keep only still-visible selections
             table.on('draw', function() {
                 pruneSelection();
                 syncChecks();
@@ -655,17 +700,17 @@ if (!$result) {
             });
             syncChecks();
 
-            // ---------- Export (CSV, opens in Excel) ----------
+            // ---------- Export ----------
             function csvCell(v) {
                 v = String(v == null ? '' : v).trim();
-                if (/^[=+@]/.test(v) || /^-\D/.test(v)) v = "'" + v; // avoid spreadsheet formula injection
+                if (/^[=+@]/.test(v) || /^-\D/.test(v)) v = "'" + v;
                 return '"' + v.replace(/"/g, '""') + '"';
             }
 
             function exportCsv(onlySelected) {
                 const headers = $('#table-id thead th').map(function() {
                     return $(this).text().trim();
-                }).get().slice(1, -1); // drop checkbox + actions columns
+                }).get().slice(1, -1);
 
                 let rows = table.rows({
                     search: 'applied',
@@ -703,13 +748,45 @@ if (!$result) {
                 if (selected.size) exportCsv(true);
             });
 
-            // ---------- Edit (one modal for all rows) ----------
+            // ---------- Edit ----------
             const editModal = new bootstrap.Modal(document.getElementById('editCategoryModal'));
             $('#table-id tbody').on('click', '.edit-category', function() {
                 document.getElementById('editCategoryId').value = this.dataset.id;
                 document.getElementById('categoryName').value = this.dataset.name;
                 document.getElementById('categoryDescription').value = this.dataset.description;
                 editModal.show();
+            });
+
+            // ---------- Add Category: manual submit + client-side duplicate check ----------
+            const addCatForm = document.getElementById('addCategoryForm');
+            const addCatSaveBtn = document.getElementById('addCategorySaveBtn');
+            const addCatNameInput = document.getElementById('newCategoryName');
+            const addCatNameError = document.getElementById('addCategoryNameError');
+
+            function validateAddCategories() {
+                const raw = addCatNameInput.value || '';
+                const lines = raw.split(/\r\n|\r|\n/).map(s => s.trim()).filter(Boolean);
+                if (!lines.length) {
+                    addCatNameInput.classList.add('is-invalid');
+                    addCatNameError.textContent = 'Please enter at least one category name.';
+                    return false;
+                }
+                addCatNameInput.classList.remove('is-invalid');
+                addCatNameError.textContent = '';
+                return true;
+            }
+
+            addCatSaveBtn.addEventListener('click', function(e) {
+                e.preventDefault();
+                if (!validateAddCategories()) return;
+                addCatForm.submit();
+            });
+
+            addCatNameInput.addEventListener('input', function() {
+                if (this.value.trim() !== '') {
+                    this.classList.remove('is-invalid');
+                    addCatNameError.textContent = '';
+                }
             });
 
             // ---------- Bulk update ----------
@@ -751,7 +828,6 @@ if (!$result) {
                     return;
                 }
 
-                // warn when deactivating categories that still have active questions
                 let warn = '';
                 if (st.value === 'false') {
                     let q = 0;

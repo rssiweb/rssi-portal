@@ -707,14 +707,13 @@ foreach ($groups as $g) {
                 groupModal.show();
             });
 
-            document.querySelectorAll('.edit-group').forEach(btn => {
-                btn.addEventListener('click', function() {
-                    document.getElementById('groupId').value = this.dataset.id;
-                    document.getElementById('groupName').value = this.dataset.name;
-                    document.getElementById('groupActive').checked = this.dataset.active === 'true';
-                    setGroupMode(true);
-                    groupModal.show();
-                });
+            // Use event delegation for dynamically generated table rows
+            $('#groups-table').on('click', '.edit-group', function() {
+                document.getElementById('groupId').value = this.dataset.id;
+                document.getElementById('groupName').value = this.dataset.name;
+                document.getElementById('groupActive').checked = this.dataset.active === 'true';
+                setGroupMode(true);
+                groupModal.show();
             });
 
             // ---------- Master modal ----------
@@ -760,15 +759,14 @@ foreach ($groups as $g) {
                 masterModal.show();
             });
 
-            document.querySelectorAll('.edit-master').forEach(btn => {
-                btn.addEventListener('click', function() {
-                    document.getElementById('masterId').value = this.dataset.id;
-                    document.getElementById('masterName').value = this.dataset.name;
-                    document.getElementById('masterActive').checked = this.dataset.active === 'true';
-                    fillGroupSelect(this.dataset.groupId);
-                    setMasterMode(true);
-                    masterModal.show();
-                });
+            // Use event delegation for dynamically generated table rows
+            $('#masters-table').on('click', '.edit-master', function() {
+                document.getElementById('masterId').value = this.dataset.id;
+                document.getElementById('masterName').value = this.dataset.name;
+                document.getElementById('masterActive').checked = this.dataset.active === 'true';
+                fillGroupSelect(this.dataset.groupId);
+                setMasterMode(true);
+                masterModal.show();
             });
         });
     </script>
