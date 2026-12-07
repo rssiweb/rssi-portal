@@ -46,22 +46,53 @@ function isAllowedAccess()
  * Helper functions
  * ------------------------------------------------------------------ */
 
-function getPublicationRow($con, $exam_type, $academic_year)
+/**
+ * Location (office_locations.id) of the student, taken from the preferred
+ * branch on the student record. Returns null when the student is not found
+ * or has no branch set.
+ */
+function getStudentLocation($con, $student_id)
 {
     $res = pg_query_params(
         $con,
-        "SELECT publish_date, fee_check_enabled, fee_check_month
+        "SELECT preferredbranch FROM rssimyprofile_student WHERE student_id = $1",
+        [$student_id]
+    );
+    if (!$res || pg_num_rows($res) === 0) {
+        return null;
+    }
+    $branch = pg_fetch_assoc($res)['preferredbranch'] ?? null;
+    return ($branch !== null && $branch !== '' && (int)$branch > 0) ? (int)$branch : null;
+}
+
+/**
+ * Publication entry that applies to a student:
+ *  1. the entry scheduled for the student's own location, if there is one;
+ *  2. otherwise the entry scheduled for All Locations (location_id IS NULL).
+ * When the student's location is unknown, only the All Locations entry applies.
+ */
+function getPublicationRow($con, $exam_type, $academic_year, $location_id = null)
+{
+    $res = pg_query_params(
+        $con,
+        "SELECT publish_date, fee_check_enabled, fee_check_month, location_id
          FROM result_publication_dates
-         WHERE exam_type = $1 AND academic_year = $2",
-        [$exam_type, $academic_year]
+         WHERE exam_type = $1
+           AND academic_year = $2
+           AND (location_id = $3::int OR location_id IS NULL)
+         ORDER BY (location_id IS NULL) ASC
+         LIMIT 1",
+        [$exam_type, $academic_year, $location_id]
     );
     return ($res && pg_num_rows($res) > 0) ? pg_fetch_assoc($res) : null;
 }
 
 function getStudentInfoForDate($con, $studentId, $targetDate)
 {
-    // First try the history table
-    $query = "SELECT category_type, class
+    // Same rule as the monthly fee collection sheet: the plan comes from the
+    // history table only (type, class AND location). No fallback to the master
+    // record, so a month without an active plan contributes no fee.
+    $query = "SELECT category_type, class, location_id
               FROM student_category_history
               WHERE student_id = $1
                 AND is_valid = true
@@ -79,16 +110,7 @@ function getStudentInfoForDate($con, $studentId, $targetDate)
         return $row;
     }
 
-    // Fallback to the original student record
-    $originalResult = pg_query_params(
-        $con,
-        "SELECT type_of_admission AS category_type, class
-         FROM rssimyprofile_student
-         WHERE student_id = $1",
-        [$studentId]
-    );
-    $row = $originalResult ? pg_fetch_assoc($originalResult) : false;
-    return $row ?: ['category_type' => null, 'class' => null];
+    return ['category_type' => null, 'class' => null, 'location_id' => null];
 }
 
 function fetchTotal($con, $sql, $params)
@@ -208,10 +230,18 @@ function getStudentFeeDueStatus($con, $student_id, $feeCheckMonth = null, $count
         $loopMonthName = date('F', mktime(0, 0, 0, $m, 1));
         $loopMonthDate = sprintf('%04d-%02d-01', $loopYear, $m);
 
-        // Student type and class for that month
+        // Student type, class and location for that month (from the active plan)
         $info            = getStudentInfoForDate($con, $student_id, $loopMonthDate);
         $loopStudentType = $info['category_type'];
-        $loopClass       = $info['class'] ?? $student['class'];
+        $loopClass       = $info['class'];
+        $loopLocationId  = ($info['location_id'] !== null && $info['location_id'] !== '')
+            ? (int)$info['location_id']
+            : null;
+
+        // No active plan for this month -> no base fee (matches the collection sheet)
+        if ($loopStudentType === null || $loopClass === null) {
+            continue;
+        }
 
         // Admission fee applies in April or in the admission month
         $includeAdmission = ($m == 4) || ($loopYear == $doaYear && $m == $doaMonth);
@@ -224,9 +254,10 @@ function getStudentFeeDueStatus($con, $student_id, $feeCheckMonth = null, $count
              JOIN fee_categories fc ON fs.category_id = fc.id
              WHERE fs.class = $1
                AND fs.student_type = $2
+               AND fs.location_id IS NOT DISTINCT FROM $5::int
                AND $3::date BETWEEN fs.effective_from AND COALESCE(fs.effective_until, '9999-12-31')
                AND (fc.category_name <> 'Admission Fee' OR $4::boolean)",
-            [$loopClass, $loopStudentType, $loopMonthDate, $includeAdmission ? 'true' : 'false']
+            [$loopClass, $loopStudentType, $loopMonthDate, $includeAdmission ? 'true' : 'false', $loopLocationId]
         );
 
         // Student specific fees
@@ -334,8 +365,11 @@ if (isset($_GET['student_id'], $_GET['exam_type'], $_GET['academic_year'])) {
         exit;
     }
 
-    // Is the result published?
-    $publication      = getPublicationRow($con, $exam_type, $academic_year);
+    // Location of this student (decides which publication entry applies)
+    $student_location = getStudentLocation($con, $student_id);
+
+    // Is the result published for the student's location?
+    $publication      = getPublicationRow($con, $exam_type, $academic_year, $student_location);
     $result_published = $publication && time() >= strtotime($publication['publish_date']);
 
     if (!$result_published) {
