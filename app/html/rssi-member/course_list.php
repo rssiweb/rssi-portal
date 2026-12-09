@@ -288,29 +288,37 @@ $isMandatory = fn($c) => in_array(strtolower((string) ($c['is_mandatory'] ?? '')
             });
             apply();
 
-            document.querySelectorAll('.launch').forEach(link => {
-                link.addEventListener('click', event => {
-                    if (!window.Swal) return;
-                    event.preventDefault();
-                    const materials = link.dataset.materials;
-                    Swal.fire({
-                        title: 'Start the exam?',
-                        text: link.dataset.name + ': the exam will start now.' + (materials ? ' Have you gone through the study material?' : ' Do you want to continue?'),
-                        icon: 'question',
-                        confirmButtonText: materials ? 'Yes, start exam' : 'Start exam',
-                        confirmButtonColor: '#4f46e5',
-                        showDenyButton: !!materials,
-                        denyButtonText: 'Not yet, show material',
-                        denyButtonColor: '#6b7280',
-                        showCancelButton: true
-                    }).then(result => {
-                        if (result.isConfirmed) window.location.href = link.href;
-                        if (result.isDenied) bootstrap.Collapse.getOrCreateInstance(document.getElementById(materials), {
-                            toggle: false
-                        }).show();
-                    });
+            // Capture on window so this runs before any site-wide external-link handler
+            window.addEventListener('click', event => {
+                const link = event.target.closest && event.target.closest('.launch');
+                if (!link || !window.Swal) return;
+                if (link.dataset.confirmed) { // second pass after confirmation: let other handlers run
+                    delete link.dataset.confirmed;
+                    return;
+                }
+                event.preventDefault();
+                event.stopImmediatePropagation();
+                const materials = link.dataset.materials;
+                Swal.fire({
+                    title: 'Start the exam?',
+                    text: link.dataset.name + ': the exam will start now.' + (materials ? ' Have you gone through the study material?' : ' Do you want to continue?'),
+                    icon: 'question',
+                    confirmButtonText: materials ? 'Yes, start exam' : 'Start exam',
+                    confirmButtonColor: '#4f46e5',
+                    showDenyButton: !!materials,
+                    denyButtonText: 'Not yet, show material',
+                    denyButtonColor: '#6b7280',
+                    showCancelButton: true
+                }).then(result => {
+                    if (result.isConfirmed) {
+                        link.dataset.confirmed = '1';
+                        link.click(); // re-click so the site's usual external link alert and navigation still happen
+                    }
+                    if (result.isDenied) bootstrap.Collapse.getOrCreateInstance(document.getElementById(materials), {
+                        toggle: false
+                    }).show();
                 });
-            });
+            }, true);
 
             document.querySelectorAll('.external-score-form').forEach(form => {
                 form.addEventListener('submit', () => bootstrap.Modal.getOrCreateInstance(document.getElementById('myModal')).show());
