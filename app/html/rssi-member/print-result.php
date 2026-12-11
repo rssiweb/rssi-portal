@@ -148,100 +148,90 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET' && isset($_GET['student_id']) && isset(
                 $total_obtained_marks += $data['written_marks'] + $data['viva_marks'];
             }
 
-            // Calculate the attendance details for the specified period
+            // Attendance for the term (same rules as the attendance summary report)
             $attendance_query = "
                 WITH date_range AS (
-                    SELECT DISTINCT a.date AS attendance_date
-                    FROM attendance a
-                    WHERE a.date BETWEEN '$start_date' AND '$end_date'
+                    SELECT generate_series($2::date, $3::date, '1 day')::date AS attendance_date
                 ),
-                holidays AS (
-                    SELECT holiday_date FROM holidays 
-                    WHERE holiday_date BETWEEN '$start_date' AND '$end_date'
+                stu AS (
+                    SELECT student_id, category, doa, preferredbranch
+                    FROM rssimyprofile_student
+                    WHERE student_id = $1
                 ),
-                student_exceptions AS (
-                    SELECT 
-                        m.student_id,
-                        e.exception_date AS attendance_date
-                    FROM 
-                        student_class_days_exceptions e
-                    JOIN 
-                        student_exception_mapping m ON e.exception_id = m.exception_id
-                    WHERE 
-                        e.exception_date BETWEEN '$start_date' AND '$end_date'
-                        AND m.student_id = $1
-                ),
-                attendance_data AS (
+                day_status AS (
                     SELECT
-                        s.student_id,
-                        dr.attendance_date,
-                        COALESCE(
-                            CASE
-                                WHEN a.user_id IS NOT NULL THEN 'P' -- Present if attendance record exists
-                                WHEN h.holiday_date IS NOT NULL THEN NULL -- NULL for holidays (not counted)
-                                WHEN ex.attendance_date IS NOT NULL THEN NULL -- NULL for exceptions (not counted)
-                                WHEN a.user_id IS NULL
-                                    AND EXISTS (SELECT 1 FROM attendance att WHERE att.date = dr.attendance_date)
-                                    AND EXISTS (
-                                        SELECT 1 FROM student_class_days cw
-                                        WHERE cw.category = s.category
-                                        AND cw.effective_from <= dr.attendance_date
-                                        AND (cw.effective_to IS NULL OR cw.effective_to >= dr.attendance_date)
-                                        AND POSITION(TO_CHAR(dr.attendance_date, 'Dy') IN cw.class_days) > 0
-                                    )
-                                    AND s.doa <= dr.attendance_date
-                                    THEN 'A' -- Absent only if it's a class day and not holiday/exception
-                                ELSE NULL -- NULL for non-class days
-                            END
-                        ) AS attendance_status
-                    FROM date_range dr
-                    CROSS JOIN rssimyprofile_student s
-                    LEFT JOIN (
-                        SELECT DISTINCT user_id, date
-                        FROM attendance
-                    ) a ON s.student_id = a.user_id AND a.date = dr.attendance_date
-                    LEFT JOIN holidays h ON dr.attendance_date = h.holiday_date
-                    LEFT JOIN student_exceptions ex ON dr.attendance_date = ex.attendance_date AND s.student_id = ex.student_id
-                    WHERE s.student_id = $1
-                    AND dr.attendance_date >= s.doa
-                ),
-                first_attendance AS (
-                    SELECT MIN(attendance_date) AS first_attendance_date
-                    FROM attendance_data
+                        d.attendance_date,
+                        CASE
+                            -- Present: any punch-in that day
+                            WHEN EXISTS (
+                                SELECT 1 FROM attendance a
+                                WHERE TRIM(a.user_id::text) = TRIM(s.student_id::text)
+                                  AND a.punch_in::date = d.attendance_date
+                            ) THEN 'P'
+
+                            -- Holiday at the student's location
+                            WHEN EXISTS (
+                                SELECT 1 FROM holidays h
+                                JOIN office_locations ol ON ol.id = h.location
+                                WHERE h.holiday_date = d.attendance_date
+                                  AND ol.id::text = s.preferredbranch::text
+                            ) THEN NULL
+
+                            -- Student-specific exception
+                            WHEN EXISTS (
+                                SELECT 1 FROM student_class_days_exceptions e
+                                JOIN student_exception_mapping m ON e.exception_id = m.exception_id
+                                WHERE m.student_id = s.student_id
+                                  AND e.exception_date = d.attendance_date
+                            ) THEN NULL
+
+                            -- Scheduled class day (category + location + weekday),
+                            -- not in the future / not today before class start
+                            WHEN EXISTS (
+                                SELECT 1 FROM student_class_days cw
+                                JOIN office_locations ol ON ol.id = cw.location
+                                WHERE cw.category = s.category
+                                  AND ol.id::text = s.preferredbranch::text
+                                  AND cw.effective_from <= d.attendance_date
+                                  AND (cw.effective_to IS NULL OR cw.effective_to >= d.attendance_date)
+                                  AND LOWER(cw.class_days) LIKE '%' ||
+                                      (ARRAY['sun','mon','tue','wed','thu','fri','sat'])[EXTRACT(DOW FROM d.attendance_date)::int + 1]
+                                      || '%'
+                                  AND (
+                                      d.attendance_date < CURRENT_DATE
+                                      OR (d.attendance_date = CURRENT_DATE AND CURRENT_TIME >= cw.class_start_time)
+                                  )
+                            ) THEN 'A'
+
+                            ELSE NULL
+                        END AS attendance_status
+                    FROM date_range d
+                    CROSS JOIN stu s
+                    WHERE d.attendance_date >= s.doa
                 )
                 SELECT
-                    student_id,
-                    attendance_date,
-                    attendance_status,
-                    (SELECT COUNT(*) FROM (SELECT DISTINCT attendance_date FROM attendance_data WHERE attendance_status IS NOT NULL) AS subquery) AS total_classes,
-                    (SELECT COUNT(*) FROM (SELECT DISTINCT attendance_date FROM attendance_data WHERE attendance_status = 'P') AS subquery) AS attended_classes,
-                    CASE
-                        WHEN (SELECT COUNT(*) FROM (SELECT DISTINCT attendance_date FROM attendance_data WHERE attendance_status IS NOT NULL) AS subquery) = 0 THEN NULL
-                        ELSE CONCAT(
-                            ROUND(
-                                ((SELECT COUNT(*) FROM (SELECT DISTINCT attendance_date FROM attendance_data WHERE attendance_status = 'P') AS subquery) * 100.0) /
-                                (SELECT COUNT(*) FROM (SELECT DISTINCT attendance_date FROM attendance_data WHERE attendance_status IS NOT NULL) AS subquery), 2
-                            ),
-                            '%'
-                        )
-                    END AS attendance_percentage,
-                    (SELECT first_attendance_date FROM first_attendance) AS first_attendance_date
-                FROM attendance_data
-                ORDER BY attendance_date
+                    COUNT(*) FILTER (WHERE attendance_status IS NOT NULL) AS total_classes,
+                    COUNT(*) FILTER (WHERE attendance_status = 'P')      AS attended_classes,
+                    MIN(attendance_date) FILTER (WHERE attendance_status IS NOT NULL) AS first_attendance_date
+                FROM day_status
             ";
 
-            $attendance_result = pg_query_params($con, $attendance_query, [$student_id]);
+            $attendance_result = pg_query_params($con, $attendance_query, [$student_id, $start_date, $end_date]);
 
-            if ($attendance_result) {
-                $attendance_data = pg_fetch_assoc($attendance_result);  // Fetch a single row as an associative array
-                $average_attendance_percentage = $attendance_data['attendance_percentage'];
-                $first_attendance_date = $attendance_data['first_attendance_date'];
-                // Output attendance data for debugging
-                // echo "<pre>";
-                // print_r($attendance_data);
-                // echo "</pre>";
-            } else {
-                $average_attendance_percentage = "N/A";
+            $average_attendance_percentage = 'N/A';
+            // Fallback for the label: later of term start and admission date
+            $first_attendance_date = max($start_date, $student_details['doa'] ?? $start_date);
+
+            if ($attendance_result && ($attendance_data = pg_fetch_assoc($attendance_result))) {
+                $total_classes    = (int)$attendance_data['total_classes'];
+                $attended_classes = (int)$attendance_data['attended_classes'];
+
+                if ($total_classes > 0) {
+                    $average_attendance_percentage = number_format(($attended_classes * 100) / $total_classes, 2) . '%';
+                }
+                if (!empty($attendance_data['first_attendance_date'])) {
+                    $first_attendance_date = $attendance_data['first_attendance_date'];
+                }
             }
         } else {
             $no_records_found = true;
