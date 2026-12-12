@@ -17,6 +17,8 @@ $student_id = $_GET['student_id'] ?? '';
 $exam_type = $_GET['exam_type'] ?? '';
 $academic_year = $_GET['academic_year'] ?? '';
 $print = (isset($_GET["print"]) ? $_GET["print"] : "False") == "True";
+// Rank basis: 'location' (default) or 'all'
+$rank_scope = (($_GET['rank_scope'] ?? 'location') === 'all') ? 'all' : 'location';
 
 // Initialize flags
 $student_exists = false;
@@ -347,18 +349,38 @@ $class_category_data = pg_fetch_assoc($class_category_result);
 ?>
 <?php
 if ($class_category_data) {
-    // Step 1: Find grouped exam IDs for the exam type and academic year
-    $class_group_query = "
-    SELECT DISTINCT emd.exam_id
-    FROM exam_marks_data emd
-    JOIN exams e ON emd.exam_id = e.exam_id
-    WHERE e.exam_type = $1
-      AND e.academic_year = $2
-    GROUP BY emd.exam_id
-    HAVING COUNT(DISTINCT emd.class) > 1;
-    ";
+    $rank = 'N/A';
 
-    $class_group_result = pg_query_params($con, $class_group_query, [$exam_type, $academic_year]);
+    // Base parameters: $1 = exam type, $2 = academic year, ($3 = location when location-wise)
+    $baseParams = [$exam_type, $academic_year];
+    $locJoin    = '';
+    $locWhere   = '';
+
+    if ($rank_scope === 'location') {
+        $rank_location = $student_details['preferredbranch'] ?? null;
+        if ($rank_location === '') {
+            $rank_location = null;
+        }
+        $baseParams[] = $rank_location;
+        // Compare only with students of the same location
+        // (students with no location are compared with each other)
+        $locJoin  = "JOIN rssimyprofile_student rs ON rs.student_id = emd.student_id";
+        $locWhere = "AND rs.preferredbranch::text IS NOT DISTINCT FROM $3::text";
+    }
+    $n = count($baseParams);
+
+    // Step 1: grouped exam IDs (exams spanning more than one class)
+    $class_group_result = pg_query_params(
+        $con,
+        "SELECT DISTINCT emd.exam_id
+         FROM exam_marks_data emd
+         JOIN exams e ON emd.exam_id = e.exam_id
+         WHERE e.exam_type = $1
+           AND e.academic_year = $2
+         GROUP BY emd.exam_id
+         HAVING COUNT(DISTINCT emd.class) > 1",
+        [$exam_type, $academic_year]
+    );
 
     $grouped_exam_ids = [];
     if ($class_group_result) {
@@ -367,46 +389,40 @@ if ($class_category_data) {
         }
     }
 
-    $rank = 'N/A';
-
-    // Only proceed with grouped ranking if we found grouped exams
+    // Step 2: rank across grouped classes
     if (!empty($grouped_exam_ids)) {
-        // Step 2: Build dynamic placeholders for IN clause
         $placeholders = [];
         foreach ($grouped_exam_ids as $index => $id) {
-            $placeholders[] = '$' . ($index + 3);
+            $placeholders[] = '$' . ($n + $index + 1);
         }
         $placeholders_str = implode(',', $placeholders);
 
-        // Step 3: Create the query to fetch student ranks across grouped classes
         $class_group_query = "
-        SELECT emd.student_id, 
+        SELECT emd.student_id,
                ROUND(SUM(COALESCE(emd.written_marks, 0)) + SUM(COALESCE(emd.viva_marks, 0))) AS total_marks
         FROM exam_marks_data emd
         JOIN exams e ON emd.exam_id = e.exam_id
+        $locJoin
         WHERE e.exam_type = $1
           AND e.academic_year = $2
+          $locWhere
           AND emd.exam_id IN ($placeholders_str)
         GROUP BY emd.student_id
-        ORDER BY total_marks DESC;
-        ";
+        ORDER BY total_marks DESC";
 
-        // Merge parameters for pg_query_params
-        $params = array_merge([$exam_type, $academic_year], $grouped_exam_ids);
-
-        // Step 4: Execute the query
-        $class_group_result = pg_query_params($con, $class_group_query, $params);
+        $class_group_result = pg_query_params(
+            $con,
+            $class_group_query,
+            array_merge($baseParams, $grouped_exam_ids)
+        );
 
         if ($class_group_result) {
             $class_marks = [];
             while ($row = pg_fetch_assoc($class_group_result)) {
                 $class_marks[] = $row;
             }
-
-            // NEW: Calculate ranks with tie handling
             $class_marks = calculateRanksWithTies($class_marks);
 
-            // Find the rank of the specific student
             foreach ($class_marks as $student) {
                 if ($student['student_id'] == $student_id) {
                     $rank = $student['rank'];
@@ -416,32 +432,36 @@ if ($class_category_data) {
         }
     }
 
-    // If we didn't find the student in grouped classes or there were no grouped classes,
-    // calculate rank within their own class with tie handling
+    // Step 3: rank within the student's own class
     if ($rank === 'N/A') {
+        $sidPh = '$' . ($n + 1);
+
         $individual_class_query = "
-        SELECT emd.student_id, 
-            ROUND(SUM(COALESCE(emd.written_marks, 0)) + SUM(COALESCE(emd.viva_marks, 0))) AS total_marks
+        SELECT emd.student_id,
+               ROUND(SUM(COALESCE(emd.written_marks, 0)) + SUM(COALESCE(emd.viva_marks, 0))) AS total_marks
         FROM exam_marks_data emd
         JOIN exams e ON emd.exam_id = e.exam_id
+        $locJoin
         WHERE e.exam_type = $1
-        AND e.academic_year = $2
-        AND emd.class = (
-            SELECT emd2.class 
-            FROM exam_marks_data emd2
-            JOIN exams e2 ON emd2.exam_id = e2.exam_id 
-            WHERE emd2.student_id = $3 AND e2.exam_type = $1 AND e2.academic_year = $2
-            ORDER BY emd2.id DESC 
-            LIMIT 1
-        )
+          AND e.academic_year = $2
+          $locWhere
+          AND emd.class = (
+              SELECT emd2.class
+              FROM exam_marks_data emd2
+              JOIN exams e2 ON emd2.exam_id = e2.exam_id
+              WHERE emd2.student_id = $sidPh
+                AND e2.exam_type = $1
+                AND e2.academic_year = $2
+              ORDER BY emd2.id DESC
+              LIMIT 1
+          )
         GROUP BY emd.student_id
-        ORDER BY total_marks DESC;
-        ";
+        ORDER BY total_marks DESC";
 
         $individual_class_result = pg_query_params(
             $con,
             $individual_class_query,
-            [$exam_type, $academic_year, $student_id]
+            array_merge($baseParams, [$student_id])
         );
 
         if ($individual_class_result) {
@@ -449,8 +469,6 @@ if ($class_category_data) {
             while ($row = pg_fetch_assoc($individual_class_result)) {
                 $class_marks[] = $row;
             }
-
-            // NEW: Calculate ranks with tie handling
             $class_marks = calculateRanksWithTies($class_marks);
 
             foreach ($class_marks as $student) {
@@ -497,6 +515,15 @@ function calculateRanksWithTies($students)
     }
 
     return $ranked_students;
+}
+?>
+<?php
+$branch_name = '';
+if (!empty($student_details['preferredbranch'])) {
+    $bn = pg_query_params($con, "SELECT name FROM office_locations WHERE id = $1", [$student_details['preferredbranch']]);
+    if ($bn && pg_num_rows($bn) > 0) {
+        $branch_name = pg_fetch_assoc($bn)['name'];
+    }
 }
 ?>
 
@@ -617,6 +644,10 @@ function calculateRanksWithTies($students)
                         <?php } else { ?>
                             <option hidden selected><?php echo $academic_year ?></option>
                         <?php } ?>
+                    </select>
+                    <select name="rank_scope" class="form-control" style="width: max-content; display: inline-block;">
+                        <option value="location" <?php echo $rank_scope === 'location' ? 'selected' : ''; ?>>Rank: Location-wise</option>
+                        <option value="all" <?php echo $rank_scope === 'all' ? 'selected' : ''; ?>>Rank: All locations</option>
                     </select>
                     <div class="col topbutton" style="display: inline-block;">
                         <button type="submit" name="search_by_id" class="btn btn-success btn-sm" style="outline: none;">
@@ -816,14 +847,15 @@ function calculateRanksWithTies($students)
                             <td>DATE OF BIRTH</td>
                             <th><?php echo date("d/m/Y", strtotime($student_details['dateofbirth'])) ?></th>
                         </tr>
+                        <tr>
+                            <th><?php echo $exam_type ?>&nbsp;Exam&nbsp; <?php echo $academic_year ?></td>
+                            <td></td>
+                            <td>BRANCH</td>
+                            <th><?php echo htmlspecialchars($branch_name); ?></th>
+                        </tr>
                     </tbody>
                 </table>
-                <table>
-                    <tr>
-                        <td style="text-align:center;"><b><?php echo $exam_type ?>&nbsp;Exam&nbsp; <?php echo $academic_year ?></b></td>
-                    </tr>
-                </table>
-                <br>
+                <!-- <br> -->
                 <table class="table" border="1" align="center" style="width: 100%;">
                     <tr>
                         <th>Subject</th>
@@ -911,7 +943,7 @@ function calculateRanksWithTies($students)
                                                 <th><?php echo strtoupper($passOrFail) ?></th>
                                             </tr>
                                             <tr>
-                                                <td>Overall ranking</td>
+                                                <td>Class Rank<?php echo $rank_scope === 'all' ? ' (All Branches)' : ''; ?></td>
                                                 <?php
                                                 function addOrdinalSuffix($number)
                                                 {
