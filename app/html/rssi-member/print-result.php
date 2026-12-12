@@ -616,6 +616,31 @@ if (!empty($student_details['preferredbranch'])) {
             width: 100%;
             border-top: 1px solid #ccc;
         }
+
+        .hpc-heading-row td {
+            background-color: #e0e0e0 !important;
+            padding: 2px 8px !important;
+            /* thin ribbon */
+            line-height: 1.2;
+            border-top: none !important;
+            -webkit-print-color-adjust: exact;
+            print-color-adjust: exact;
+        }
+
+        .hpc-heading-row h3 {
+            margin: 0;
+            font-size: 16px;
+            /* smaller text keeps the band slim */
+            font-weight: 700;
+            letter-spacing: 0.5px;
+        }
+
+        .hpc-spacer-row td {
+            height: 12px;
+            /* gap below the ribbon */
+            padding: 0 !important;
+            border-top: none !important;
+        }
     </style>
     <script src="//cdnjs.cloudflare.com/ajax/libs/jquery/3.2.1/jquery.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@3.3.7/dist/js/bootstrap.min.js" integrity="sha384-Tc5IQib027qvyjSMfHjOMaLkfuWVxZxUPnCJA7l2mCWNIpG9mGCD8wGNIcPD7Txa" crossorigin="anonymous"></script>
@@ -830,10 +855,13 @@ if (!empty($student_details['preferredbranch'])) {
                         </tr>
                     </thead>
                     <tbody>
-                        <tr>
+                        <tr class="hpc-heading-row">
                             <td colspan="4">
-                                <h3 style="text-align:center;margin-top: 10px;font-family: 'Cinzel', serif;">Report card</h3>
+                                <h3 class="text-center">Holistic Progress Card (HPC)</h3>
                             </td>
+                        </tr>
+                        <tr class="hpc-spacer-row">
+                            <td colspan="4"></td>
                         </tr>
                         <tr>
                             <td>STUDENT ID</td>
