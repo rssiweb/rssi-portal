@@ -58,7 +58,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET' && isset($_GET['student_id']) && isset(
         $student_details = pg_fetch_assoc($student_result);
         $student_exists = true;
 
-        // Fetch exam details and marks
+        // Fetch exam details and marks.
+        // Attendance status for the written / viva dates follows the same rules
+        // as the attendance summary report.
         $marks_query = "
         SELECT 
             exam_marks_data.exam_id, 
@@ -72,48 +74,79 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET' && isset($_GET['student_id']) && isset(
             student.doa, 
             student.dateofbirth, 
             student.photourl,
-            CASE
-                WHEN attendance_written.attendance_status IS NULL 
-                    AND student.doa <= exams.exam_date_written 
-                    AND NOT EXISTS (
-                        SELECT 1 
-                        FROM reexamination 
-                        WHERE reexamination.student_id = exam_marks_data.student_id 
-                        AND reexamination.date = exams.exam_date_written
-                    ) THEN 'A'
-                ELSE attendance_written.attendance_status
-            END AS written_attendance_status,
-            CASE
-                WHEN attendance_viva.attendance_status IS NULL 
-                    AND student.doa <= exams.exam_date_viva 
-                    AND NOT EXISTS (
-                        SELECT 1 
-                        FROM reexamination 
-                        WHERE reexamination.student_id = exam_marks_data.student_id 
-                        AND reexamination.date = exams.exam_date_viva
-                    ) THEN 'A'
-                ELSE attendance_viva.attendance_status
-            END AS viva_attendance_status
+            att.written_attendance_status,
+            att.viva_attendance_status
         FROM exam_marks_data
         JOIN exams ON exam_marks_data.exam_id = exams.exam_id
-        LEFT JOIN (
-            SELECT user_id, date, 'P' AS attendance_status
-            FROM attendance
-            GROUP BY user_id, date
-        ) AS attendance_written
-        ON exam_marks_data.student_id = attendance_written.user_id 
-        AND exams.exam_date_written = attendance_written.date
-        LEFT JOIN (
-            SELECT user_id, date, 'P' AS attendance_status
-            FROM attendance
-            GROUP BY user_id, date
-        ) AS attendance_viva
-        ON exam_marks_data.student_id = attendance_viva.user_id 
-        AND exams.exam_date_viva = attendance_viva.date
         JOIN rssimyprofile_student student ON exam_marks_data.student_id = student.student_id
+        LEFT JOIN LATERAL (
+            SELECT
+                MAX(s.status) FILTER (WHERE d.kind = 'W') AS written_attendance_status,
+                MAX(s.status) FILTER (WHERE d.kind = 'V') AS viva_attendance_status
+            FROM (VALUES
+                    ('W', exams.exam_date_written::date),
+                    ('V', exams.exam_date_viva::date)
+                 ) AS d(kind, dt)
+            CROSS JOIN LATERAL (
+                SELECT CASE
+                    -- No date, or before admission: no status
+                    WHEN d.dt IS NULL OR d.dt < student.doa THEN NULL
+
+                    -- Present: any punch-in on that day
+                    WHEN EXISTS (
+                        SELECT 1 FROM attendance a
+                        WHERE TRIM(a.user_id::text) = TRIM(student.student_id::text)
+                          AND a.punch_in::date = d.dt
+                    ) THEN 'P'
+
+                    -- Holiday at the student's location
+                    WHEN EXISTS (
+                        SELECT 1 FROM holidays h
+                        JOIN office_locations ol ON ol.id = h.location
+                        WHERE h.holiday_date = d.dt
+                          AND ol.id::text = student.preferredbranch::text
+                    ) THEN NULL
+
+                    -- Student-specific class-day exception
+                    WHEN EXISTS (
+                        SELECT 1 FROM student_class_days_exceptions e
+                        JOIN student_exception_mapping m ON e.exception_id = m.exception_id
+                        WHERE m.student_id = student.student_id
+                          AND e.exception_date = d.dt
+                    ) THEN NULL
+
+                    -- Re-examination scheduled: never absent
+                    WHEN EXISTS (
+                        SELECT 1 FROM reexamination r
+                        WHERE r.student_id = exam_marks_data.student_id
+                          AND r.date = d.dt
+                    ) THEN NULL
+
+                    -- Scheduled class day (category + location + weekday),
+                    -- not in the future / not today before class start
+                    WHEN EXISTS (
+                        SELECT 1 FROM student_class_days cw
+                        JOIN office_locations ol ON ol.id = cw.location
+                        WHERE cw.category = student.category
+                          AND ol.id::text = student.preferredbranch::text
+                          AND cw.effective_from <= d.dt
+                          AND (cw.effective_to IS NULL OR cw.effective_to >= d.dt)
+                          AND LOWER(cw.class_days) LIKE '%' ||
+                              (ARRAY['sun','mon','tue','wed','thu','fri','sat'])[EXTRACT(DOW FROM d.dt)::int + 1]
+                              || '%'
+                          AND (
+                              d.dt < CURRENT_DATE
+                              OR (d.dt = CURRENT_DATE AND CURRENT_TIME >= cw.class_start_time)
+                          )
+                    ) THEN 'A'
+
+                    ELSE NULL
+                END AS status
+            ) s
+        ) att ON true
         WHERE exam_marks_data.student_id = $1 
-        AND exams.exam_type = $2 
-        AND exams.academic_year = $3";
+          AND exams.exam_type = $2 
+          AND exams.academic_year = $3";
         $marks_result = pg_query_params($con, $marks_query, [$student_id, $exam_type, $academic_year]);
 
         // Process and arrange marks data according to subject sequence
