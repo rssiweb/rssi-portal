@@ -260,6 +260,7 @@ if ($is_search) {
                 );
                 if ($bn && pg_num_rows($bn) > 0) {
                     $branch_name = pg_fetch_assoc($bn)['name'];
+                    $branch_id   = $student_details['preferredbranch'];
                 }
             }
 
@@ -585,7 +586,7 @@ if ($is_search) {
 }
 
 // Rank text: top 3 with 75% or more get a rank, everyone else prints NA
-$rank_display = 'NA';
+$rank_display = 'Not Secured';
 if (
     $show_rank === 'yes'
     && isset($percentage)
@@ -807,7 +808,7 @@ $page_title = ($student_id === '' || $exam_type === '' || $academic_year === '')
                 . "&academic_year=" . urlencode($academic_year);
         ?>
 
-            <table class="table" border="0">
+            <table class="table" style="margin-bottom: 0px;" border="0">
                 <thead>
                     <tr>
                         <td colspan="4">
@@ -852,13 +853,19 @@ $page_title = ($student_id === '' || $exam_type === '' || $academic_year === '')
                         <th><?php echo e(fmtDate($student_details['dateofbirth'] ?? '')); ?></th>
                     </tr>
                     <tr>
-                        <th><?php echo e($exam_type); ?>&nbsp;Exam&nbsp;<?php echo e($academic_year); ?></th>
+                        <td></td>
                         <td></td>
                         <td>BRANCH</td>
-                        <th><?php echo e($branch_name); ?></th>
+                        <th><?php echo e($branch_id . '-' . $branch_name); ?></th>
                     </tr>
                 </tbody>
             </table>
+            <table style="border: 0; border-collapse: collapse;">
+                <tr>
+                    <th style="text-align:center;"><?php echo $exam_type ?>&nbsp;Exam&nbsp; <?php echo $academic_year ?></th>
+                </tr>
+            </table>
+            <br>
 
             <table class="table" border="1" align="center" style="width: 100%;">
                 <tr>
@@ -930,7 +937,11 @@ $page_title = ($student_id === '' || $exam_type === '' || $academic_year === '')
                                     <?php if ($show_rank === 'yes') { ?>
                                         <tr>
                                             <td>Class Rank</td>
-                                            <th><?php echo e($rank_display); ?></th>
+                                            <?php if (!empty($rank_display) && $rank_display !== 'Not Secured') { ?>
+                                                <th><?php echo e($rank_display); ?></th>
+                                            <?php } else { ?>
+                                                <td><?php echo e($rank_display); ?></td>
+                                            <?php } ?>
                                         </tr>
                                     <?php } ?>
                                     <tr>
@@ -984,12 +995,17 @@ $page_title = ($student_id === '' || $exam_type === '' || $academic_year === '')
                     }
                 }
             ?>
-                <div style="margin-top: 10px; font-size: 12px; color: #666;">
-                    <strong>Grading Scale:</strong>
-                    <?php echo e(implode(' | ', $range_texts)); ?>
-                </div>
+                <table style="margin-top: 10px; border: 0; border-collapse: collapse; width: 45%;">
+                    <tr>
+                        <td colspan="2">
+                            <div style="margin-top: 10px; font-size: 12px; color: #666;">
+                                <strong>Grading Scale:</strong>
+                                <?php echo e(implode(' | ', $range_texts)); ?>
+                            </div>
+                        </td>
+                    </tr>
+                </table>
             <?php } ?>
-
             <div class="report-footer visible-print-block" style="text-align: right;">
                 <p>A - Absent denotes that the student was absent during the exam for that particular subject.</p>
             </div>
