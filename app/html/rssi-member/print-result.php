@@ -586,7 +586,7 @@ if ($is_search) {
 }
 
 // Rank display logic: only show rank if it's 1st, 2nd, or 3rd and percentage >= 75
-$rank_display = '-';
+$rank_display = '***';
 if (
     $show_rank === 'yes'
     && isset($percentage)
@@ -937,7 +937,11 @@ $page_title = ($student_id === '' || $exam_type === '' || $academic_year === '')
                                     <?php if ($show_rank === 'yes') { ?>
                                         <tr>
                                             <td>Class Rank</td>
-                                            <th><?php echo e($rank_display); ?></th>
+                                            <?php if (in_array($rank_display, ['1st', '2nd', '3rd'], true)) { ?>
+                                                <th><?php echo e($rank_display); ?></th>
+                                            <?php } else { ?>
+                                                <td><?php echo e($rank_display); ?></td>
+                                            <?php } ?>
                                         </tr>
                                     <?php } ?>
                                     <tr>
