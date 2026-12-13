@@ -586,7 +586,7 @@ if ($is_search) {
 }
 
 // Rank display logic: only show rank if it's 1st, 2nd, or 3rd and percentage >= 75
-$rank_display = null;
+$rank_display = '-';
 if (
     $show_rank === 'yes'
     && isset($percentage)
