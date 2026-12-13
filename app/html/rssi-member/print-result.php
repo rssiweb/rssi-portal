@@ -585,8 +585,8 @@ if ($is_search) {
     }
 }
 
-// Rank text: top 3 with 75% or more get a rank, everyone else prints NA
-$rank_display = 'Not Secured';
+// Rank display logic: only show rank if it's 1st, 2nd, or 3rd and percentage >= 75
+$rank_display = null;
 if (
     $show_rank === 'yes'
     && isset($percentage)
@@ -937,11 +937,7 @@ $page_title = ($student_id === '' || $exam_type === '' || $academic_year === '')
                                     <?php if ($show_rank === 'yes') { ?>
                                         <tr>
                                             <td>Class Rank</td>
-                                            <?php if (!empty($rank_display) && $rank_display !== 'Not Secured') { ?>
-                                                <th><?php echo e($rank_display); ?></th>
-                                            <?php } else { ?>
-                                                <td><?php echo e($rank_display); ?></td>
-                                            <?php } ?>
+                                            <th><?php echo e($rank_display); ?></th>
                                         </tr>
                                     <?php } ?>
                                     <tr>
