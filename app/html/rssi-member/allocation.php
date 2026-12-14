@@ -21,6 +21,12 @@ $endDate = isset($_GET['end_date']) ? $_GET['end_date'] : '';
 // Get the user-provided start and end months
 $startMonth = isset($_GET['start_month']) ? $_GET['start_month'] : '';
 $endMonth = isset($_GET['end_month']) ? $_GET['end_month'] : '';
+// Accept only YYYY-MM; anything else is treated as not selected
+if (!preg_match('/^\d{4}-(0[1-9]|1[0-2])$/', $startMonth)) $startMonth = '';
+if (!preg_match('/^\d{4}-(0[1-9]|1[0-2])$/', $endMonth)) $endMonth = '';
+if ($startMonth !== '' && $endMonth !== '' && $startMonth > $endMonth) {
+    [$startMonth, $endMonth] = [$endMonth, $startMonth];
+}
 
 // Fetch teacher names for selected IDs (for prepopulation)
 $teachers = [];
@@ -49,6 +55,9 @@ if (!empty($selectedTeachers)) {
 // Only process data if both start and end months are selected
 $showData = !empty($startMonth) && !empty($endMonth);
 
+// 4-month breakdown (Apr-Jul, Aug-Nov, Dec-Mar) inside the selected range
+$breakdown = isset($_GET['breakdown']) && $_GET['breakdown'] === '1';
+
 if ($showData) {
     // Extract year and month for SQL query
     list($startYear, $startMonthNum) = explode('-', $startMonth);
@@ -74,152 +83,109 @@ if ($showData) {
         $teacherCondition = "AND m.associatenumber IN ('$teacherList')";
     }
 
-    // Generate the date range dynamically in SQL
+    // Attendance logic aligned with the monthly attendance page:
+    //  - a day is SCHEDULED when the schedule in force on that date has a reporting time
+    //    and the day is not a holiday for the member's location (unless a workday exception applies)
+    //  - the schedule in force = the latest associate_schedule_v2 row for that weekday that has
+    //    started on/before the date and not ended (so schedule changes inside the range are respected);
+    //    dates before the associate's first schedule use that first schedule
+    //  - only completed days are counted (today is excluded)
     $query = "
-    WITH date_range AS (
+WITH date_range AS (
     SELECT generate_series(
-        DATE '$startYear-$startMonthNum-01',
-        DATE '$endYear-$endMonthNum-01' + INTERVAL '1 month' - INTERVAL '1 day',
+        '$startDate'::date,
+        LEAST('$endDate'::date, CURRENT_DATE - 1),
         INTERVAL '1 day'
     )::date AS attendance_date
 ),
 
--- 1. Holidays and workday exceptions as simple sets
 holiday_set AS (
-    SELECT holiday_date, location
-    FROM holidays
-    WHERE is_flexi = false
+    SELECT holiday_date, location FROM holidays WHERE is_flexi = false
 ),
 workday_exc AS (
-    SELECT exception_date, location_id
-    FROM workday_exceptions
-    WHERE is_workday = TRUE
+    SELECT exception_date, location_id FROM workday_exceptions WHERE is_workday = TRUE
 ),
 
--- Calendar: days minus holidays, plus workday exceptions
-calendar AS (
-    SELECT d.attendance_date
-    FROM date_range d
-),
-
--- Total Sundays
 total_sundays AS (
-    SELECT COUNT(*) AS cnt
-    FROM date_range
-    WHERE EXTRACT(DOW FROM attendance_date) = 0
+    SELECT COUNT(*) AS cnt FROM date_range WHERE EXTRACT(DOW FROM attendance_date) = 0
 ),
 
--- 2. Members filtered ONCE
+-- 1. Members filtered ONCE
 members AS (
     SELECT
-        m.associatenumber,
-        m.filterstatus,
-        m.fullname,
-        m.engagement,
-        m.phone,
-        m.doj,
-        m.effectivedate,
-        m.depb,
-        COALESCE(substring(m.class FROM '^[^-]+'), NULL) AS mode
+        m.associatenumber, m.filterstatus, m.fullname, m.engagement, m.phone,
+        m.doj, m.effectivedate, m.depb
     FROM rssimyaccount_members m
-    -- WHERE m.grade <> 'D'
-    WHERE 1=1
-      AND DATE_TRUNC('month', TO_DATE('$startMonth','YYYY-MM'))::date
+    WHERE DATE_TRUNC('month', TO_DATE('$startMonth','YYYY-MM'))::date
           <= COALESCE(DATE_TRUNC('month', m.effectivedate)::date, NOW())
       AND DATE_TRUNC('month', TO_DATE('$endMonth','YYYY-MM'))::date
           >= DATE_TRUNC('month', m.doj)::date
       AND m.doj <= '$endDate'::date
       $engagementCondition
       $teacherCondition
-      " . ($role !== 'Admin' ? "AND m.associatenumber = '$associatenumber'" : "") . "
+      " . ($role !== 'Admin' ? "AND m.associatenumber = '" . pg_escape_string($con, $associatenumber) . "'" : "") . "
 ),
 
--- 3. Schedule: one row per (associate, workday) = latest as of month end
-sched_current AS (
-    SELECT DISTINCT ON (s.associate_number, s.workday)
-        s.associate_number,
-        s.workday,
-        CASE s.workday
-            WHEN 'Mon' THEN 1 WHEN 'Tue' THEN 2 WHEN 'Wed' THEN 3
-            WHEN 'Thu' THEN 4 WHEN 'Fri' THEN 5 WHEN 'Sat' THEN 6
-            WHEN 'Sun' THEN 0
-        END AS dow,
-        s.start_date,
-        s.end_date,
-        s.reporting_time,
-        s.exit_time
-    FROM associate_schedule_v2 s
-    WHERE s.start_date <= '$endDate'::date
-      AND (s.end_date IS NULL OR s.end_date >= '$startDate'::date)
-    ORDER BY s.associate_number, s.workday, s.start_date DESC
-),
-
--- 4. Workdays per member (merged employee + others)
-member_workdays AS (
+-- 2. Member x day grid, limited to the member's own active window (DOJ .. effective date)
+grid AS (
     SELECT
-        m.associatenumber,
-        COUNT(c.attendance_date) AS workdays,
-        MIN(c.attendance_date)   AS start_date,
-        MAX(c.attendance_date)   AS end_date
+        m.associatenumber, m.fullname, m.engagement, m.phone, m.doj, m.depb,
+        d.attendance_date,
+        CASE EXTRACT(DOW FROM d.attendance_date)
+            WHEN 1 THEN 'Mon' WHEN 2 THEN 'Tue' WHEN 3 THEN 'Wed'
+            WHEN 4 THEN 'Thu' WHEN 5 THEN 'Fri' WHEN 6 THEN 'Sat'
+            WHEN 0 THEN 'Sun' END AS wd
     FROM members m
-    JOIN calendar c
-      ON c.attendance_date BETWEEN
-            GREATEST(DATE_TRUNC('month', c.attendance_date), m.doj)
-        AND LEAST(
-                CASE WHEN DATE_TRUNC('month', c.attendance_date) = DATE_TRUNC('month', CURRENT_DATE)
-                     THEN CURRENT_DATE
-                     ELSE (DATE_TRUNC('month', c.attendance_date) + INTERVAL '1 month - 1 day')::date
-                END,
-                COALESCE(m.effectivedate,
-                         (DATE_TRUNC('month', c.attendance_date) + INTERVAL '1 month - 1 day')::date)
-            )
-    JOIN sched_current sc
-      ON sc.associate_number = m.associatenumber
-     AND sc.dow = EXTRACT(DOW FROM c.attendance_date)::int
-     AND sc.start_date <= c.attendance_date
-     AND (sc.end_date IS NULL OR sc.end_date >= c.attendance_date)
-    WHERE
-        -- Not a holiday for this member's location
-        NOT EXISTS (
-            SELECT 1
-            FROM holiday_set h
-            WHERE h.holiday_date = c.attendance_date
-              AND (
-                  h.location IS NULL
-                  OR h.location = m.depb
-              )
-        )
-        -- OR the date is force-enabled by a workday exception for this member's location
-        OR EXISTS (
-            SELECT 1
-            FROM workday_exc w
-            WHERE w.exception_date = c.attendance_date
-              AND (
-                  w.location_id IS NULL
-                  OR w.location_id = m.depb
-              )
-        )
-    GROUP BY m.associatenumber
+    JOIN date_range d
+      ON d.attendance_date >= m.doj
+     AND d.attendance_date <= COALESCE(m.effectivedate, d.attendance_date)
+),
+
+-- 3. All schedule rows of the selected members
+sched_all AS (
+    SELECT s.associate_number, s.workday, s.start_date, s.end_date, s.reporting_time, s.exit_time
+    FROM associate_schedule_v2 s
+    WHERE s.associate_number IN (SELECT associatenumber FROM members)
+),
+
+-- first schedule version per associate (used for dates before any schedule existed)
+first_ver AS (
+    SELECT associate_number, MIN(start_date) AS fv
+    FROM sched_all
+    GROUP BY associate_number
+),
+
+-- 4. Schedule in force on EACH date (latest version for that weekday);
+--    dates before the first schedule use the first schedule, so the whole range is covered
+day_sched AS (
+    SELECT DISTINCT ON (g.associatenumber, g.attendance_date)
+        g.associatenumber, g.attendance_date, s.reporting_time, s.exit_time
+    FROM grid g
+    JOIN first_ver f ON f.associate_number = g.associatenumber
+    JOIN sched_all s
+      ON s.associate_number = g.associatenumber
+     AND s.workday = g.wd
+     AND (
+           (s.start_date <= g.attendance_date
+            AND (s.end_date IS NULL OR s.end_date >= g.attendance_date))
+        OR (g.attendance_date < f.fv AND s.start_date = f.fv)
+     )
+    ORDER BY g.associatenumber, g.attendance_date, s.start_date DESC
 ),
 
 -- 5. Holiday dates string per member
 holiday_dates AS (
-    SELECT
-        m.associatenumber,
-        STRING_AGG(h.holiday_date::text, ', ') AS holiday_dates
+    SELECT m.associatenumber, STRING_AGG(h.holiday_date::text, ', ') AS holiday_dates
     FROM holidays h
     JOIN members m
       ON h.holiday_date BETWEEN GREATEST(m.doj, '$startDate'::date)
                             AND LEAST(COALESCE(m.effectivedate, '$endDate'::date), '$endDate'::date)
-     AND (
-         h.location IS NULL
-         OR h.location = m.depb
-     )
+     AND (h.location IS NULL OR h.location = m.depb)
     WHERE h.is_flexi = false
     GROUP BY m.associatenumber
 ),
 
--- 6. Punch in/out aggregated ONCE per (user, day) — no status split
+-- 6. Punches per (user, day)
 punch_agg AS (
     SELECT
         a.user_id,
@@ -232,7 +198,7 @@ punch_agg AS (
     GROUP BY a.user_id, DATE_TRUNC('day', a.punch_in)::date
 ),
 
--- 7. Exceptions aggregated ONCE
+-- 7. Approved exceptions
 entry_exc AS (
     SELECT
         e.submitted_by,
@@ -259,13 +225,13 @@ exit_exc AS (
     GROUP BY e.submitted_by, DATE(e.end_date_time)
 ),
 
--- 8. Leaves aggregated ONCE
+-- 8. Approved leaves (same as monthly attendance page)
 leave_agg AS (
     SELECT
         l.applicantid,
         d.attendance_date,
         MAX(CASE WHEN l.halfday = 0 THEN 1 ELSE 0 END) AS has_full_leave,
-        SUM(CASE WHEN l.halfday = 1 THEN 1 ELSE 0 END) AS halfday_count
+        MAX(CASE WHEN l.halfday = 1 THEN 1 ELSE 0 END) AS halfday_count
     FROM leavedb_leavedb l
     JOIN date_range d
       ON d.attendance_date BETWEEN l.fromdate AND l.todate
@@ -273,75 +239,49 @@ leave_agg AS (
     GROUP BY l.applicantid, d.attendance_date
 ),
 
--- 9. Base grid: member × calendar
+-- 9. Base grid with everything joined
 base AS (
     SELECT
-        m.associatenumber, m.filterstatus, m.fullname, m.engagement, m.phone,
-        m.mode, m.effectivedate, m.doj, m.depb,
-        c.attendance_date,
+        g.associatenumber, g.fullname, g.engagement, g.phone, g.doj, g.attendance_date,
         p.punch_in, p.punch_out,
-        sc.reporting_time, sc.exit_time,
+        ds.reporting_time, ds.exit_time,
         ee.missed_entry_time, ee.late_entry_time,
         xe.exit_time AS exc_exit_time,
         COALESCE(la.has_full_leave, 0) AS has_full_leave,
-        COALESCE(la.halfday_count, 0)  AS halfday_count
-    FROM members m
-    CROSS JOIN calendar c
+        COALESCE(la.halfday_count, 0)  AS halfday_count,
+        (
+            EXISTS (SELECT 1 FROM holiday_set h
+                     WHERE h.holiday_date = g.attendance_date
+                       AND (h.location IS NULL OR h.location = g.depb))
+            AND NOT EXISTS (SELECT 1 FROM workday_exc w
+                     WHERE w.exception_date = g.attendance_date
+                       AND (w.location_id IS NULL OR w.location_id = g.depb))
+        ) AS is_holiday
+    FROM grid g
+    LEFT JOIN day_sched ds
+           ON ds.associatenumber = g.associatenumber
+          AND ds.attendance_date = g.attendance_date
     LEFT JOIN punch_agg p
-           ON p.user_id = m.associatenumber
-          AND p.punch_date = c.attendance_date
-    LEFT JOIN sched_current sc
-           ON sc.associate_number = m.associatenumber
-          AND sc.dow = EXTRACT(DOW FROM c.attendance_date)::int
-          AND sc.start_date <= c.attendance_date
-          AND (sc.end_date IS NULL OR sc.end_date >= c.attendance_date)
+           ON p.user_id = g.associatenumber
+          AND p.punch_date = g.attendance_date
     LEFT JOIN entry_exc ee
-           ON ee.submitted_by = m.associatenumber
-          AND ee.exc_date = c.attendance_date
+           ON ee.submitted_by = g.associatenumber
+          AND ee.exc_date = g.attendance_date
     LEFT JOIN exit_exc xe
-           ON xe.submitted_by = m.associatenumber
-          AND xe.exc_date = c.attendance_date
+           ON xe.submitted_by = g.associatenumber
+          AND xe.exc_date = g.attendance_date
     LEFT JOIN leave_agg la
-           ON la.applicantid = m.associatenumber
-          AND la.attendance_date = c.attendance_date
-    -- WHERE m.mode = 'Offline'
-    WHERE 1=1
-      AND (
-          -- Not a holiday for this member's location
-          NOT EXISTS (
-              SELECT 1
-              FROM holiday_set h
-              WHERE h.holiday_date = c.attendance_date
-                AND (
-                    h.location IS NULL
-                    OR h.location = m.depb
-                )
-          )
-          -- OR the date is force-enabled by a workday exception for this member's location
-          OR EXISTS (
-              SELECT 1
-              FROM workday_exc w
-              WHERE w.exception_date = c.attendance_date
-                AND (
-                    w.location_id IS NULL
-                    OR w.location_id = m.depb
-                )
-          )
-      )
+           ON la.applicantid = g.associatenumber
+          AND la.attendance_date = g.attendance_date
 ),
 
--- 10. Apply CASE logic once
+-- 10. Day-level statuses (same CASE logic as the monthly attendance page)
 final AS (
     SELECT
         b.*,
         COALESCE(b.missed_entry_time, b.punch_in)  AS eff_punch_in,
         COALESCE(b.exc_exit_time,     b.punch_out) AS eff_punch_out,
-
-        CASE
-            WHEN b.punch_in IS NOT NULL THEN 'P'
-            WHEN b.doj > b.attendance_date THEN NULL
-            ELSE 'A'
-        END AS attendance_status,
+        (b.reporting_time IS NOT NULL AND NOT b.is_holiday) AS is_scheduled,
 
         CASE
             WHEN b.has_full_leave = 1 THEN 'Leave'
@@ -371,16 +311,24 @@ final AS (
             ELSE NULL
         END AS late_status,
 
-        CASE
-            WHEN b.exc_exit_time IS NOT NULL THEN 'Exc.'
-            ELSE NULL
-        END AS exit_status,
+        CASE WHEN b.exc_exit_time IS NOT NULL THEN 'Exc.' ELSE NULL END AS exit_status,
 
         CASE
             WHEN b.missed_entry_time IS NOT NULL THEN
                 CASE WHEN b.reporting_time IS NULL THEN 'Exc.NA' ELSE 'Exc.' END
             ELSE NULL
-        END AS exception_status
+        END AS exception_status,
+
+        -- 4-month period the day belongs to: Apr-Jul, Aug-Nov, Dec-Mar
+        CASE
+            WHEN EXTRACT(MONTH FROM b.attendance_date) BETWEEN 4 AND 7
+                THEN make_date(EXTRACT(YEAR FROM b.attendance_date)::int, 4, 1)
+            WHEN EXTRACT(MONTH FROM b.attendance_date) BETWEEN 8 AND 11
+                THEN make_date(EXTRACT(YEAR FROM b.attendance_date)::int, 8, 1)
+            WHEN EXTRACT(MONTH FROM b.attendance_date) = 12
+                THEN make_date(EXTRACT(YEAR FROM b.attendance_date)::int, 12, 1)
+            ELSE make_date(EXTRACT(YEAR FROM b.attendance_date)::int - 1, 12, 1)
+        END AS bucket_start
     FROM base b
 )
 
@@ -390,38 +338,50 @@ SELECT
     f.engagement,
     f.phone,
     f.doj,
-    CASE
-        WHEN f.engagement = 'Employee' THEN COALESCE(mw.workdays, 0)
-        WHEN f.engagement = 'Member'   THEN 0
-        ELSE COALESCE(mw.workdays, 0)
-    END AS work_schedule,
-    CASE
-        WHEN f.engagement = 'Member' THEN NULL
-        ELSE mw.start_date
-    END AS schedule_start_date,
-    CASE
-        WHEN f.engagement = 'Member' THEN NULL
-        ELSE mw.end_date
-    END AS schedule_end_date,
+    " . ($breakdown ? "f.bucket_start" : "NULL::date") . " AS bucket_start,
+    CASE WHEN f.engagement = 'Member' THEN 0
+         ELSE COUNT(*) FILTER (WHERE f.is_scheduled) END AS work_schedule,
+    CASE WHEN f.engagement = 'Member' THEN NULL
+         ELSE MIN(f.attendance_date) FILTER (WHERE f.is_scheduled) END AS schedule_start_date,
+    CASE WHEN f.engagement = 'Member' THEN NULL
+         ELSE MAX(f.attendance_date) FILTER (WHERE f.is_scheduled) END AS schedule_end_date,
     hd.holiday_dates,
     (SELECT cnt FROM total_sundays) AS total_sundays,
-    COUNT(*) FILTER (WHERE f.eff_punch_in IS NOT NULL AND f.eff_punch_out IS NOT NULL) AS days_worked,
+
+    -- Worked: scheduled day with punch-in AND punch-out (half day = 0.5, full-leave day not counted)
+    COALESCE(SUM(CASE
+        WHEN f.is_scheduled AND f.has_full_leave = 0
+         AND f.eff_punch_in IS NOT NULL AND f.eff_punch_out IS NOT NULL
+        THEN CASE WHEN f.halfday_count = 1 THEN 0.5 ELSE 1 END
+        ELSE 0 END), 0) AS days_worked,
+
+    -- Leave: approved full day = 1, approved half day = 0.5 (scheduled days only)
+    COALESCE(SUM(CASE
+        WHEN f.is_scheduled AND f.has_full_leave = 1 THEN 1
+        WHEN f.is_scheduled AND f.halfday_count = 1 THEN 0.5
+        ELSE 0 END), 0) AS leave_taken,
+
+    -- Absent: scheduled day, no punch-in, no leave (half day with no punch = 0.5 absent)
+    COALESCE(SUM(CASE
+        WHEN f.is_scheduled AND f.eff_punch_in IS NULL AND f.has_full_leave = 0
+        THEN CASE WHEN f.halfday_count = 1 THEN 0.5 ELSE 1 END
+        ELSE 0 END), 0) AS absent_count,
+
+    -- Punched in but punch-out missing (not counted as worked until corrected)
+    COUNT(*) FILTER (WHERE f.is_scheduled AND f.has_full_leave = 0
+                       AND f.eff_punch_in IS NOT NULL AND f.eff_punch_out IS NULL) AS missing_punch_out,
+
     COUNT(*) FILTER (WHERE f.late_status = 'L') AS late_count,
     COUNT(*) FILTER (WHERE f.late_status = 'W') AS warning_count,
-    COUNT(*) FILTER (WHERE f.late_status = 'Leave') AS leave_count,
-    COUNT(*) FILTER (WHERE f.late_status = 'HF') AS halfday_count,
     COUNT(*) FILTER (
         WHERE f.exception_status IN ('Exc.', 'Exc.NA')
            OR f.exit_status = 'Exc.'
            OR f.late_status IN ('Exc.', 'Exc.L')
     ) AS exception_count
 FROM final f
-LEFT JOIN member_workdays mw ON mw.associatenumber = f.associatenumber
-LEFT JOIN holiday_dates   hd ON hd.associatenumber = f.associatenumber
-GROUP BY
-    f.associatenumber, f.fullname, f.engagement, f.phone, f.doj,
-    mw.workdays, mw.start_date, mw.end_date, hd.holiday_dates
-ORDER BY f.associatenumber;
+LEFT JOIN holiday_dates hd ON hd.associatenumber = f.associatenumber
+GROUP BY f.associatenumber, f.fullname, f.engagement, f.phone, f.doj, hd.holiday_dates" . ($breakdown ? ", f.bucket_start" : "") . "
+ORDER BY f.associatenumber" . ($breakdown ? ", f.bucket_start" : "") . ";
     ";
 
     $result = pg_query($con, $query);
@@ -652,6 +612,15 @@ ORDER BY f.associatenumber;
                                             </div>
                                         </div>
 
+                                        <!-- 4-month breakdown -->
+                                        <div class="col-12 col-sm-2">
+                                            <div class="form-check mt-2">
+                                                <input class="form-check-input" type="checkbox" name="breakdown" id="breakdown" value="1" <?php echo $breakdown ? 'checked' : ''; ?>>
+                                                <label class="form-check-label" for="breakdown">4-month breakdown</label>
+                                            </div>
+                                            <small class="form-text text-muted">Apr-Jul, Aug-Nov, Dec-Mar</small>
+                                        </div>
+
                                         <!-- Submit Button -->
                                         <div class="col-12 col-sm-2">
                                             <button type="submit" name="search_by_id" id="search_by_id" class="btn btn-success" style="outline: none;">
@@ -703,19 +672,23 @@ ORDER BY f.associatenumber;
                                                     <td></td>
                                                     <td></td>
                                                     <td></td>
+                                                    <?php if ($breakdown): ?><td></td><?php endif; ?>
                                                     <th colspan="2">Allocation Period</th>
-                                                    <th colspan="5">Section A</th>
+                                                    <th colspan="7">Section A</th>
                                                     <th colspan="3">Section B</th>
                                                 </tr>
                                                 <tr>
                                                     <th>Associate Number</th>
                                                     <th>Full Name</th>
                                                     <th>Date of Join</th>
+                                                    <?php if ($breakdown): ?><th>Period</th><?php endif; ?>
                                                     <th>Start Date</th>
                                                     <th>End Date</th>
                                                     <th>Scheduled Workdays</th>
                                                     <th>Days Worked</th>
                                                     <th>Leave Taken</th>
+                                                    <th>Absent</th>
+                                                    <th>Missing Punch-Out</th>
                                                     <th colspan="2">Allocation Index</th>
                                                     <th>Late Count</th>
                                                     <th>Grace entry (W) Count</th>
@@ -724,53 +697,73 @@ ORDER BY f.associatenumber;
 
                                             </thead>
                                             <tbody>
-                                                <?php foreach ($attendanceData as $row): ?>
-                                                    <tr>
-                                                        <td><?php echo $row['associatenumber']; ?></td>
-                                                        <td><?php echo $row['fullname']; ?></td>
-                                                        <td>
-                                                            <?php
-                                                            echo isset($row['doj']) && !empty($row['doj'])
-                                                                ? date('d/m/Y', strtotime($row['doj']))
-                                                                : '';
-                                                            ?>
-                                                        </td>
-                                                        <td>
-                                                            <?php
-                                                            echo isset($row['schedule_start_date']) && !empty($row['schedule_start_date'])
-                                                                ? date('d/m/Y', strtotime($row['schedule_start_date']))
-                                                                : '';
-                                                            ?>
-                                                        </td>
-                                                        <td>
-                                                            <?php
-                                                            echo isset($row['schedule_end_date']) && !empty($row['schedule_end_date'])
-                                                                ? (date('Y-m-d', strtotime($row['schedule_end_date'])) === date('Y-m-d')
-                                                                    ? ''
-                                                                    : date('d/m/Y', strtotime($row['schedule_end_date'])))
-                                                                : '';
-                                                            ?>
-                                                        </td>
-                                                        <td><?php echo $row['work_schedule'] ?></td>
-                                                        <td><?php echo $row['days_worked'] - $row['halfday_count'] / 2 ?></td>
-                                                        <td><?php echo $row['leave_count'] + ($row['halfday_count'] / 2); ?></td>
-                                                        <?php
-                                                        $percentage = 0;
+                                                <?php
+                                                $fmt = fn($n) => rtrim(rtrim(number_format((float)$n, 1, '.', ''), '0'), '.');
+                                                $fmtDate = fn($d) => !empty($d) ? date('d/m/Y', strtotime($d)) : '';
 
-                                                        if ($row['work_schedule'] > 0) {
-                                                            $percentage = (($row['days_worked'] - $row['halfday_count'] / 2) / $row['work_schedule']) * 100;
+                                                // Label of a 4-month period, clipped to the selected range (e.g. "Apr-Jul 2025", "Dec 2025-Mar 2026")
+                                                $periodLabel = function ($bucketStart) use ($startDate, $endDate) {
+                                                    $from = max($bucketStart, $startDate);
+                                                    $to   = min(date('Y-m-t', strtotime($bucketStart . ' +3 months')), $endDate);
+                                                    if (date('Y-m', strtotime($from)) === date('Y-m', strtotime($to))) {
+                                                        return date('M Y', strtotime($from)); // single month
+                                                    }
+                                                    return date('Y', strtotime($from)) === date('Y', strtotime($to))
+                                                        ? date('M', strtotime($from)) . '-' . date('M Y', strtotime($to))
+                                                        : date('M Y', strtotime($from)) . '-' . date('M Y', strtotime($to));
+                                                };
+
+                                                $renderRow = function ($row, $period = null, $isTotal = false) use ($fmt, $fmtDate, $breakdown) {
+                                                    $scheduled  = (float)$row['work_schedule'];
+                                                    // Allocation Index = days worked / scheduled workdays
+                                                    $percentage = $scheduled > 0 ? ((float)$row['days_worked'] / $scheduled) * 100 : 0;
+                                                    $cls = $isTotal ? ' class="fw-bold table-light"' : '';
+                                                    echo "<tr$cls>";
+                                                    echo '<td>' . htmlspecialchars($row['associatenumber']) . '</td>';
+                                                    echo '<td>' . htmlspecialchars($row['fullname']) . '</td>';
+                                                    echo '<td>' . $fmtDate($row['doj']) . '</td>';
+                                                    if ($breakdown) echo '<td class="text-nowrap">' . htmlspecialchars($period ?? '') . '</td>';
+                                                    echo '<td>' . $fmtDate($row['schedule_start_date']) . '</td>';
+                                                    echo '<td>' . $fmtDate($row['schedule_end_date']) . '</td>';
+                                                    echo '<td>' . (int)$row['work_schedule'] . '</td>';
+                                                    echo '<td>' . $fmt($row['days_worked']) . '</td>';
+                                                    echo '<td>' . $fmt($row['leave_taken']) . '</td>';
+                                                    echo '<td>' . $fmt($row['absent_count']) . '</td>';
+                                                    echo '<td>' . (int)$row['missing_punch_out'] . '</td>';
+                                                    echo '<td>' . number_format($percentage, 2) . '%</td>';
+                                                    echo '<td><meter value="' . round($percentage, 2) . '" min="0" max="100"></meter></td>';
+                                                    echo '<td>' . (int)$row['late_count'] . '</td>';
+                                                    echo '<td>' . (int)$row['warning_count'] . '</td>';
+                                                    echo '<td>' . (int)$row['exception_count'] . '</td>';
+                                                    echo '</tr>';
+                                                };
+
+                                                if (!$breakdown) {
+                                                    foreach ($attendanceData as $row) $renderRow($row);
+                                                } else {
+                                                    // group period rows per associate, then add a total row for the whole range
+                                                    $byAssociate = [];
+                                                    foreach ($attendanceData as $row) $byAssociate[$row['associatenumber']][] = $row;
+
+                                                    $sumKeys = ['work_schedule', 'days_worked', 'leave_taken', 'absent_count', 'missing_punch_out', 'late_count', 'warning_count', 'exception_count'];
+                                                    foreach ($byAssociate as $rows) {
+                                                        $total = $rows[0];
+                                                        foreach ($sumKeys as $k) $total[$k] = 0;
+                                                        $starts = $ends = [];
+                                                        foreach ($rows as $row) {
+                                                            $renderRow($row, $periodLabel($row['bucket_start']));
+                                                            foreach ($sumKeys as $k) $total[$k] += (float)$row[$k];
+                                                            if (!empty($row['schedule_start_date'])) $starts[] = $row['schedule_start_date'];
+                                                            if (!empty($row['schedule_end_date']))   $ends[]   = $row['schedule_end_date'];
                                                         }
-                                                        ?>
-                                                        <td><?php echo number_format($percentage, 2) . '%'; ?></td>
-                                                        <td><?php if ($percentage !== null): ?>
-                                                                <meter id="disk_c" value="<?= strtok($percentage, '%') ?>" min="0" max="100"></meter>
-                                                            <?php endif; ?>
-                                                        </td>
-                                                        <td><?php echo $row['late_count']; ?></td>
-                                                        <td><?php echo $row['warning_count']; ?></td>
-                                                        <td><?php echo $row['exception_count']; ?></td>
-                                                    </tr>
-                                                <?php endforeach; ?>
+                                                        if (count($rows) > 1) {
+                                                            $total['schedule_start_date'] = $starts ? min($starts) : null;
+                                                            $total['schedule_end_date']   = $ends ? max($ends) : null;
+                                                            $renderRow($total, 'Total', true);
+                                                        }
+                                                    }
+                                                }
+                                                ?>
                                             </tbody>
                                         </table>
                                     <?php endif; ?>

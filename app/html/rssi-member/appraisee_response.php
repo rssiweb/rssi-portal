@@ -78,7 +78,7 @@ if (!$result) {
     <meta http-equiv="X-UA-Compatible" content="IE=Edge">
     <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
     <?php include 'includes/meta.php' ?>
-    
+
     <link rel="shortcut icon" href="../img/favicon.ico" type="image/x-icon" />
     <!-- Bootstrap CSS -->
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/bootstrap/5.1.0/css/bootstrap.min.css">
@@ -311,6 +311,8 @@ if (!$result) {
                                                     <p>Scoping & planning (Operational efficiency, Individual contribution, Gearing up for future,
                                                         Student centricity, Audits & Compliance)</p>
                                                     <?php echo ($array['reviewer_response_complete'] == "yes") ? "<p>Rating Scale: 5- Very Satisfied, 4- Satisfied, 3- Neutral, 2- Unsatisfied, 1- Very Unsatisfied</p>" : "" ?>
+                                                    <div class="float-end mb-3"><?php include 'feedforward_widget.php'; ?>
+                                                        <?php echo feedforwardButton($array['goalsheetid']); ?></div>
                                                     <table class="table table-bordered resizable-table">
                                                         <thead>
                                                             <tr>
@@ -799,8 +801,8 @@ if (!$result) {
     <script src="https://cdn.jsdelivr.net/npm/@popperjs/core@2.9.3/dist/umd/popper"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/bootstrap/5.1.0/js/bootstrap.min.js"></script>
     <!-- Template Main JS File -->
-      <script src="../assets_new/js/main.js"></script>
-  
+    <script src="../assets_new/js/main.js"></script>
+
     <!-- Add this script in your HTML file -->
     <script>
         document.addEventListener('DOMContentLoaded', function() {
