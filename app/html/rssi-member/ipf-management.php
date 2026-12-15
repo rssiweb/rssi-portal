@@ -4,38 +4,135 @@ include("../../util/login_util.php");
 
 if (!isLoggedIn("aid")) {
     $_SESSION["login_redirect"] = $_SERVER["PHP_SELF"];
-
+    $_SESSION["login_redirect_params"] = $_GET;
     header("Location: index.php");
     exit;
 }
 validation();
 
-@$id = $_GET['get_aid'];
+/* ======================= FILTER INPUTS ======================= */
+$toArray = fn($v) => array_values(array_filter(array_map('trim', is_array($v) ? $v : ($v === null || $v === '' ? [] : [$v])), 'strlen'));
 
-if ($id != null) {
+// Appraisal year(s) – also accepts the old ?get_aid=YYYY-YYYY links
+$years = $toArray($_GET['year'] ?? ($_GET['get_aid'] ?? null));
+$years = array_values(array_filter($years, fn($y) => preg_match('/^\d{4}-\d{4}$/', $y)));
 
-    $result = pg_query($con, "select appraisee.fullname aname, appraisee.email aemail, manager.fullname mname, manager.email memail, manager1.fullname mname1, manager1.email memail1, reviewer.fullname rname, reviewer.email remail,*  from appraisee_response
-    LEFT JOIN (SELECT associatenumber,fullname,email FROM rssimyaccount_members) appraisee ON appraisee.associatenumber = appraisee_response.appraisee_associatenumber
-    LEFT JOIN (SELECT associatenumber,fullname,email FROM rssimyaccount_members) manager1 ON manager1.associatenumber = appraisee_response.manager1_associatenumber
-    LEFT JOIN (SELECT associatenumber,fullname,email FROM rssimyaccount_members) manager ON manager.associatenumber = appraisee_response.manager_associatenumber
-    LEFT JOIN (SELECT associatenumber,fullname,email FROM rssimyaccount_members) reviewer ON reviewer.associatenumber = appraisee_response.reviewer_associatenumber
-    WHERE appraisalyear='$id' ORDER BY ipf_process_closed_on DESC, (ipf IS NULL) DESC, goalsheet_created_on DESC");
+$associates  = $toArray($_GET['associates'] ?? null);          // multiple associate numbers
+$matchAs     = $_GET['match_as'] ?? 'any';                      // any | appraisee | manager | reviewer
+if (!in_array($matchAs, ['any', 'appraisee', 'manager', 'reviewer'], true)) $matchAs = 'any';
+$types       = $toArray($_GET['type'] ?? null);
+$statuses    = $toArray($_GET['status'] ?? null);
+$goalsheetId = trim($_GET['goalsheetid'] ?? '');
+
+$allStatuses = [
+    'Self-assessment',
+    'Manager assessment in progress',
+    'Reviewer assessment in progress',
+    'IPF released',
+    'IPF Accepted',
+    'IPF Rejected',
+    'Incomplete',
+];
+$statuses = array_values(array_intersect($statuses, $allStatuses));
+
+$hasFilter = $years || $associates || $types || $statuses || $goalsheetId !== '';
+
+/* ======================= DROPDOWN DATA ======================= */
+// Last 5 appraisal years (Apr–Mar), current first
+$fyStart   = (int)date('n') <= 3 ? (int)date('Y') - 1 : (int)date('Y');
+$yearOptions = [];
+for ($i = 0; $i < 5; $i++) $yearOptions[] = ($fyStart - $i) . '-' . ($fyStart - $i + 1);
+foreach ($years as $y) if (!in_array($y, $yearOptions, true)) $yearOptions[] = $y; // keep older selections
+
+$typeOptions = [];
+$tr = pg_query($con, "SELECT DISTINCT appraisaltype FROM appraisee_response WHERE appraisaltype IS NOT NULL AND appraisaltype <> '' ORDER BY 1");
+if ($tr) while ($r = pg_fetch_row($tr)) $typeOptions[] = $r[0];
+
+// Names for already-selected associates (to pre-fill Select2 after search)
+$selectedAssociates = [];
+if ($associates) {
+    $ph = implode(',', array_map(fn($i) => '$' . ($i + 1), array_keys($associates)));
+    $ar = pg_query_params($con, "SELECT associatenumber, fullname FROM rssimyaccount_members WHERE associatenumber IN ($ph)", $associates);
+    if ($ar) while ($r = pg_fetch_assoc($ar)) $selectedAssociates[] = ['id' => $r['associatenumber'], 'text' => $r['fullname'] . ' - ' . $r['associatenumber']];
 }
 
-if ($id == null) {
+/* ======================= QUERY ======================= */
+$resultArr = [];
+if ($hasFilter) {
+    $params = [];
+    $p = function ($v) use (&$params) {
+        $params[] = $v;
+        return '$' . count($params);
+    };
+    $in = function (array $vals) use ($p) {
+        return implode(',', array_map($p, $vals));
+    };
 
-    $result = pg_query($con, "select * from appraisee_response WHERE goalsheetid is null");
+    $where = [];
+    if ($years)  $where[] = "ar.appraisalyear IN (" . $in($years) . ")";
+    if ($types)  $where[] = "ar.appraisaltype IN (" . $in($types) . ")";
+    if ($goalsheetId !== '') $where[] = "ar.goalsheetid::text ILIKE " . $p('%' . $goalsheetId . '%');
+    if ($associates) {
+        $list = $in($associates);
+        $roleCols = [
+            'appraisee' => ["ar.appraisee_associatenumber"],
+            'manager'   => ["ar.manager_associatenumber", "ar.manager1_associatenumber"],
+            'reviewer'  => ["ar.reviewer_associatenumber"],
+        ];
+        $cols = $matchAs === 'any' ? array_merge(...array_values($roleCols)) : $roleCols[$matchAs];
+        $where[] = '(' . implode(' OR ', array_map(fn($c) => "$c IN ($list)", $cols)) . ')';
+    }
+    $statusWhere = $statuses ? "WHERE t.status IN (" . $in($statuses) . ")" : '';
+
+    $sql = "
+        SELECT * FROM (
+            SELECT
+                appraisee.fullname AS aname, manager.fullname AS mname,
+                manager1.fullname AS mname1, reviewer.fullname AS rname,
+                ar.*,
+                CASE
+                    WHEN COALESCE(ar.appraisee_response_complete,'') = '' AND COALESCE(ar.manager_evaluation_complete,'') = ''
+                     AND COALESCE(ar.reviewer_response_complete,'') = '' AND ar.ipf_process_closed_on IS NULL
+                        THEN 'Self-assessment'
+                    WHEN ar.appraisee_response_complete = 'yes' AND COALESCE(ar.manager_evaluation_complete,'') = ''
+                     AND COALESCE(ar.reviewer_response_complete,'') = '' AND ar.ipf_process_closed_on IS NULL
+                        THEN 'Manager assessment in progress'
+                    WHEN ar.appraisee_response_complete = 'yes' AND ar.manager_evaluation_complete = 'yes'
+                     AND COALESCE(ar.reviewer_response_complete,'') = '' AND ar.ipf_process_closed_on IS NULL
+                        THEN 'Reviewer assessment in progress'
+                    WHEN ar.appraisee_response_complete = 'yes' AND ar.manager_evaluation_complete = 'yes'
+                     AND ar.reviewer_response_complete = 'yes' AND ar.ipf_response IS NULL
+                        THEN 'IPF released'
+                    WHEN ar.ipf_response = 'accepted' THEN 'IPF Accepted'
+                    WHEN ar.ipf_response = 'rejected' THEN 'IPF Rejected'
+                    WHEN COALESCE(ar.appraisee_response_complete,'') IN ('', 'yes') AND COALESCE(ar.manager_evaluation_complete,'') = ''
+                     AND COALESCE(ar.reviewer_response_complete,'') = '' AND ar.ipf_process_closed_on IS NOT NULL
+                        THEN 'Incomplete'
+                    ELSE ''
+                END AS status
+            FROM appraisee_response ar
+            LEFT JOIN rssimyaccount_members appraisee ON appraisee.associatenumber = ar.appraisee_associatenumber
+            LEFT JOIN rssimyaccount_members manager1  ON manager1.associatenumber  = ar.manager1_associatenumber
+            LEFT JOIN rssimyaccount_members manager   ON manager.associatenumber   = ar.manager_associatenumber
+            LEFT JOIN rssimyaccount_members reviewer  ON reviewer.associatenumber  = ar.reviewer_associatenumber
+            " . ($where ? 'WHERE ' . implode(' AND ', $where) : '') . "
+        ) t
+        $statusWhere
+        ORDER BY t.ipf_process_closed_on DESC NULLS FIRST, (t.ipf IS NULL) DESC, t.goalsheet_created_on DESC";
+
+    $result = pg_query_params($con, $sql, $params);
+    if (!$result) {
+        echo "An error occurred.\n";
+        exit;
+    }
+    $resultArr = pg_fetch_all($result) ?: [];
 }
 
-if (!$result) {
-    echo "An error occurred.\n";
-    exit;
-}
-
-$resultArr = pg_fetch_all($result);
+$h = fn($v) => htmlspecialchars((string)$v, ENT_QUOTES, 'UTF-8');
+$fmtDT = fn($v) => $v ? date('d/m/y h:i:s a', strtotime($v)) : '';
+$fmtD  = fn($v) => $v ? date('d/m/Y', strtotime($v)) : '';
+$person = fn($name, $id) => $id ? $h(trim(($name ?? '') . ' (' . $id . ')')) : '';
 ?>
-
-
 <!doctype html>
 <html lang="en">
 
@@ -56,8 +153,6 @@ $resultArr = pg_fetch_all($result);
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <?php include 'includes/meta.php' ?>
 
-    
-
     <!-- Favicons -->
     <link href="../img/favicon.ico" rel="icon">
     <!-- Vendor CSS Files -->
@@ -72,21 +167,49 @@ $resultArr = pg_fetch_all($result);
     <script>
         glowCookies.start('en', {
             analytics: 'G-S25QWTFJ2S',
-            //facebookPixel: '',
             policyLink: 'https://www.rssi.in/disclaimer'
         });
     </script>
     <!-- CSS Library Files -->
     <link rel="stylesheet" href="https://cdn.datatables.net/2.1.4/css/dataTables.bootstrap5.css">
+    <link href="https://cdn.jsdelivr.net/npm/select2@4.0.13/dist/css/select2.min.css" rel="stylesheet" />
     <!-- JavaScript Library Files -->
     <script src="https://code.jquery.com/jquery-3.7.1.min.js"></script>
     <script src="https://cdn.datatables.net/2.1.4/js/dataTables.js"></script>
     <script src="https://cdn.datatables.net/2.1.4/js/dataTables.bootstrap5.js"></script>
-</head>
+    <script src="https://cdn.jsdelivr.net/npm/select2@4.0.13/dist/js/select2.min.js"></script>
 
-<!-- =========================
-     NAVIGATION LINKS     
-============================== -->
+    <style>
+        /* make Select2 look like Bootstrap 5 inputs */
+        .select2-container--default .select2-selection--multiple {
+            min-height: 38px;
+            border: 1px solid #ced4da;
+            border-radius: .375rem;
+            padding: 2px 4px;
+        }
+
+        .select2-container--default.select2-container--focus .select2-selection--multiple {
+            border-color: #86b7fe;
+            box-shadow: 0 0 0 .25rem rgba(13, 110, 253, .25);
+        }
+
+        .select2-container--default .select2-selection--multiple .select2-selection__choice {
+            background: #e7f1ff;
+            border-color: #b6d4fe;
+            margin-top: 4px;
+        }
+
+        .filter-label {
+            font-size: .8rem;
+            color: #6c757d;
+            margin-bottom: .2rem;
+        }
+
+        .active-filters .badge {
+            font-weight: 500;
+        }
+    </style>
+</head>
 
 <body>
     <?php include 'includes/header.php'; ?>
@@ -108,29 +231,77 @@ $resultArr = pg_fetch_all($result);
 
                         <div class="card-body">
                             <br>
-                            <div class="row mb-3">
-                                <div class="col-md-6">
-                                    <form action="" method="GET">
-                                        <div class="form-group">
-                                            <div class="col2" style="display: inline-block;">
-                                                <select name="get_aid" id="get_aid" class="form-select" style="width:max-content; display:inline-block" placeholder="Select policy year" required>
-                                                    <?php if ($id == null) { ?>
-                                                        <option hidden selected>Select year</option>
-                                                    <?php } else { ?>
-                                                        <option hidden selected><?php echo $id ?></option>
-                                                    <?php } ?>
-                                                </select>
-                                            </div>
-                                            <div class="col2 left" style="display: inline-block;">
-                                                <button type="submit" name="search_by_id" class="btn btn-primary btn-sm" style="outline: none;">
-                                                    <i class="bi bi-search"></i>&nbsp;Search
-                                                </button>
-                                            </div>
-                                        </div>
-                                    </form>
+                            <!-- ================= FILTERS ================= -->
+                            <form action="" method="GET" id="filterForm" class="mb-3">
+                                <div class="row g-3">
+                                    <div class="col-lg-5 col-md-8">
+                                        <div class="filter-label">Associates</div>
+                                        <select name="associates[]" id="associates" class="form-select" multiple>
+                                            <?php foreach ($selectedAssociates as $a): ?>
+                                                <option value="<?= $h($a['id']) ?>" selected><?= $h($a['text']) ?></option>
+                                            <?php endforeach; ?>
+                                        </select>
+                                    </div>
+                                    <div class="col-lg-2 col-md-4">
+                                        <div class="filter-label">Match associates as</div>
+                                        <select name="match_as" class="form-select">
+                                            <?php foreach (['any' => 'Any role', 'appraisee' => 'Appraisee', 'manager' => 'Manager / Immediate Manager', 'reviewer' => 'Reviewer'] as $k => $label): ?>
+                                                <option value="<?= $k ?>" <?= $matchAs === $k ? 'selected' : '' ?>><?= $label ?></option>
+                                            <?php endforeach; ?>
+                                        </select>
+                                    </div>
+                                    <div class="col-lg-2 col-md-4">
+                                        <div class="filter-label">Appraisal year</div>
+                                        <select name="year[]" id="year" class="form-select" multiple>
+                                            <?php foreach ($yearOptions as $y): ?>
+                                                <option value="<?= $h($y) ?>" <?= in_array($y, $years, true) ? 'selected' : '' ?>><?= $h($y) ?></option>
+                                            <?php endforeach; ?>
+                                        </select>
+                                    </div>
+                                    <div class="col-lg-3 col-md-8">
+                                        <div class="filter-label">Status</div>
+                                        <select name="status[]" id="status" class="form-select" multiple>
+                                            <?php foreach ($allStatuses as $s): ?>
+                                                <option value="<?= $h($s) ?>" <?= in_array($s, $statuses, true) ? 'selected' : '' ?>><?= $h($s) ?></option>
+                                            <?php endforeach; ?>
+                                        </select>
+                                    </div>
+                                    <div class="col-lg-3 col-md-6">
+                                        <div class="filter-label">Appraisal type</div>
+                                        <select name="type[]" id="type" class="form-select" multiple>
+                                            <?php foreach ($typeOptions as $t): ?>
+                                                <option value="<?= $h($t) ?>" <?= in_array($t, $types, true) ? 'selected' : '' ?>><?= $h($t) ?></option>
+                                            <?php endforeach; ?>
+                                        </select>
+                                    </div>
+                                    <div class="col-lg-2 col-md-6">
+                                        <div class="filter-label">Goal sheet ID</div>
+                                        <input type="text" name="goalsheetid" class="form-control" value="<?= $h($goalsheetId) ?>" placeholder="Full or partial ID">
+                                    </div>
+                                    <div class="col-lg-4 col-md-12 d-flex align-items-end gap-2">
+                                        <button type="submit" class="btn btn-primary" id="searchBtn">
+                                            <i class="bi bi-search"></i>&nbsp;Search
+                                        </button>
+                                        <a href="<?= $h(strtok($_SERVER['REQUEST_URI'], '?')) ?>" class="btn btn-outline-secondary">
+                                            <i class="bi bi-arrow-counterclockwise"></i>&nbsp;Clear
+                                        </a>
+                                    </div>
                                 </div>
-                            </div>
+                                <div class="form-text mt-2">Use any combination of filters. Type at least 2 characters of a name or associate number to find associates; you can pick several.</div>
+                            </form>
 
+                            <?php if ($hasFilter): ?>
+                                <div class="active-filters mb-3 small">
+                                    <strong><?= count($resultArr) ?></strong> goal sheet(s) found
+                                    <?php if ($years): ?><span class="badge bg-light text-dark border ms-1">Year: <?= $h(implode(', ', $years)) ?></span><?php endif; ?>
+                                    <?php if ($associates): ?><span class="badge bg-light text-dark border ms-1"><?= count($associates) ?> associate(s) as <?= $h($matchAs === 'any' ? 'any role' : $matchAs) ?></span><?php endif; ?>
+                                    <?php if ($statuses): ?><span class="badge bg-light text-dark border ms-1">Status: <?= $h(implode(', ', $statuses)) ?></span><?php endif; ?>
+                                    <?php if ($types): ?><span class="badge bg-light text-dark border ms-1">Type: <?= $h(implode(', ', $types)) ?></span><?php endif; ?>
+                                    <?php if ($goalsheetId !== ''): ?><span class="badge bg-light text-dark border ms-1">ID contains: <?= $h($goalsheetId) ?></span><?php endif; ?>
+                                </div>
+                            <?php endif; ?>
+
+                            <!-- ================= RESULTS ================= -->
                             <div class="table-responsive">
                                 <table class="table" id="table-id">
                                     <thead>
@@ -150,129 +321,62 @@ $resultArr = pg_fetch_all($result);
                                             <th scope="col">Closed on</th>
                                         </tr>
                                     </thead>
-                                    <?php if ($resultArr != null) : ?>
-                                        <tbody>
-                                            <?php foreach ($resultArr as $array) :
+                                    <tbody>
+                                        <?php if ($resultArr): ?>
+                                            <?php foreach ($resultArr as $array):
                                                 $roleBasedLink = '';
                                                 if ($associatenumber == $array['appraisee_associatenumber']) {
-                                                    $roleBasedLink = 'reviewer_response.php?goalsheetid=' . $array['goalsheetid'];
+                                                    $roleBasedLink = 'reviewer_response.php?goalsheetid=' . urlencode($array['goalsheetid']);
                                                 } elseif ($associatenumber == $array['manager_associatenumber']) {
-                                                    $roleBasedLink = 'manager_response.php?goalsheetid=' . $array['goalsheetid'];
+                                                    $roleBasedLink = 'manager_response.php?goalsheetid=' . urlencode($array['goalsheetid']);
                                                 } elseif ($associatenumber == $array['reviewer_associatenumber']) {
-                                                    $roleBasedLink = 'reviewer_response.php?goalsheetid=' . $array['goalsheetid'];
+                                                    $roleBasedLink = 'reviewer_response.php?goalsheetid=' . urlencode($array['goalsheetid']);
                                                 }
                                             ?>
                                                 <tr>
                                                     <td>
-                                                        <?php if ($roleBasedLink != '') : ?>
-                                                            <a href="<?= $roleBasedLink ?>"><?= $array['goalsheetid'] ?></a>
-                                                        <?php else : ?>
-                                                            <?= $array['goalsheetid'] ?>
+                                                        <?php if ($roleBasedLink != ''): ?>
+                                                            <a href="<?= $h($roleBasedLink) ?>"><?= $h($array['goalsheetid']) ?></a>
+                                                        <?php else: ?>
+                                                            <?= $h($array['goalsheetid']) ?>
                                                         <?php endif; ?>
                                                     </td>
-                                                    <td><?= $array['aname'] . ' (' . $array['appraisee_associatenumber'] . ')' ?></td>
+                                                    <td><?= $person($array['aname'], $array['appraisee_associatenumber']) ?></td>
+                                                    <td><?= $person($array['mname1'], $array['manager1_associatenumber']) ?></td>
+                                                    <td><?= $person($array['mname'], $array['manager_associatenumber']) ?></td>
+                                                    <td><?= $person($array['rname'], $array['reviewer_associatenumber']) ?></td>
+                                                    <td><?= $h($array['appraisaltype']) ?><br><?= $h($array['appraisalyear']) ?></td>
+                                                    <td><?= $fmtD($array['effective_start_date']) ?></td>
+                                                    <td><?= $fmtD($array['effective_end_date']) ?></td>
+                                                    <td><?= $fmtDT($array['goalsheet_created_on']) ?></td>
+                                                    <td><?= $h($array['ipf']) ?></td>
+                                                    <td><?= $h($array['status']) ?></td>
+                                                    <td><?= $fmtDT($array['ipf_response_on']) ?></td>
                                                     <td>
-                                                        <?php
-                                                        $managerInfo = $array['mname1'];
-                                                        if (!empty($array['manager1_associatenumber'])) {
-                                                            $managerInfo .= ' (' . $array['manager1_associatenumber'] . ')';
-                                                        }
-                                                        echo $managerInfo;
-                                                        ?>
-                                                    </td>
-                                                    <td><?= $array['mname'] . ' (' . $array['manager_associatenumber'] . ')' ?></td>
-                                                    <td><?= $array['rname'] . ' (' . $array['reviewer_associatenumber'] . ')' ?></td>
-                                                    <td><?= $array['appraisaltype'] . '<br>' . $array['appraisalyear'] ?></td>
-                                                    <td><?= isset($array['effective_start_date']) ? date("d/m/Y", strtotime($array['effective_start_date'])) : '' ?></td>
-                                                    <td><?= isset($array['effective_end_date']) ? date("d/m/Y", strtotime($array['effective_end_date'])) : '' ?></td>
-                                                    <td><?= date('d/m/y h:i:s a', strtotime($array['goalsheet_created_on'])) ?></td>
-                                                    <td><?= $array['ipf'] ?></td>
-                                                    <td>
-                                                        <?php
-                                                        $status = '';
-                                                        if ($array['appraisee_response_complete'] == "" && $array['manager_evaluation_complete'] == "" && $array['reviewer_response_complete'] == "" && $array['ipf_process_closed_on'] == null) {
-                                                            $status = 'Self-assessment';
-                                                        } elseif ($array['appraisee_response_complete'] == "yes" && $array['manager_evaluation_complete'] == "" && $array['reviewer_response_complete'] == "" && $array['ipf_process_closed_on'] == null) {
-                                                            $status = 'Manager assessment in progress';
-                                                        } elseif ($array['appraisee_response_complete'] == "yes" && $array['manager_evaluation_complete'] == "yes" && $array['reviewer_response_complete'] == "" && $array['ipf_process_closed_on'] == null) {
-                                                            $status = 'Reviewer assessment in progress';
-                                                        } elseif ($array['appraisee_response_complete'] == "yes" && $array['manager_evaluation_complete'] == "yes" && $array['reviewer_response_complete'] == "yes" && $array['ipf_response'] == null) {
-                                                            $status = 'IPF released';
-                                                        } elseif ($array['ipf_response'] == 'accepted') {
-                                                            $status = 'IPF Accepted';
-                                                        } elseif ($array['ipf_response'] == 'rejected') {
-                                                            $status = 'IPF Rejected';
-                                                        } elseif (($array['appraisee_response_complete'] == "" || $array['appraisee_response_complete'] == "yes") && $array['manager_evaluation_complete'] == "" && $array['reviewer_response_complete'] == "" && $array['ipf_process_closed_on'] != null) {
-                                                            $status = 'Incomplete';
-                                                        }
-                                                        echo $status;
-                                                        ?>
-                                                    </td>
-                                                    <td><?= $array['ipf_response_on'] ? date('d/m/y h:i:s a', strtotime($array['ipf_response_on'])) : '' ?></td>
-                                                    <td>
-                                                        <?php if ($array['ipf_process_closed_by'] == null && $role == 'Admin') : ?>
-                                                            <form name="ipfclose<?= $array['goalsheetid'] ?>" action="#" method="POST">
+                                                        <?php if ($array['ipf_process_closed_by'] == null && $role == 'Admin'): ?>
+                                                            <form name="ipfclose<?= $h($array['goalsheetid']) ?>" class="ipfclose-form" action="#" method="POST">
                                                                 <input type="hidden" name="form-type" value="ipfclose">
-                                                                <input type="hidden" name="ipfid" value="<?= $array['goalsheetid'] ?>">
-                                                                <input type="hidden" name="ipf_process_closed_by" value="<?= $associatenumber ?>">
-                                                                <button type="submit" id="yes" style="display:inline-flex; width:fit-content; word-wrap:break-word; outline:none; background:none; padding:0; border:none;" title="Closed">
+                                                                <input type="hidden" name="ipfid" value="<?= $h($array['goalsheetid']) ?>">
+                                                                <input type="hidden" name="ipf_process_closed_by" value="<?= $h($associatenumber) ?>">
+                                                                <button type="submit" style="display:inline-flex; width:fit-content; word-wrap:break-word; outline:none; background:none; padding:0; border:none;" title="Close process">
                                                                     <i class="bi bi-box-arrow-up"></i>
                                                                 </button>
                                                             </form>
-                                                        <?php else : ?>
-                                                            <?= date('d/m/y h:i:s a', strtotime($array['ipf_process_closed_on'])) ?>
+                                                        <?php else: ?>
+                                                            <?= $fmtDT($array['ipf_process_closed_on']) ?>
                                                         <?php endif; ?>
                                                     </td>
                                                 </tr>
                                             <?php endforeach; ?>
-                                        </tbody>
-                                    <?php elseif (@$id == null) : ?>
-                                        <tr>
-                                            <td colspan="6">Please select Filter value.</td>
-                                        </tr>
-                                    <?php else : ?>
-                                        <tr>
-                                            <td colspan="6">No record found for <?= @$id ?></td>
-                                        </tr>
-                                    <?php endif; ?>
+                                        <?php endif; ?>
+                                    </tbody>
                                 </table>
+                                <?php if (!$hasFilter): ?>
+                                    <div class="alert alert-info"><i class="bi bi-funnel"></i> Select at least one filter and click <strong>Search</strong>.</div>
+                                <?php elseif (!$resultArr): ?>
+                                    <div class="alert alert-warning"><i class="bi bi-exclamation-triangle"></i> No goal sheets match the selected filters.</div>
+                                <?php endif; ?>
                             </div>
-
-                            <script>
-                                var data = <?php echo json_encode($resultArr) ?>;
-                                const scriptURL = 'payment-api.php';
-
-                                data.forEach(item => {
-                                    const form = document.forms['ipfclose' + item.goalsheetid]
-                                    form.addEventListener('submit', e => {
-                                        e.preventDefault();
-
-                                        if (confirm('Are you sure you want to close the process?')) {
-                                            fetch(scriptURL, {
-                                                    method: 'POST',
-                                                    // body: new FormData(document.forms['ipfclose' + item.goalsheetid])
-                                                    body: new FormData(e.target)
-
-                                                })
-                                                .then(response => response.text())
-                                                .then(result => {
-                                                    if (result === 'success') {
-                                                        alert("The process for form ID " + item.goalsheetid + " has been closed in the system.");
-                                                        location.reload();
-                                                    } else {
-                                                        alert("Error closing the process for form ID " + item.goalsheetid + ". Please try again later or contact support.");
-                                                    }
-                                                })
-                                                .catch(error => {
-                                                    console.error('Error!', error.message);
-                                                });
-                                        } else {
-                                            alert("Process close cancelled.");
-                                        }
-                                    });
-                                    console.log(item);
-                                });
-                            </script>
                         </div>
                     </div>
                 </div><!-- End Reports -->
@@ -287,35 +391,84 @@ $resultArr = pg_fetch_all($result);
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.2.3/dist/js/bootstrap.bundle.min.js" integrity="sha384-kenU1KFdBIe4zVF0s0G1M5b4hcpxyD9F7jL+jjXkk+Q2h455rYXK/7HAuoJl+0I4" crossorigin="anonymous"></script>
 
     <!-- Template Main JS File -->
-      <script src="../assets_new/js/main.js"></script>
-  
+    <script src="../assets_new/js/main.js"></script>
+
     <script>
-        $(document).ready(function() {
-            // Check if resultArr is empty
+        $(function() {
+            // Associates: multi-select with search via fetch_associates.php
+            $('#associates').select2({
+                ajax: {
+                    url: 'fetch_associates.php',
+                    dataType: 'json',
+                    delay: 250,
+                    data: params => ({
+                        q: params.term
+                    }),
+                    processResults: data => ({
+                        results: data.results
+                    }),
+                    cache: true
+                },
+                minimumInputLength: 2,
+                placeholder: 'Search by name or associate number',
+                multiple: true,
+                width: '100%'
+            });
+
+            // Simple multi-selects
+            $('#year').select2({
+                placeholder: 'All years',
+                width: '100%',
+                closeOnSelect: false
+            });
+            $('#status').select2({
+                placeholder: 'All statuses',
+                width: '100%',
+                closeOnSelect: false
+            });
+            $('#type').select2({
+                placeholder: 'All types',
+                width: '100%',
+                closeOnSelect: false
+            });
+
+            $('#filterForm').on('submit', function() {
+                $('#searchBtn').prop('disabled', true).html('<span class="spinner-border spinner-border-sm"></span> Searching...');
+            });
+
             <?php if (!empty($resultArr)) : ?>
-                // Initialize DataTables only if resultArr is not empty
                 $('#table-id').DataTable({
-                    // paging: false,
-                    "order": [] // Disable initial sorting
-                    // other options...
+                    order: [] // keep server order
                 });
             <?php endif; ?>
         });
-    </script>
-    <script>
-        <?php if (date('m') == 1 || date('m') == 2 || date('m') == 3) { ?>
-            var currentYear = new Date().getFullYear() - 1;
-        <?php } else { ?>
-            var currentYear = new Date().getFullYear();
-        <?php } ?>
 
-        for (var i = 0; i < 5; i++) {
-            var next = currentYear + 1;
-            var year = currentYear + '-' + next;
-            //next.toString().slice(-2) 
-            $('#get_aid').append(new Option(year, year));
-            currentYear--;
-        }
+        // Close-process forms (Admin)
+        const scriptURL = 'payment-api.php';
+        document.querySelectorAll('form.ipfclose-form').forEach(form => {
+            form.addEventListener('submit', e => {
+                e.preventDefault();
+                const id = form.querySelector('[name="ipfid"]').value;
+                if (!confirm('Are you sure you want to close the process?')) {
+                    alert("Process close cancelled.");
+                    return;
+                }
+                fetch(scriptURL, {
+                        method: 'POST',
+                        body: new FormData(form)
+                    })
+                    .then(response => response.text())
+                    .then(result => {
+                        if (result === 'success') {
+                            alert("The process for form ID " + id + " has been closed in the system.");
+                            location.reload();
+                        } else {
+                            alert("Error closing the process for form ID " + id + ". Please try again later or contact support.");
+                        }
+                    })
+                    .catch(error => console.error('Error!', error.message));
+            });
+        });
     </script>
 </body>
 

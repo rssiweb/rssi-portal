@@ -271,10 +271,19 @@ $FF_API_URL = $FF_API_URL ?? 'feedforward_api.php';
         min-height: 200px;
     }
 
-    .ff-panel thead th {
+    .ff-panel thead {
         position: sticky;
         top: 0;
         z-index: 1;
+    }
+
+    .ff-panel thead th {
+        vertical-align: middle;
+        border-color: #fff;
+    }
+
+    .ff-panel thead th.ff-group {
+        text-align: center;
     }
 
     .ff-panel .ff-close {
@@ -423,6 +432,7 @@ $FF_API_URL = $FF_API_URL ?? 'feedforward_api.php';
                 '. Data shown as of ' + data.generated_at + '. Click any tile for more information.'
             ]));
 
+
             const expandBtn = el('a', {
                 href: '#',
                 role: 'button',
@@ -486,16 +496,40 @@ $FF_API_URL = $FF_API_URL ?? 'feedforward_api.php';
                 tbody = document.getElementById('ffDetBody');
             head.innerHTML = '';
             tbody.innerHTML = '';
-            head.appendChild(el('tr', {}, d.columns.map(c => el('th', {
-                text: c
-            }))));
+            const g = d.header_group;
+            if (g) {
+                // Row 1: group label over its columns; other columns span both header rows
+                const r1 = el('tr'),
+                    r2 = el('tr');
+                d.columns.forEach((c, i) => {
+                    if (i === g.from) r1.appendChild(el('th', {
+                        colspan: g.span,
+                        class: 'ff-group',
+                        text: g.label
+                    }));
+                    if (i >= g.from && i < g.from + g.span) r2.appendChild(el('th', {
+                        text: c
+                    }));
+                    else r1.appendChild(el('th', {
+                        rowspan: 2,
+                        text: c
+                    }));
+                });
+                head.appendChild(r1);
+                head.appendChild(r2);
+            } else {
+                head.appendChild(el('tr', {}, d.columns.map(c => el('th', {
+                    text: c
+                }))));
+            }
             if (!d.rows.length) tbody.appendChild(el('tr', {}, [el('td', {
                 colspan: d.columns.length,
                 class: 'text-center text-muted',
                 text: 'No records found.'
             })]));
             d.rows.forEach((r, i) => tbody.appendChild(el('tr', {
-                    style: i % 2 === 0 ? 'background:#ececec' : ''
+                    style: i % 2 === 0 ? 'background:#ececec' : '',
+                    class: d.total_last_row && i === d.rows.length - 1 ? 'fw-bold' : ''
                 },
                 r.map(c => {
                     if (c && typeof c === 'object' && c.link) return el('td', {}, [el('a', {

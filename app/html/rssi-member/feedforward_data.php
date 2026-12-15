@@ -42,6 +42,37 @@ $FEEDFORWARD_CONFIG = [
 ];
 /* ========================================================================= */
 
+/**
+ * Split a date range into 4-month periods: Apr-Jul, Aug-Nov, Dec-Mar (clipped to the range).
+ * Returns [['key' => 'YYYY-MM-DD', 'label' => 'Apr-Jul 2025', 'start' => ..., 'end' => ...], ...]
+ */
+function ff_periods($start, $end)
+{
+    $y = (int)date('Y', strtotime($start));
+    $m = (int)date('n', strtotime($start));
+    if ($m >= 4 && $m <= 7)      $bs = "$y-04-01";
+    elseif ($m >= 8 && $m <= 11) $bs = "$y-08-01";
+    elseif ($m == 12)            $bs = "$y-12-01";
+    else                         $bs = ($y - 1) . "-12-01";
+
+    $out = [];
+    while ($bs <= $end) {
+        $be   = date('Y-m-t', strtotime($bs . ' +3 months'));
+        $from = max($bs, $start);
+        $to   = min($be, $end);
+        if (date('Y-m', strtotime($from)) === date('Y-m', strtotime($to))) {
+            $label = date('M Y', strtotime($from));
+        } elseif (date('Y', strtotime($from)) === date('Y', strtotime($to))) {
+            $label = date('M', strtotime($from)) . '-' . date('M Y', strtotime($to));
+        } else {
+            $label = date('M Y', strtotime($from)) . '-' . date('M Y', strtotime($to));
+        }
+        $out[] = ['key' => $bs, 'label' => $label, 'start' => $from, 'end' => $to];
+        $bs = date('Y-m-d', strtotime($bs . ' +4 months'));
+    }
+    return $out;
+}
+
 function ff_query($con, $sql, $params)
 {
     $res = @pg_query_params($con, $sql, $params);
@@ -281,13 +312,55 @@ function getFeedforwardData($con, $assoc, $startDate, $endDate)
                    COUNT(*) FILTER (WHERE scheduled AND full_lv = 0
                                       AND eff_in IS NOT NULL AND eff_out IS NULL) AS missing_punch_out
             FROM day";
-        $r = ff_query($con, $sql, $base)[0] ?? [];
+        // Run the same calculation for each 4-month period (Apr-Jul, Aug-Nov, Dec-Mar);
+        // the tile value is the total of all periods = the whole appraisal period.
+        [$assoc, $start, $end] = $base;
+        $rows  = [];
+        $total = ['scheduled' => 0, 'worked' => 0.0, 'leave' => 0.0, 'absent' => 0.0, 'missing' => 0, 'starts' => [], 'ends' => []];
+        $isMember = false;
+        $upto = null;
+        foreach (ff_periods($start, $end) as $p) {
+            $r = ff_query($con, $sql, [$assoc, $p['start'], $p['end']])[0] ?? [];
+            $isMember  = $isMember || (($r['engagement'] ?? '') === 'Member');
+            $scheduled = (int)($r['scheduled_days'] ?? 0);
+            $worked    = (float)($r['days_worked'] ?? 0);
+            $pPct      = $scheduled > 0 ? round($worked / $scheduled * 100, 2) : null;
+            $rows[] = [
+                ff_date($r['sched_start'] ?? null),
+                ff_date($r['sched_end'] ?? null),
+                $scheduled,
+                ff_num($worked),
+                ff_num($r['leave_taken'] ?? 0),
+                ff_num($r['absent_days'] ?? 0),
+                (int)($r['missing_punch_out'] ?? 0),
+                $pPct === null ? '-' : ff_num($pPct) . '%',
+            ];
+            $total['scheduled'] += $scheduled;
+            $total['worked']    += $worked;
+            $total['leave']     += (float)($r['leave_taken'] ?? 0);
+            $total['absent']    += (float)($r['absent_days'] ?? 0);
+            $total['missing']   += (int)($r['missing_punch_out'] ?? 0);
+            if (!empty($r['sched_start'])) $total['starts'][] = $r['sched_start'];
+            if (!empty($r['sched_end']))   $total['ends'][]   = $r['sched_end'];
+            if ($p['start'] <= date('Y-m-d', strtotime('-1 day')) && !empty($r['counted_upto'])) $upto = $r['counted_upto'];
+        }
 
-        $isMember  = ($r['engagement'] ?? '') === 'Member';
-        $scheduled = $isMember ? 0 : (int)($r['scheduled_days'] ?? 0);
-        $worked    = (float)($r['days_worked'] ?? 0);
-        $pct       = $scheduled > 0 ? round($worked / $scheduled * 100, 2) : null;
-        $upto      = $r['counted_upto'] ?? null;
+        $scheduled = $isMember ? 0 : $total['scheduled'];
+        $pct       = $scheduled > 0 ? round($total['worked'] / $scheduled * 100, 2) : null;
+        if ($isMember) $rows = [];
+        $hasTotal = count($rows) > 1 || $isMember;
+        if ($hasTotal) {
+            $rows[] = [
+                ff_date($total['starts'] ? min($total['starts']) : null),
+                ff_date($total['ends'] ? max($total['ends']) : null),
+                $scheduled,
+                ff_num($total['worked']),
+                ff_num($total['leave']),
+                ff_num($total['absent']),
+                $total['missing'],
+                $pct === null ? '-' : ff_num($pct) . '%',
+            ];
+        }
 
         return [
             'type'        => 'percent',
@@ -297,21 +370,15 @@ function getFeedforwardData($con, $assoc, $startDate, $endDate)
                 : ($pct >= $cfg['allocation_green'] ? 'success' : ($pct >= $cfg['allocation_orange'] ? 'warning' : 'danger')),
             'description' => 'Days worked as a % of scheduled workdays in the appraisal period'
                 . ($upto ? ' (counted up to ' . ff_date($upto) . ')' : '')
-                . '. Same logic as the Timesheet report.',
+                . '.',
             'details'     => [
                 'title'    => 'Allocation Index',
-                'subtitle' => 'Attendance against scheduled workdays in the appraisal period',
-                'columns'  => ['Schedule Start', 'Schedule End', 'Scheduled Workdays', 'Days Worked', 'Leave Taken', 'Absent', 'Missing Punch-Out', 'Allocation Index'],
-                'rows'     => [[
-                    ff_date($r['sched_start'] ?? null),
-                    ff_date($r['sched_end'] ?? null),
-                    $scheduled,
-                    ff_num($worked),
-                    ff_num($r['leave_taken'] ?? 0),
-                    ff_num($r['absent_days'] ?? 0),
-                    (int)($r['missing_punch_out'] ?? 0),
-                    $pct === null ? '-' : ff_num($pct) . '%',
-                ]],
+                'subtitle' => 'Attendance against scheduled workdays, by 4-month period',
+                'columns'  => ['Start Date', 'End Date', 'Scheduled Workdays', 'Days Worked', 'Leave Taken', 'Absent', 'Missing Punch-Out', 'Allocation Index'],
+                // "Allocation Period" heading over Start Date + End Date (same as the Timesheet report)
+                'header_group' => ['label' => 'Allocation Period', 'from' => 0, 'span' => 2],
+                'rows'     => $rows,
+                'total_last_row' => $hasTotal,
             ],
         ];
     });
