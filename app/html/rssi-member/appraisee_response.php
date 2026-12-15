@@ -13,6 +13,7 @@ if (!isLoggedIn("aid")) {
 }
 
 validation();
+require_once __DIR__ . "/ipf_util.php"; // weights shown the same way as on the manager / reviewer pages
 ?>
 
 <?php
@@ -311,6 +312,7 @@ if (!$result) {
                                                     <p>Scoping & planning (Operational efficiency, Individual contribution, Gearing up for future,
                                                         Student centricity, Audits & Compliance)</p>
                                                     <?php echo ($array['reviewer_response_complete'] == "yes") ? "<p>Rating Scale: 5- Very Satisfied, 4- Satisfied, 3- Neutral, 2- Unsatisfied, 1- Very Unsatisfied</p>" : "" ?>
+                                                    <p class="small text-muted"><strong>Weight</strong> (1&ndash;5) shows how important each goal or attribute is: items with a higher weight count more towards your IPF. IPF = &Sigma;(rating &times; weight) &divide; &Sigma;(weight).</p>
                                                     <div class="float-end mb-3"><?php include 'feedforward_widget.php'; ?>
                                                         <?php echo feedforwardButton($array['goalsheetid']); ?></div>
                                                     <table class="table table-bordered resizable-table">
@@ -318,6 +320,7 @@ if (!$result) {
                                                             <tr>
                                                                 <th scope="col" id="cw">Parameter</th>
                                                                 <th scope="col" id="cw">Expectation</th>
+                                                                <th scope="col" title="How much this item counts in the IPF">Weight</th>
                                                                 <th scope="col">Appraisee Response</th>
                                                                 <th scope="col">Rating Obtained</th>
                                                                 <th scope="col">Manager Remarks</th>
@@ -331,6 +334,7 @@ if (!$result) {
                                                                 <td>
                                                                     <?php echo $array['expectation_1'] ?>
                                                                 </td>
+                                                                <td class="text-center"><?php echo ipf_slot_used($array, 1) ? ipf_weight($array['max_rating_1']) : '' ?></td>
                                                                 <td><textarea name="appraisee_response_1" id="appraisee_response_1"><?php echo $array['appraisee_response_1'] ?></textarea>
                                                                 </td>
                                                                 <td>
@@ -347,6 +351,7 @@ if (!$result) {
                                                                 <td>
                                                                     <?php echo $array['expectation_2'] ?>
                                                                 </td>
+                                                                <td class="text-center"><?php echo ipf_slot_used($array, 2) ? ipf_weight($array['max_rating_2']) : '' ?></td>
                                                                 <td><textarea name="appraisee_response_2" id="appraisee_response_2"><?php echo $array['appraisee_response_2'] ?></textarea>
                                                                 </td>
                                                                 <td>
@@ -363,6 +368,7 @@ if (!$result) {
                                                                 <td>
                                                                     <?php echo $array['expectation_3'] ?>
                                                                 </td>
+                                                                <td class="text-center"><?php echo ipf_slot_used($array, 3) ? ipf_weight($array['max_rating_3']) : '' ?></td>
                                                                 <td><textarea name="appraisee_response_3" id="appraisee_response_3"><?php echo $array['appraisee_response_3'] ?></textarea>
                                                                 </td>
                                                                 <td>
@@ -379,6 +385,7 @@ if (!$result) {
                                                                 <td>
                                                                     <?php echo $array['expectation_4'] ?>
                                                                 </td>
+                                                                <td class="text-center"><?php echo ipf_slot_used($array, 4) ? ipf_weight($array['max_rating_4']) : '' ?></td>
                                                                 <td><textarea name="appraisee_response_4" id="appraisee_response_4"><?php echo $array['appraisee_response_4'] ?></textarea>
                                                                 </td>
                                                                 <td>
@@ -395,6 +402,7 @@ if (!$result) {
                                                                 <td>
                                                                     <?php echo $array['expectation_5'] ?>
                                                                 </td>
+                                                                <td class="text-center"><?php echo ipf_slot_used($array, 5) ? ipf_weight($array['max_rating_5']) : '' ?></td>
                                                                 <td><textarea name="appraisee_response_5" id="appraisee_response_5"><?php echo $array['appraisee_response_5'] ?></textarea>
                                                                 </td>
                                                                 <td>
@@ -411,6 +419,7 @@ if (!$result) {
                                                                 <td>
                                                                     <?php echo $array['expectation_6'] ?>
                                                                 </td>
+                                                                <td class="text-center"><?php echo ipf_slot_used($array, 6) ? ipf_weight($array['max_rating_6']) : '' ?></td>
                                                                 <td><textarea name="appraisee_response_6" id="appraisee_response_6"><?php echo $array['appraisee_response_6'] ?></textarea>
                                                                 </td>
                                                                 <td>
@@ -427,6 +436,7 @@ if (!$result) {
                                                                 <td>
                                                                     <?php echo $array['expectation_7'] ?>
                                                                 </td>
+                                                                <td class="text-center"><?php echo ipf_slot_used($array, 7) ? ipf_weight($array['max_rating_7']) : '' ?></td>
                                                                 <td><textarea name="appraisee_response_7" id="appraisee_response_7"><?php echo $array['appraisee_response_7'] ?></textarea>
                                                                 </td>
                                                                 <td>
@@ -443,6 +453,7 @@ if (!$result) {
                                                                 <td>
                                                                     <?php echo $array['expectation_8'] ?>
                                                                 </td>
+                                                                <td class="text-center"><?php echo ipf_slot_used($array, 8) ? ipf_weight($array['max_rating_8']) : '' ?></td>
                                                                 <td><textarea name="appraisee_response_8" id="appraisee_response_8"><?php echo $array['appraisee_response_8'] ?></textarea>
                                                                 </td>
                                                                 <td>
@@ -459,6 +470,7 @@ if (!$result) {
                                                                 <td>
                                                                     <?php echo $array['expectation_9'] ?>
                                                                 </td>
+                                                                <td class="text-center"><?php echo ipf_slot_used($array, 9) ? ipf_weight($array['max_rating_9']) : '' ?></td>
                                                                 <td><textarea name="appraisee_response_9" id="appraisee_response_9"><?php echo $array['appraisee_response_9'] ?></textarea>
                                                                 </td>
                                                                 <td>
@@ -475,6 +487,7 @@ if (!$result) {
                                                                 <td>
                                                                     <?php echo $array['expectation_10'] ?>
                                                                 </td>
+                                                                <td class="text-center"><?php echo ipf_slot_used($array, 10) ? ipf_weight($array['max_rating_10']) : '' ?></td>
                                                                 <td><textarea name="appraisee_response_10" id="appraisee_response_10"><?php echo $array['appraisee_response_10'] ?></textarea>
                                                                 </td>
                                                                 <td>
@@ -495,6 +508,7 @@ if (!$result) {
                                                             <tr>
                                                                 <th scope="col" id="cw">Parameter</th>
                                                                 <th scope="col" id="cw1">Expectation</th>
+                                                                <th scope="col" title="How much this item counts in the IPF">Weight</th>
                                                                 <th scope="col">Appraisee Response</th>
                                                                 <th scope="col">Rating Obtained</th>
                                                                 <th scope="col">Manager Remarks</th>
@@ -508,6 +522,7 @@ if (!$result) {
                                                                 <td>
                                                                     <?php echo $array['expectation_11'] ?>
                                                                 </td>
+                                                                <td class="text-center"><?php echo ipf_slot_used($array, 11) ? ipf_weight($array['max_rating_11']) : '' ?></td>
                                                                 <td><textarea name="appraisee_response_11" id="appraisee_response_11"><?php echo $array['appraisee_response_11'] ?></textarea>
                                                                 </td>
                                                                 <td>
@@ -524,6 +539,7 @@ if (!$result) {
                                                                 <td>
                                                                     <?php echo $array['expectation_12'] ?>
                                                                 </td>
+                                                                <td class="text-center"><?php echo ipf_slot_used($array, 12) ? ipf_weight($array['max_rating_12']) : '' ?></td>
                                                                 <td><textarea name="appraisee_response_12" id="appraisee_response_12"><?php echo $array['appraisee_response_12'] ?></textarea>
                                                                 </td>
                                                                 <td>
@@ -540,6 +556,7 @@ if (!$result) {
                                                                 <td>
                                                                     <?php echo $array['expectation_13'] ?>
                                                                 </td>
+                                                                <td class="text-center"><?php echo ipf_slot_used($array, 13) ? ipf_weight($array['max_rating_13']) : '' ?></td>
                                                                 <td><textarea name="appraisee_response_13" id="appraisee_response_13"><?php echo $array['appraisee_response_13'] ?></textarea>
                                                                 </td>
                                                                 <td>
@@ -556,6 +573,7 @@ if (!$result) {
                                                                 <td>
                                                                     <?php echo $array['expectation_14'] ?>
                                                                 </td>
+                                                                <td class="text-center"><?php echo ipf_slot_used($array, 14) ? ipf_weight($array['max_rating_14']) : '' ?></td>
                                                                 <td><textarea name="appraisee_response_14" id="appraisee_response_14"><?php echo $array['appraisee_response_14'] ?></textarea>
                                                                 </td>
                                                                 <td>
@@ -572,6 +590,7 @@ if (!$result) {
                                                                 <td>
                                                                     <?php echo $array['expectation_15'] ?>
                                                                 </td>
+                                                                <td class="text-center"><?php echo ipf_slot_used($array, 15) ? ipf_weight($array['max_rating_15']) : '' ?></td>
                                                                 <td><textarea name="appraisee_response_15" id="appraisee_response_15"><?php echo $array['appraisee_response_15'] ?></textarea>
                                                                 </td>
                                                                 <td>
@@ -588,6 +607,7 @@ if (!$result) {
                                                                 <td>
                                                                     <?php echo $array['expectation_16'] ?>
                                                                 </td>
+                                                                <td class="text-center"><?php echo ipf_slot_used($array, 16) ? ipf_weight($array['max_rating_16']) : '' ?></td>
                                                                 <td><textarea name="appraisee_response_16" id="appraisee_response_16"><?php echo $array['appraisee_response_16'] ?></textarea>
                                                                 </td>
                                                                 <td>
@@ -604,6 +624,7 @@ if (!$result) {
                                                                 <td>
                                                                     <?php echo $array['expectation_17'] ?>
                                                                 </td>
+                                                                <td class="text-center"><?php echo ipf_slot_used($array, 17) ? ipf_weight($array['max_rating_17']) : '' ?></td>
                                                                 <td><textarea name="appraisee_response_17" id="appraisee_response_17"><?php echo $array['appraisee_response_17'] ?></textarea>
                                                                 </td>
                                                                 <td>
@@ -620,6 +641,7 @@ if (!$result) {
                                                                 <td>
                                                                     <?php echo $array['expectation_18'] ?>
                                                                 </td>
+                                                                <td class="text-center"><?php echo ipf_slot_used($array, 18) ? ipf_weight($array['max_rating_18']) : '' ?></td>
                                                                 <td><textarea name="appraisee_response_18" id="appraisee_response_18"><?php echo $array['appraisee_response_18'] ?></textarea>
                                                                 </td>
                                                                 <td>
@@ -636,6 +658,7 @@ if (!$result) {
                                                                 <td>
                                                                     <?php echo $array['expectation_19'] ?>
                                                                 </td>
+                                                                <td class="text-center"><?php echo ipf_slot_used($array, 19) ? ipf_weight($array['max_rating_19']) : '' ?></td>
                                                                 <td><textarea name="appraisee_response_19" id="appraisee_response_19"><?php echo $array['appraisee_response_19'] ?></textarea>
                                                                 </td>
                                                                 <td>
@@ -652,6 +675,7 @@ if (!$result) {
                                                                 <td>
                                                                     <?php echo $array['expectation_20'] ?>
                                                                 </td>
+                                                                <td class="text-center"><?php echo ipf_slot_used($array, 20) ? ipf_weight($array['max_rating_20']) : '' ?></td>
                                                                 <td><textarea name="appraisee_response_20" id="appraisee_response_20"><?php echo $array['appraisee_response_20'] ?></textarea>
                                                                 </td>
                                                                 <td>

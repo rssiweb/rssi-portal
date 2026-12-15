@@ -12,7 +12,9 @@ if (!isLoggedIn("aid")) {
     exit;
 }
 
-validation(); ?>
+validation();
+require_once __DIR__ . "/ipf_util.php"; // weighted IPF (shared with mresponse_save / mresponse_submit / m1response_submit)
+?>
 
 <?php
 // Retrieve student ID from form input
@@ -318,6 +320,7 @@ if (!$result) {
                                                 <h2>Goals</h2>
                                                 <p>Scoping & planning (Operational efficiency, Individual contribution, Gearing up for future, Student centricity, Audits & Compliance)</p>
                                                 <p>Rating Scale: 5- Very Satisfied, 4- Satisfied, 3- Neutral, 2- Unsatisfied, 1- Very Unsatisfied</p>
+                                                <p class="small text-muted">IPF is the weighted average of the ratings: each rating counts as many times as its <strong>Weight</strong> (1&ndash;5). IPF = &Sigma;(rating &times; weight) &divide; &Sigma;(weight).</p>
                                                 <div class="float-end mb-3"><?php include 'feedforward_widget.php'; ?>
                                                     <?php echo feedforwardButton($array['goalsheetid']); ?></div>
                                                 <table class="table table-bordered resizable-table">
@@ -325,6 +328,7 @@ if (!$result) {
                                                         <tr>
                                                             <th scope="col" id="cw">Parameter</th>
                                                             <th scope="col" id="cw">Expectation</th>
+                                                            <th scope="col" title="Max Rating: how much this item counts in the IPF">Weight</th>
                                                             <th scope="col">Appraisee Response</th>
                                                             <th scope="col">Rating Obtained</th>
                                                             <th scope="col">Manager Remarks</th>
@@ -334,9 +338,10 @@ if (!$result) {
                                                         <tr>
                                                             <td id="parameter_1"><?php echo $array['parameter_1'] ?></td>
                                                             <td><?php echo $array['expectation_1'] ?></td>
+                                                            <td class="text-center"><?php echo ipf_slot_used($array, 1) ? ipf_weight($array['max_rating_1']) : '' ?></td>
                                                             <td><textarea name="appraisee_response_1" id="appraisee_response_1" disabled><?php echo $array['appraisee_response_1'] ?></textarea></td>
                                                             <td>
-                                                                <select name="rating_obtained_1" id="rating_obtained_1" class="form-select rating-select" <?php echo $disabled ? 'disabled' : ''; ?>>
+                                                                <select name="rating_obtained_1" id="rating_obtained_1" class="form-select rating-select" data-weight="<?php echo ipf_weight($array['max_rating_1']) ?>" <?php echo $disabled ? 'disabled' : ''; ?>>
 
                                                                     <?php if ($array['rating_obtained_1'] == null) { ?>
                                                                         <option disabled selected hidden>Select</option>
@@ -359,9 +364,10 @@ if (!$result) {
                                                         <tr>
                                                             <td id="parameter_2"><?php echo $array['parameter_2'] ?></td>
                                                             <td><?php echo $array['expectation_2'] ?></td>
+                                                            <td class="text-center"><?php echo ipf_slot_used($array, 2) ? ipf_weight($array['max_rating_2']) : '' ?></td>
                                                             <td><textarea name="appraisee_response_2" id="appraisee_response_2" disabled><?php echo $array['appraisee_response_2'] ?></textarea></td>
                                                             <td>
-                                                                <select name="rating_obtained_2" id="rating_obtained_2" class="form-select rating-select" <?php echo $disabled ? 'disabled' : ''; ?>>
+                                                                <select name="rating_obtained_2" id="rating_obtained_2" class="form-select rating-select" data-weight="<?php echo ipf_weight($array['max_rating_2']) ?>" <?php echo $disabled ? 'disabled' : ''; ?>>
 
                                                                     <?php if ($array['rating_obtained_2'] == null) { ?>
                                                                         <option disabled selected hidden>Select</option>
@@ -383,9 +389,10 @@ if (!$result) {
                                                         <tr>
                                                             <td id="parameter_3"><?php echo $array['parameter_3'] ?></td>
                                                             <td><?php echo $array['expectation_3'] ?></td>
+                                                            <td class="text-center"><?php echo ipf_slot_used($array, 3) ? ipf_weight($array['max_rating_3']) : '' ?></td>
                                                             <td><textarea name="appraisee_response_3" id="appraisee_response_3" disabled><?php echo $array['appraisee_response_3'] ?></textarea></td>
                                                             <td>
-                                                                <select name="rating_obtained_3" id="rating_obtained_3" class="form-select rating-select" <?php echo $disabled ? 'disabled' : ''; ?>>
+                                                                <select name="rating_obtained_3" id="rating_obtained_3" class="form-select rating-select" data-weight="<?php echo ipf_weight($array['max_rating_3']) ?>" <?php echo $disabled ? 'disabled' : ''; ?>>
 
                                                                     <?php if ($array['rating_obtained_3'] == null) { ?>
                                                                         <option disabled selected hidden>Select</option>
@@ -407,9 +414,10 @@ if (!$result) {
                                                         <tr>
                                                             <td id="parameter_4"><?php echo $array['parameter_4'] ?></td>
                                                             <td><?php echo $array['expectation_4'] ?></td>
+                                                            <td class="text-center"><?php echo ipf_slot_used($array, 4) ? ipf_weight($array['max_rating_4']) : '' ?></td>
                                                             <td><textarea name="appraisee_response_4" id="appraisee_response_4" disabled><?php echo $array['appraisee_response_4'] ?></textarea></td>
                                                             <td>
-                                                                <select name="rating_obtained_4" id="rating_obtained_4" class="form-select rating-select" <?php echo $disabled ? 'disabled' : ''; ?>>
+                                                                <select name="rating_obtained_4" id="rating_obtained_4" class="form-select rating-select" data-weight="<?php echo ipf_weight($array['max_rating_4']) ?>" <?php echo $disabled ? 'disabled' : ''; ?>>
 
                                                                     <?php if ($array['rating_obtained_4'] == null) { ?>
                                                                         <option disabled selected hidden>Select</option>
@@ -431,9 +439,10 @@ if (!$result) {
                                                         <tr>
                                                             <td id="parameter_5"><?php echo $array['parameter_5'] ?></td>
                                                             <td><?php echo $array['expectation_5'] ?></td>
+                                                            <td class="text-center"><?php echo ipf_slot_used($array, 5) ? ipf_weight($array['max_rating_5']) : '' ?></td>
                                                             <td><textarea name="appraisee_response_5" id="appraisee_response_5" disabled><?php echo $array['appraisee_response_5'] ?></textarea></td>
                                                             <td>
-                                                                <select name="rating_obtained_5" id="rating_obtained_5" class="form-select rating-select" <?php echo $disabled ? 'disabled' : ''; ?>>
+                                                                <select name="rating_obtained_5" id="rating_obtained_5" class="form-select rating-select" data-weight="<?php echo ipf_weight($array['max_rating_5']) ?>" <?php echo $disabled ? 'disabled' : ''; ?>>
 
                                                                     <?php if ($array['rating_obtained_5'] == null) { ?>
                                                                         <option disabled selected hidden>Select</option>
@@ -455,9 +464,10 @@ if (!$result) {
                                                         <tr>
                                                             <td id="parameter_6"><?php echo $array['parameter_6'] ?></td>
                                                             <td><?php echo $array['expectation_6'] ?></td>
+                                                            <td class="text-center"><?php echo ipf_slot_used($array, 6) ? ipf_weight($array['max_rating_6']) : '' ?></td>
                                                             <td><textarea name="appraisee_response_6" id="appraisee_response_6" disabled><?php echo $array['appraisee_response_6'] ?></textarea></td>
                                                             <td>
-                                                                <select name="rating_obtained_6" id="rating_obtained_6" class="form-select rating-select" <?php echo $disabled ? 'disabled' : ''; ?>>
+                                                                <select name="rating_obtained_6" id="rating_obtained_6" class="form-select rating-select" data-weight="<?php echo ipf_weight($array['max_rating_6']) ?>" <?php echo $disabled ? 'disabled' : ''; ?>>
 
                                                                     <?php if ($array['rating_obtained_6'] == null) { ?>
                                                                         <option disabled selected hidden>Select</option>
@@ -479,9 +489,10 @@ if (!$result) {
                                                         <tr>
                                                             <td id="parameter_7"><?php echo $array['parameter_7'] ?></td>
                                                             <td><?php echo $array['expectation_7'] ?></td>
+                                                            <td class="text-center"><?php echo ipf_slot_used($array, 7) ? ipf_weight($array['max_rating_7']) : '' ?></td>
                                                             <td><textarea name="appraisee_response_7" id="appraisee_response_7" disabled><?php echo $array['appraisee_response_7'] ?></textarea></td>
                                                             <td>
-                                                                <select name="rating_obtained_7" id="rating_obtained_7" class="form-select rating-select" <?php echo $disabled ? 'disabled' : ''; ?>>
+                                                                <select name="rating_obtained_7" id="rating_obtained_7" class="form-select rating-select" data-weight="<?php echo ipf_weight($array['max_rating_7']) ?>" <?php echo $disabled ? 'disabled' : ''; ?>>
 
                                                                     <?php if ($array['rating_obtained_7'] == null) { ?>
                                                                         <option disabled selected hidden>Select</option>
@@ -503,9 +514,10 @@ if (!$result) {
                                                         <tr>
                                                             <td id="parameter_8"><?php echo $array['parameter_8'] ?></td>
                                                             <td><?php echo $array['expectation_8'] ?></td>
+                                                            <td class="text-center"><?php echo ipf_slot_used($array, 8) ? ipf_weight($array['max_rating_8']) : '' ?></td>
                                                             <td><textarea name="appraisee_response_8" id="appraisee_response_8" disabled><?php echo $array['appraisee_response_8'] ?></textarea></td>
                                                             <td>
-                                                                <select name="rating_obtained_8" id="rating_obtained_8" class="form-select rating-select" <?php echo $disabled ? 'disabled' : ''; ?>>
+                                                                <select name="rating_obtained_8" id="rating_obtained_8" class="form-select rating-select" data-weight="<?php echo ipf_weight($array['max_rating_8']) ?>" <?php echo $disabled ? 'disabled' : ''; ?>>
 
                                                                     <?php if ($array['rating_obtained_8'] == null) { ?>
                                                                         <option disabled selected hidden>Select</option>
@@ -527,9 +539,10 @@ if (!$result) {
                                                         <tr>
                                                             <td id="parameter_9"><?php echo $array['parameter_9'] ?></td>
                                                             <td><?php echo $array['expectation_9'] ?></td>
+                                                            <td class="text-center"><?php echo ipf_slot_used($array, 9) ? ipf_weight($array['max_rating_9']) : '' ?></td>
                                                             <td><textarea name="appraisee_response_9" id="appraisee_response_9" disabled><?php echo $array['appraisee_response_9'] ?></textarea></td>
                                                             <td>
-                                                                <select name="rating_obtained_9" id="rating_obtained_9" class="form-select rating-select" <?php echo $disabled ? 'disabled' : ''; ?>>
+                                                                <select name="rating_obtained_9" id="rating_obtained_9" class="form-select rating-select" data-weight="<?php echo ipf_weight($array['max_rating_9']) ?>" <?php echo $disabled ? 'disabled' : ''; ?>>
 
                                                                     <?php if ($array['rating_obtained_9'] == null) { ?>
                                                                         <option disabled selected hidden>Select</option>
@@ -551,9 +564,10 @@ if (!$result) {
                                                         <tr>
                                                             <td id="parameter_10"><?php echo $array['parameter_10'] ?></td>
                                                             <td><?php echo $array['expectation_10'] ?></td>
+                                                            <td class="text-center"><?php echo ipf_slot_used($array, 10) ? ipf_weight($array['max_rating_10']) : '' ?></td>
                                                             <td><textarea name="appraisee_response_10" id="appraisee_response_10" disabled><?php echo $array['appraisee_response_10'] ?></textarea></td>
                                                             <td>
-                                                                <select name="rating_obtained_10" id="rating_obtained_10" class="form-select rating-select" <?php echo $disabled ? 'disabled' : ''; ?>>
+                                                                <select name="rating_obtained_10" id="rating_obtained_10" class="form-select rating-select" data-weight="<?php echo ipf_weight($array['max_rating_10']) ?>" <?php echo $disabled ? 'disabled' : ''; ?>>
 
                                                                     <?php if ($array['rating_obtained_10'] == null) { ?>
                                                                         <option disabled selected hidden>Select</option>
@@ -585,6 +599,7 @@ if (!$result) {
                                                         <tr>
                                                             <th scope="col" id="cw">Parameter</th>
                                                             <th scope="col" id="cw1">Expectation</th>
+                                                            <th scope="col" title="Max Rating: how much this item counts in the IPF">Weight</th>
                                                             <th scope="col">Appraisee Response</th>
                                                             <th scope="col">Rating Obtained</th>
                                                             <th scope="col">Manager Remarks</th>
@@ -594,9 +609,10 @@ if (!$result) {
                                                         <tr>
                                                             <td id="parameter_11"><?php echo $array['parameter_11'] ?></td>
                                                             <td><?php echo $array['expectation_11'] ?></td>
+                                                            <td class="text-center"><?php echo ipf_slot_used($array, 11) ? ipf_weight($array['max_rating_11']) : '' ?></td>
                                                             <td><textarea name="appraisee_response_11" id="appraisee_response_11" disabled><?php echo $array['appraisee_response_11'] ?></textarea></td>
                                                             <td>
-                                                                <select name="rating_obtained_11" id="rating_obtained_11" class="form-select rating-select" <?php echo $disabled ? 'disabled' : ''; ?>>
+                                                                <select name="rating_obtained_11" id="rating_obtained_11" class="form-select rating-select" data-weight="<?php echo ipf_weight($array['max_rating_11']) ?>" <?php echo $disabled ? 'disabled' : ''; ?>>
 
                                                                     <?php if ($array['rating_obtained_11'] == null) { ?>
                                                                         <option disabled selected hidden>Select</option>
@@ -618,9 +634,10 @@ if (!$result) {
                                                         <tr>
                                                             <td id="parameter_12"><?php echo $array['parameter_12'] ?></td>
                                                             <td><?php echo $array['expectation_12'] ?></td>
+                                                            <td class="text-center"><?php echo ipf_slot_used($array, 12) ? ipf_weight($array['max_rating_12']) : '' ?></td>
                                                             <td><textarea name="appraisee_response_12" id="appraisee_response_12" disabled><?php echo $array['appraisee_response_12'] ?></textarea></td>
                                                             <td>
-                                                                <select name="rating_obtained_12" id="rating_obtained_12" class="form-select rating-select" <?php echo $disabled ? 'disabled' : ''; ?>>
+                                                                <select name="rating_obtained_12" id="rating_obtained_12" class="form-select rating-select" data-weight="<?php echo ipf_weight($array['max_rating_12']) ?>" <?php echo $disabled ? 'disabled' : ''; ?>>
 
                                                                     <?php if ($array['rating_obtained_12'] == null) { ?>
                                                                         <option disabled selected hidden>Select</option>
@@ -642,9 +659,10 @@ if (!$result) {
                                                         <tr>
                                                             <td id="parameter_13"><?php echo $array['parameter_13'] ?></td>
                                                             <td><?php echo $array['expectation_13'] ?></td>
+                                                            <td class="text-center"><?php echo ipf_slot_used($array, 13) ? ipf_weight($array['max_rating_13']) : '' ?></td>
                                                             <td><textarea name="appraisee_response_13" id="appraisee_response_13" disabled><?php echo $array['appraisee_response_13'] ?></textarea></td>
                                                             <td>
-                                                                <select name="rating_obtained_13" id="rating_obtained_13" class="form-select rating-select" <?php echo $disabled ? 'disabled' : ''; ?>>
+                                                                <select name="rating_obtained_13" id="rating_obtained_13" class="form-select rating-select" data-weight="<?php echo ipf_weight($array['max_rating_13']) ?>" <?php echo $disabled ? 'disabled' : ''; ?>>
 
                                                                     <?php if ($array['rating_obtained_13'] == null) { ?>
                                                                         <option disabled selected hidden>Select</option>
@@ -666,9 +684,10 @@ if (!$result) {
                                                         <tr>
                                                             <td id="parameter_14"><?php echo $array['parameter_14'] ?></td>
                                                             <td><?php echo $array['expectation_14'] ?></td>
+                                                            <td class="text-center"><?php echo ipf_slot_used($array, 14) ? ipf_weight($array['max_rating_14']) : '' ?></td>
                                                             <td><textarea name="appraisee_response_14" id="appraisee_response_14" disabled><?php echo $array['appraisee_response_14'] ?></textarea></td>
                                                             <td>
-                                                                <select name="rating_obtained_14" id="rating_obtained_14" class="form-select rating-select" <?php echo $disabled ? 'disabled' : ''; ?>>
+                                                                <select name="rating_obtained_14" id="rating_obtained_14" class="form-select rating-select" data-weight="<?php echo ipf_weight($array['max_rating_14']) ?>" <?php echo $disabled ? 'disabled' : ''; ?>>
 
                                                                     <?php if ($array['rating_obtained_14'] == null) { ?>
                                                                         <option disabled selected hidden>Select</option>
@@ -690,9 +709,10 @@ if (!$result) {
                                                         <tr>
                                                             <td id="parameter_15"><?php echo $array['parameter_15'] ?></td>
                                                             <td><?php echo $array['expectation_15'] ?></td>
+                                                            <td class="text-center"><?php echo ipf_slot_used($array, 15) ? ipf_weight($array['max_rating_15']) : '' ?></td>
                                                             <td><textarea name="appraisee_response_15" id="appraisee_response_15" disabled><?php echo $array['appraisee_response_15'] ?></textarea></td>
                                                             <td>
-                                                                <select name="rating_obtained_15" id="rating_obtained_15" class="form-select rating-select" <?php echo $disabled ? 'disabled' : ''; ?>>
+                                                                <select name="rating_obtained_15" id="rating_obtained_15" class="form-select rating-select" data-weight="<?php echo ipf_weight($array['max_rating_15']) ?>" <?php echo $disabled ? 'disabled' : ''; ?>>
 
                                                                     <?php if ($array['rating_obtained_15'] == null) { ?>
                                                                         <option disabled selected hidden>Select</option>
@@ -714,9 +734,10 @@ if (!$result) {
                                                         <tr>
                                                             <td id="parameter_16"><?php echo $array['parameter_16'] ?></td>
                                                             <td><?php echo $array['expectation_16'] ?></td>
+                                                            <td class="text-center"><?php echo ipf_slot_used($array, 16) ? ipf_weight($array['max_rating_16']) : '' ?></td>
                                                             <td><textarea name="appraisee_response_16" id="appraisee_response_16" disabled><?php echo $array['appraisee_response_16'] ?></textarea></td>
                                                             <td>
-                                                                <select name="rating_obtained_16" id="rating_obtained_16" class="form-select rating-select" <?php echo $disabled ? 'disabled' : ''; ?>>
+                                                                <select name="rating_obtained_16" id="rating_obtained_16" class="form-select rating-select" data-weight="<?php echo ipf_weight($array['max_rating_16']) ?>" <?php echo $disabled ? 'disabled' : ''; ?>>
 
                                                                     <?php if ($array['rating_obtained_16'] == null) { ?>
                                                                         <option disabled selected hidden>Select</option>
@@ -738,9 +759,10 @@ if (!$result) {
                                                         <tr>
                                                             <td id="parameter_17"><?php echo $array['parameter_17'] ?></td>
                                                             <td><?php echo $array['expectation_17'] ?></td>
+                                                            <td class="text-center"><?php echo ipf_slot_used($array, 17) ? ipf_weight($array['max_rating_17']) : '' ?></td>
                                                             <td><textarea name="appraisee_response_17" id="appraisee_response_17" disabled><?php echo $array['appraisee_response_17'] ?></textarea></td>
                                                             <td>
-                                                                <select name="rating_obtained_17" id="rating_obtained_17" class="form-select rating-select" <?php echo $disabled ? 'disabled' : ''; ?>>
+                                                                <select name="rating_obtained_17" id="rating_obtained_17" class="form-select rating-select" data-weight="<?php echo ipf_weight($array['max_rating_17']) ?>" <?php echo $disabled ? 'disabled' : ''; ?>>
 
                                                                     <?php if ($array['rating_obtained_17'] == null) { ?>
                                                                         <option disabled selected hidden>Select</option>
@@ -762,9 +784,10 @@ if (!$result) {
                                                         <tr>
                                                             <td id="parameter_18"><?php echo $array['parameter_18'] ?></td>
                                                             <td><?php echo $array['expectation_18'] ?></td>
+                                                            <td class="text-center"><?php echo ipf_slot_used($array, 18) ? ipf_weight($array['max_rating_18']) : '' ?></td>
                                                             <td><textarea name="appraisee_response_18" id="appraisee_response_18" disabled><?php echo $array['appraisee_response_18'] ?></textarea></td>
                                                             <td>
-                                                                <select name="rating_obtained_18" id="rating_obtained_18" class="form-select rating-select" <?php echo $disabled ? 'disabled' : ''; ?>>
+                                                                <select name="rating_obtained_18" id="rating_obtained_18" class="form-select rating-select" data-weight="<?php echo ipf_weight($array['max_rating_18']) ?>" <?php echo $disabled ? 'disabled' : ''; ?>>
 
                                                                     <?php if ($array['rating_obtained_18'] == null) { ?>
                                                                         <option disabled selected hidden>Select</option>
@@ -786,9 +809,10 @@ if (!$result) {
                                                         <tr>
                                                             <td id="parameter_19"><?php echo $array['parameter_19'] ?></td>
                                                             <td><?php echo $array['expectation_19'] ?></td>
+                                                            <td class="text-center"><?php echo ipf_slot_used($array, 19) ? ipf_weight($array['max_rating_19']) : '' ?></td>
                                                             <td><textarea name="appraisee_response_19" id="appraisee_response_19" disabled><?php echo $array['appraisee_response_19'] ?></textarea></td>
                                                             <td>
-                                                                <select name="rating_obtained_19" id="rating_obtained_19" class="form-select rating-select" <?php echo $disabled ? 'disabled' : ''; ?>>
+                                                                <select name="rating_obtained_19" id="rating_obtained_19" class="form-select rating-select" data-weight="<?php echo ipf_weight($array['max_rating_19']) ?>" <?php echo $disabled ? 'disabled' : ''; ?>>
 
                                                                     <?php if ($array['rating_obtained_19'] == null) { ?>
                                                                         <option disabled selected hidden>Select</option>
@@ -810,9 +834,10 @@ if (!$result) {
                                                         <tr>
                                                             <td id="parameter_20"><?php echo $array['parameter_20'] ?></td>
                                                             <td><?php echo $array['expectation_20'] ?></td>
+                                                            <td class="text-center"><?php echo ipf_slot_used($array, 20) ? ipf_weight($array['max_rating_20']) : '' ?></td>
                                                             <td><textarea name="appraisee_response_20" id="appraisee_response_20" disabled><?php echo $array['appraisee_response_20'] ?></textarea></td>
                                                             <td>
-                                                                <select name="rating_obtained_20" id="rating_obtained_20" class="form-select rating-select" <?php echo $disabled ? 'disabled' : ''; ?>>
+                                                                <select name="rating_obtained_20" id="rating_obtained_20" class="form-select rating-select" data-weight="<?php echo ipf_weight($array['max_rating_20']) ?>" <?php echo $disabled ? 'disabled' : ''; ?>>
 
                                                                     <?php if ($array['rating_obtained_20'] == null) { ?>
                                                                         <option disabled selected hidden>Select</option>
@@ -957,36 +982,27 @@ if (!$result) {
     </script>
 
     <script>
-        // Find all the rating select fields
+        // Weighted live IPF: same formula as mresponse_save / mresponse_submit (ipf_util.php)
         const ratingSelects = document.querySelectorAll('.rating-select');
-
-        // Add an event listener to each select field
         ratingSelects.forEach(select => {
             select.addEventListener('input', calculateRatingAverage);
+            select.addEventListener('change', calculateRatingAverage);
         });
 
-        // Calculate the average of the rating fields
         function calculateRatingAverage() {
-            // Get the value of each rating select field
-            const ratings = [];
+            let sumW = 0,
+                sumRW = 0;
             ratingSelects.forEach(select => {
-                if (select.value !== '') {
-                    ratings.push(parseInt(select.value));
-                }
+                if (select.disabled) return; // empty slot or locked sheet
+                const r = parseInt(select.value, 10);
+                if (isNaN(r)) return; // not rated yet ("Select")
+                const w = parseInt(select.dataset.weight, 10) || 1;
+                sumW += w;
+                sumRW += r * w;
             });
-
-            // Calculate the average of the ratings, if there are non-empty values
-            if (ratings.length > 0) {
-                const average = ratings.reduce((total, rating) => total + rating) / ratings.length;
-
-                // Display the average in the span element
-                const averageElement = document.getElementById('rating-average');
-                averageElement.textContent = `Live Calculation: ${average.toFixed(2)}`;
-            } else {
-                // Clear the span element if all the values are empty
-                const averageElement = document.getElementById('rating-average');
-                averageElement.textContent = '';
-            }
+            const averageElement = document.getElementById('rating-average');
+            if (!averageElement) return;
+            averageElement.textContent = sumW > 0 ? `Live Calculation: ${(sumRW / sumW).toFixed(2)}` : '';
         }
     </script>
 
@@ -1089,6 +1105,7 @@ if (!$result) {
                     }
                 }
             }
+            calculateRatingAverage(); // show the live IPF for ratings already saved
         });
     </script>
     <!-- Place this script at the VERY END, after Bootstrap JS -->
