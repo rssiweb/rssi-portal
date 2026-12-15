@@ -336,7 +336,7 @@ class MenuConfig
                     'manager_response.php' => ['title' => 'Manager Response', 'show_in_menu' => false],
                     'appraisee_response.php' => ['title' => 'Appraisee Response', 'show_in_menu' => false],
                     'reviewer_response.php' => ['title' => 'Reviewer Response', 'show_in_menu' => false],
-                    'process.php' => ['title' => 'Process', 'show_in_menu' => false]
+                    'create_goalsheet.php' => ['title' => 'Create Goal Sheet', 'show_in_menu' => false]
                 ]
             ],
 
