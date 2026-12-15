@@ -273,7 +273,7 @@ function displayTDs($array)
                                 <?php
                                 if ($role == 'Admin') { ?>
                                     <div class="col" style="display: inline-block; width:100%; text-align:right">
-                                        <span class="noticea"><a href="process.php" title="Set Goals Now">Goal Setting Form</a> | <a href="ipf-management.php" title="Appraisal Workflow">Appraisal Workflow</a></span>
+                                        <span class="noticea"><a href="create_goalsheet.php" title="Set Goals Now">Goal Setting Form</a> | <a href="ipf-management.php" title="Appraisal Workflow">Appraisal Workflow</a></span>
                                     </div>
                                 <?php } ?>
 
