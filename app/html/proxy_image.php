@@ -12,7 +12,8 @@ if (!$fileId) {
 
 // Fetch from Google Drive
 // $url = "https://drive.google.com/uc?export=download&id={$fileId}";
-$url = "https://drive.google.com/thumbnail?id={$fileId}&sz=w800-h600";
+// $url = "https://drive.google.com/thumbnail?id={$fileId}&sz=w800-h600";
+$url = "https://drive.google.com/thumbnail?id=" . rawurlencode($fileId) . "&sz=w800-h600";
 
 $ch = curl_init();
 curl_setopt_array($ch, [
