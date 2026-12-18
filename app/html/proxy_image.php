@@ -52,7 +52,8 @@ function toSmallJpeg(string $data, int $maxW, int $maxH, int $maxBytes): ?string
 
 $ch = curl_init();
 curl_setopt_array($ch, [
-    CURLOPT_URL            => 'https://drive.google.com/thumbnail?id=' . rawurlencode($fileId) . "&sz=w{$width}-h{$height}",
+    // -rj = Google converts to JPEG, -l80 = quality 80 (works without PHP GD)
+    CURLOPT_URL            => 'https://lh3.googleusercontent.com/d/' . rawurlencode($fileId) . "=w{$width}-h{$height}-rj-l80",
     CURLOPT_RETURNTRANSFER => true,
     CURLOPT_FOLLOWLOCATION => true,
     CURLOPT_MAXREDIRS      => 10,
