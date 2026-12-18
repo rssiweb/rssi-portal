@@ -1,71 +1,87 @@
 <?php
 require_once __DIR__ . '/../bootstrap.php';
 
-$fileId = $_GET['id'] ?? '';
-$width  = (int)($_GET['w'] ?? 800);
-$height = (int)($_GET['h'] ?? 600);
+const MAX_BYTES = 250 * 1024; // safely below WhatsApp's 600 KB limit
 
-if (!$fileId) {
+$fileId = $_GET['id'] ?? '';
+$width  = max(50, min(1600, (int)($_GET['w'] ?? 800)));
+$height = max(50, min(1600, (int)($_GET['h'] ?? 600)));
+
+if (!is_string($fileId) || !preg_match('/^[A-Za-z0-9_-]{10,100}$/', $fileId)) {
     http_response_code(400);
-    exit('Missing file ID');
+    exit('Invalid file ID');
 }
 
-// Fetch from Google Drive
-// $url = "https://drive.google.com/uc?export=download&id={$fileId}";
-// $url = "https://drive.google.com/thumbnail?id={$fileId}&sz=w800-h600";
-$url = "https://drive.google.com/thumbnail?id=" . rawurlencode($fileId) . "&sz=w800-h600";
+/** Resize to fit, flatten onto white, and lower quality until it is small enough. */
+function toSmallJpeg(string $data, int $maxW, int $maxH, int $maxBytes): ?string
+{
+    if (!function_exists('imagecreatefromstring') || !function_exists('imagejpeg')) {
+        error_log('proxy_image: PHP GD (with JPEG support) is not enabled');
+        return null;
+    }
+    $src = @imagecreatefromstring($data);
+    if (!$src) {
+        return null;
+    }
+
+    $w = imagesx($src);
+    $h = imagesy($src);
+    $scale = min($maxW / $w, $maxH / $h, 1);
+    $jpeg = null;
+
+    do {
+        $nw = max(1, (int)round($w * $scale));
+        $nh = max(1, (int)round($h * $scale));
+        $dst = imagecreatetruecolor($nw, $nh);
+        imagefill($dst, 0, 0, imagecolorallocate($dst, 255, 255, 255));
+        imagecopyresampled($dst, $src, 0, 0, 0, 0, $nw, $nh, $w, $h);
+
+        foreach ([85, 75, 65, 55] as $quality) {
+            ob_start();
+            imagejpeg($dst, null, $quality);
+            $jpeg = ob_get_clean();
+            if (strlen($jpeg) <= $maxBytes) {
+                return $jpeg;
+            }
+        }
+        $scale *= 0.8;
+    } while ($nw > 400);
+
+    return $jpeg;
+}
 
 $ch = curl_init();
 curl_setopt_array($ch, [
-    CURLOPT_URL => $url,
+    CURLOPT_URL            => 'https://drive.google.com/thumbnail?id=' . rawurlencode($fileId) . "&sz=w{$width}-h{$height}",
     CURLOPT_RETURNTRANSFER => true,
     CURLOPT_FOLLOWLOCATION => true,
-    CURLOPT_MAXREDIRS => 10,
-    CURLOPT_TIMEOUT => 30,
-    CURLOPT_USERAGENT => 'Mozilla/5.0',
-    CURLOPT_SSL_VERIFYPEER => false,
-    CURLOPT_SSL_VERIFYHOST => false,
+    CURLOPT_MAXREDIRS      => 10,
+    CURLOPT_TIMEOUT        => 15,
+    CURLOPT_USERAGENT      => 'Mozilla/5.0',
 ]);
-
 $imageData = curl_exec($ch);
 $httpCode  = curl_getinfo($ch, CURLINFO_HTTP_CODE);
+if ($imageData === false) {
+    error_log('proxy_image: ' . curl_error($ch));
+}
 curl_close($ch);
 
-if ($httpCode === 200 && $imageData) {
+// Make sure Google returned an image, not an HTML sign-in page
+$info = ($httpCode === 200 && $imageData) ? @getimagesizefromstring($imageData) : false;
 
-    // if (extension_loaded('gd')) {
-    //     $source = imagecreatefromstring($imageData);
-    //     if ($source) {
-    //         $origW = imagesx($source);
-    //         $origH = imagesy($source);
+if ($info) {
+    $jpeg = toSmallJpeg($imageData, $width, $height, MAX_BYTES);
+    $body = $jpeg ?? $imageData;
 
-    //         $ratio = $origW / $origH;
-    //         if ($width / $height > $ratio) {
-    //             $width = (int)($height * $ratio);
-    //         } else {
-    //             $height = (int)($width / $ratio);
-    //         }
-
-    //         $thumb = imagecreatetruecolor($width, $height);
-    //         imagecopyresampled($thumb, $source, 0, 0, 0, 0, $width, $height, $origW, $origH);
-
-    //         header('Content-Type: image/jpeg');
-    //         imagejpeg($thumb, null, 85);
-
-    //         imagedestroy($source);
-    //         imagedestroy($thumb);
-    //         exit;
-    //     }
-    // }
-
-    // If GD not available or resize failed
-    header('Content-Type: image/jpeg');
-    header('Content-Length: ' . strlen($imageData));
-    echo $imageData;
+    header('Content-Type: ' . ($jpeg !== null ? 'image/jpeg' : $info['mime']));
+    header('Content-Length: ' . strlen($body));
+    header('Cache-Control: public, max-age=86400');
+    echo $body;
     exit;
 }
 
 // Fallback
+header('Cache-Control: no-store');
 $placeholder = __DIR__ . '/../assets/placeholder.jpg';
 if (file_exists($placeholder)) {
     header('Content-Type: image/jpeg');
