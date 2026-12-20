@@ -38,6 +38,10 @@ if ($array) {
     // Shown in the bottom bar after submission, until the manager completes the evaluation
     $showUnlockBar = $mayUseSubmit && $array['appraisee_response_complete'] === 'yes' && $array['manager_evaluation_complete'] === null
         && $array['ipf_response'] === null && $array['ipf_process_closed_on'] === null;
+    // IPF response (accept / reject) by the appraisee once the reviewer has approved
+    $isAppraisee  = $array['appraisee_associatenumber'] == $associatenumber;
+    $canRespond   = $isAppraisee && $released && $array['ipf_response'] === null && $array['ipf_process_closed_on'] === null;
+    $respondBy    = !empty($array['goalsheet_reviewed_on']) ? date('j M Y, g:i A', strtotime($array['goalsheet_reviewed_on'] . ' +3 days')) : '';
     $submittedOn = !empty($array['goalsheet_submitted_on']) ? date('j M Y, g:i A', strtotime($array['goalsheet_submitted_on'])) : '';
 }
 ?>
@@ -182,6 +186,51 @@ if ($array) {
                                         </form>
                                     <?php endif; ?>
 
+                                    <?php if ($canRespond): ?>
+                                        <!-- IPF released: accept or reject -->
+                                        <div class="gt-submitbar" id="ipfRespondBar">
+                                            <div style="flex: 1 1 320px;">
+                                                <i class="bi bi-patch-check text-success"></i> Your IPF has been released: <strong><?= $h($array['ipf']) ?></strong>
+                                                <div class="small text-muted mt-1">Go through your ratings and the comments above, then accept or reject the IPF.<?= $respondBy ? ' Please respond by <strong>' . $h($respondBy) . '</strong>, after which the goal sheet may be closed automatically.' : '' ?></div>
+                                            </div>
+                                            <div class="d-flex gap-2">
+                                                <button type="button" class="btn btn-outline-danger" data-ipf-decision="rejected"><i class="bi bi-x-lg"></i> Reject</button>
+                                                <button type="button" class="btn btn-success" data-ipf-decision="accepted"><i class="bi bi-check2-circle"></i> Accept</button>
+                                            </div>
+                                        </div>
+
+                                        <div class="modal fade" id="ipfConfirm" tabindex="-1" aria-labelledby="ipfConfirmTitle" aria-hidden="true">
+                                            <div class="modal-dialog modal-dialog-centered">
+                                                <div class="modal-content">
+                                                    <div class="modal-header">
+                                                        <h5 class="modal-title" id="ipfConfirmTitle"></h5>
+                                                        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                                                    </div>
+                                                    <div class="modal-body">
+                                                        <p data-ipf-text="accepted">You are accepting the IPF of <strong><?= $h($array['ipf']) ?></strong> for goal sheet <strong><?= $h($array['goalsheetid']) ?></strong>. This cannot be changed later.</p>
+                                                        <p data-ipf-text="rejected">If you are not satisfied with the outcome of your appraisal discussion and the IPF of <strong><?= $h($array['ipf']) ?></strong> issued against goal sheet <strong><?= $h($array['goalsheetid']) ?></strong>, you can reject it. Another round of discussion will then be scheduled with the concerned team to address your concerns. This cannot be changed later.</p>
+                                                        <div class="text-danger small d-none" id="ipfError"></div>
+                                                    </div>
+                                                    <div class="modal-footer">
+                                                        <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+                                                        <button type="button" class="btn" id="ipfConfirmBtn"></button>
+                                                    </div>
+                                                </div>
+                                            </div>
+                                        </div>
+                                    <?php elseif ($isAppraisee && $array['ipf_response'] !== null): ?>
+                                        <div class="gt-submitbar">
+                                            <div>
+                                                <?php if ($array['ipf_response'] === 'accepted'): ?>
+                                                    <i class="bi bi-check2-circle text-success"></i> You accepted your IPF (<strong><?= $h($array['ipf']) ?></strong>)
+                                                <?php else: ?>
+                                                    <i class="bi bi-x-circle text-danger"></i> You rejected your IPF (<strong><?= $h($array['ipf']) ?></strong>). Another round of discussion will be scheduled with the concerned team.
+                                                <?php endif; ?>
+                                                <?= !empty($array['ipf_response_on']) ? '<span class="small text-muted"> on ' . $h(date('j M Y, g:i A', strtotime($array['ipf_response_on']))) . '</span>' : '' ?>
+                                            </div>
+                                        </div>
+                                    <?php endif; ?>
+
                                     <?php gt_render_status_card($array); ?>
                                 <?php endif; ?>
                             </div>
@@ -229,6 +278,45 @@ if ($array) {
                     else alert("Failed to send unlock request. Please try again later or contact support.");
                 });
         });
+
+        // IPF accept / reject (ipf_respond.php)
+        (function() {
+            const bar = document.getElementById('ipfRespondBar'), modalEl = document.getElementById('ipfConfirm');
+            if (!bar || !modalEl) return;
+            document.body.appendChild(modalEl);
+            const modal = bootstrap.Modal.getOrCreateInstance(modalEl);
+            const btn = document.getElementById('ipfConfirmBtn'), err = document.getElementById('ipfError');
+            let decision = null;
+            bar.querySelectorAll('[data-ipf-decision]').forEach(b => b.addEventListener('click', () => {
+                decision = b.dataset.ipfDecision;
+                const accept = decision === 'accepted';
+                document.getElementById('ipfConfirmTitle').textContent = accept ? 'Accept IPF?' : 'Reject IPF?';
+                modalEl.querySelectorAll('[data-ipf-text]').forEach(p => p.classList.toggle('d-none', p.dataset.ipfText !== decision));
+                btn.className = 'btn ' + (accept ? 'btn-success' : 'btn-danger');
+                btn.innerHTML = accept ? '<i class="bi bi-check2-circle"></i> Yes, accept' : '<i class="bi bi-x-lg"></i> Yes, reject';
+                btn.disabled = false; err.classList.add('d-none');
+                modal.show();
+            }));
+            btn.addEventListener('click', async () => {
+                if (!decision || btn.disabled) return;
+                const label = btn.innerHTML;
+                btn.disabled = true;
+                btn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>' + (decision === 'accepted' ? 'Accepting...' : 'Rejecting...');
+                try {
+                    const fd = new FormData();
+                    fd.append('goalsheetid', <?= json_encode($array['goalsheetid'] ?? '') ?>);
+                    fd.append('decision', decision);
+                    const res = await fetch('ipf_respond.php', { method: 'POST', body: fd, headers: { 'X-Requested-With': 'fetch' } });
+                    const data = await res.json().catch(() => ({ success: false, message: 'Unexpected server response.' }));
+                    if (!data.success) throw new Error(data.message || 'Could not save your response.');
+                    alert(data.message);
+                    location.reload();
+                } catch (e) {
+                    err.textContent = e.message; err.classList.remove('d-none');
+                    btn.disabled = false; btn.innerHTML = label;
+                }
+            });
+        })();
 
         // Final submit (same handler as before)
         const form = document.getElementById('a_response');

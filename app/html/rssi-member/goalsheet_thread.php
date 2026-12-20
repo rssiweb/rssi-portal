@@ -359,7 +359,7 @@ if (!function_exists('gt_parse')) {
                 'When you are ready, click <strong>SUBMIT EVALUATION</strong> at the bottom' . ($opensFuture ? ' (available from <strong>' . $h(date('j M Y', $opensTs)) . '</strong>)' : '') . '. This sends the goal sheet to your ' . ($hasM1 ? 'immediate manager' : 'manager') . ' for evaluation.',
                 'After you submit you cannot add or change comments. Comments your managers post after your submission become visible when the IPF is released.',
                 'Made a mistake after submitting? Click <strong>Request unlock</strong> in the bar at the bottom. Your manager can then unlock it so you can edit and resubmit. This can be done <strong>once</strong>, and only before the manager evaluation is completed.',
-                'Once the reviewer approves, you will see your ratings, all comments and the IPF. Respond (accept / reject) from <strong>My Appraisal</strong>.',
+                'Once the reviewer approves, you will see your ratings, all comments and the IPF. Then <strong>Accept</strong> or <strong>Reject</strong> the IPF from the bar at the bottom of this page (within 3 days of release).',
             ],
             'manager1' => [
                 'You can comment on any goal from the day the goal sheet is created: guide the appraisee through the period, not only at the end.',
