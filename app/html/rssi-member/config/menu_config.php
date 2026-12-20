@@ -968,6 +968,14 @@ class MenuConfig
                 ]
             ],
 
+            'chatbot_settings' => [
+                'section' => 'Work',
+                'sidebar_id' => 'work',
+                'pages' => [
+                    'chatbot_settings.php' => ['title' => 'Portal Assistant', 'show_in_menu' => true]
+                ]
+            ],
+
             // ============ LITTLE HAND ============
             'listingLink' => [
                 'section' => 'Little Hand',

@@ -355,3 +355,4 @@ $menuConfigForJS = json_encode(MenuConfig::getAllPages());
     }
   });
 </script>
+<?php include __DIR__ . '/../chatbot_widget.php'; // Portal assistant (chat button); switch on/off in chatbot_config.php ?>
