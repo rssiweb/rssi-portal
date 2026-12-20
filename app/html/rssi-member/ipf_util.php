@@ -182,3 +182,48 @@ if (!function_exists('ipf_weight')) {
         <?php
     }
 }
+
+
+/**
+ * Appraisee feedback on the appraisal discussion (table appraisal_discussion_feedback,
+ * see migrations/appraisal_discussion_feedback.sql). Asked once the IPF is released and
+ * BEFORE the appraisee sees the IPF, ratings and post-submission comments, so the answers
+ * describe the discussion itself and not the result. Only Admin sees them (ipf-management.php).
+ */
+if (!function_exists('ipf_discussion_feedback')) {
+
+    /** The feedback row, null when not given yet, or false when the table doesn't exist (feature off). */
+    function ipf_discussion_feedback($con, $goalsheetid)
+    {
+        static $cache = [];
+        if (array_key_exists($goalsheetid, $cache)) return $cache[$goalsheetid];
+        $r = @pg_query_params($con, "SELECT * FROM appraisal_discussion_feedback WHERE goalsheetid = $1", [(string)$goalsheetid]);
+        return $cache[$goalsheetid] = $r ? (pg_fetch_assoc($r) ?: null) : false;
+    }
+
+    /** True while the IPF stays hidden from this user because they still have to share the discussion feedback. */
+    function ipf_feedback_pending($con, array $sheet, $user)
+    {
+        if ((string)($sheet['appraisee_associatenumber'] ?? '') !== (string)$user) return false;
+        if (($sheet['reviewer_response_complete'] ?? '') !== 'yes') return false;
+        if (!empty($sheet['ipf_response']) || !empty($sheet['ipf_process_closed_on'])) return false;
+        return ipf_discussion_feedback($con, $sheet['goalsheetid']) === null;
+    }
+
+    /** Questions (also used by the Admin view) */
+    function ipf_feedback_questions()
+    {
+        return [
+            'overall_rating' => 'Overall, how did the discussion go?',
+            'explained'      => 'Did your manager explain how your performance was assessed?',
+            'guidance'       => 'Did you get clear guidance on what to improve or focus on next?',
+            'heard'          => 'Did you feel heard and able to share your point of view?',
+        ];
+    }
+
+    function ipf_feedback_rating_labels()
+    {
+        return [1 => 'Very poor', 2 => 'Poor', 3 => 'Okay', 4 => 'Good', 5 => 'Excellent'];
+    }
+}
+

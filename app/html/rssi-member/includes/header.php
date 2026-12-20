@@ -32,6 +32,8 @@ $menuConfigForJS = json_encode(MenuConfig::getAllPages());
         </a>
       </li><!-- End Search Icon-->
 
+      <?php include __DIR__ . '/../pending_tasks_widget.php'; // Bell: pending tasks (see pending_tasks_sources.php) ?>
+
       <li class="nav-item dropdown pe-3">
 
         <a class="nav-link nav-profile d-flex align-items-center pe-0" href="#" data-bs-toggle="dropdown">

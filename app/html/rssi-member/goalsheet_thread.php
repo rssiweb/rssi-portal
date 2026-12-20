@@ -19,6 +19,8 @@
  *   - after the IPF is released: everything
  */
 
+require_once __DIR__ . '/ipf_util.php';
+
 if (!function_exists('gt_parse')) {
 
     define('GT_EDIT_WINDOW', 300);   // seconds (5 minutes)
@@ -112,6 +114,8 @@ if (!function_exists('gt_parse')) {
     {
         if ($viewerRole !== 'appraisee') return $comments;
         $released  = ($sheet['reviewer_response_complete'] ?? '') === 'yes';
+        // Until the appraisee shares feedback on the appraisal discussion, keep showing what they saw before the release
+        if ($released && isset($GLOBALS['con']) && ipf_feedback_pending($GLOBALS['con'], $sheet, $user)) $released = false;
         $submitted = ($sheet['appraisee_response_complete'] ?? '') === 'yes';
         if ($released) return $comments;
         $cutoff = !empty($sheet['goalsheet_submitted_on']) ? strtotime($sheet['goalsheet_submitted_on']) : null;
@@ -337,7 +341,7 @@ if (!function_exists('gt_parse')) {
         if ($hasM1) $steps[] = ['m1', 'Immediate manager evaluation', 'Rates every item (0-5) and submits to the manager.'];
         $steps[] = ['m',        'Manager evaluation',            'Reviews/adjusts the ratings and submits to the reviewer.'];
         $steps[] = ['rev',      'Reviewer approval',             'Approves (IPF released) or unlocks it back to the manager.'];
-        $steps[] = ['ipf',      'IPF accepted / rejected',       'The appraisee sees ratings, comments and IPF, and responds.'];
+        $steps[] = ['ipf',      'IPF accepted / rejected',       'The appraisee shares feedback on the discussion, then sees ratings, comments and IPF, and responds.'];
         $steps[] = ['closed',   'Process closed',                'Admin closes the process. Nothing can be changed after this.'];
         $a = $sheet;
         if ($a['ipf_process_closed_on'] !== null)                     $cur = 'closed';
@@ -359,7 +363,7 @@ if (!function_exists('gt_parse')) {
                 'When you are ready, click <strong>SUBMIT EVALUATION</strong> at the bottom' . ($opensFuture ? ' (available from <strong>' . $h(date('j M Y', $opensTs)) . '</strong>)' : '') . '. This sends the goal sheet to your ' . ($hasM1 ? 'immediate manager' : 'manager') . ' for evaluation.',
                 'After you submit you cannot add or change comments. Comments your managers post after your submission become visible when the IPF is released.',
                 'Made a mistake after submitting? Click <strong>Request unlock</strong> in the bar at the bottom. Your manager can then unlock it so you can edit and resubmit. This can be done <strong>once</strong>, and only before the manager evaluation is completed.',
-                'Once the reviewer approves, you will see your ratings, all comments and the IPF. Then <strong>Accept</strong> or <strong>Reject</strong> the IPF from the bar at the bottom of this page (within 3 days of release).',
+                'Once the reviewer approves, you will first answer a few quick questions about how your appraisal discussion went. Then you will see your ratings, all comments and the IPF, and can <strong>Accept</strong> or <strong>Reject</strong> the IPF from the bar at the bottom of this page (within 3 days of release).',
             ],
             'manager1' => [
                 'You can comment on any goal from the day the goal sheet is created: guide the appraisee through the period, not only at the end.',

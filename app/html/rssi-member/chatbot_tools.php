@@ -225,6 +225,15 @@ function rcb_tools()
                 $mine = rcb_q("SELECT goalsheetid, appraisaltype, appraisalyear, effective_start_date, effective_end_date, $status AS status,
                         CASE WHEN reviewer_response_complete='yes' THEN ipf END AS ipf
                     FROM appraisee_response WHERE appraisee_associatenumber=$1 AND ($2='' OR appraisalyear=$2) ORDER BY goalsheet_created_on DESC LIMIT 10", [$me, $yr]);
+                // The IPF stays hidden until the appraisee shares feedback on the appraisal discussion (goal sheet page)
+                require_once __DIR__ . '/ipf_util.php';
+                global $con;
+                foreach ($mine as &$g) {
+                    if ($g['status'] === 'IPF released' && ipf_discussion_feedback($con, $g['goalsheetid']) === null) {
+                        $g['ipf'] = 'Hidden until you share feedback on your appraisal discussion on the goal sheet page';
+                    }
+                }
+                unset($g);
                 $todo = rcb_q("SELECT goalsheetid, appraisee_associatenumber AS appraisee,
                         CASE WHEN reviewer_associatenumber=$1 AND manager_evaluation_complete='yes' THEN 'Reviewer approval'
                              WHEN manager1_associatenumber=$1 THEN 'Immediate manager evaluation' ELSE 'Manager evaluation' END AS your_action
@@ -482,22 +491,18 @@ function rcb_tools()
         ],
         'get_pending_approvals' => [
             'page' => 'home.php',
-            'check' => fn() => rcb_is_admin() || rcb_is_supervisor(),
-            'description' => "Counts of items waiting for approval that the user can act on: leave, reimbursement claims, attendance exceptions, profile change requests, open tickets.",
+            'description' => "Tasks waiting for the user to act on (same list as the bell icon in the header): leave requests, attendance exceptions, reimbursement claims, profile changes, tickets assigned to them, goal sheets, vendor payments, gems redemptions, posts and course results to review - only what this user can act on.",
             'params' => $S(),
-            'run' => function () use ($me) {
-                $out = [];
-                if (rcb_can_open('leave_approval.php')) {
-                    $out['leave_requests'] = rcb_one("SELECT COUNT(*) AS n FROM leavedb_leavedb l JOIN rssimyaccount_members m ON m.associatenumber=l.applicantid
-                        WHERE COALESCE(l.status,'Pending') IN ('Pending','Under review') AND m.filterstatus='Active' AND ($1=1 OR m.supervisor=$2)", [rcb_is_admin() ? 1 : 0, $me])['n'];
+            'run' => function () {
+                require_once __DIR__ . '/pending_tasks.php';
+                $d = pt_collect(true);
+                if (!$d['groups']) return ['message' => 'Nothing is waiting for you.'];
+                $out = ['total' => $d['total'], 'tip' => 'The bell icon in the header lists these; click one to open it.'];
+                foreach ($d['groups'] as $g) {
+                    $out['groups'][] = ['type' => $g['label'], 'count' => $g['count'],
+                        'latest' => array_map(fn($i) => $i['title'] . ($i['subtitle'] ? ' - ' . $i['subtitle'] : ''), array_slice($g['items'], 0, 5))];
                 }
-                if (rcb_is_admin()) {
-                    if (rcb_can_open('reimbursementstatus.php')) $out['reimbursement_claims_under_review'] = rcb_one("SELECT COUNT(*) AS n FROM claim WHERE claimstatus IS NULL OR claimstatus IN ('Under review','Approved')")['n'];
-                    if (rcb_can_open('exception_admin.php')) $out['attendance_exceptions'] = rcb_one("SELECT COUNT(*) AS n FROM exception_requests WHERE status IN ('Pending','Under review')")['n'];
-                    if (rcb_can_open('hrms_worklist.php')) $out['profile_change_requests'] = rcb_one("SELECT COUNT(*) AS n FROM (SELECT DISTINCT ON (associatenumber, fieldname) reviewer_status FROM hrms_workflow ORDER BY associatenumber, fieldname, workflow_id DESC) x WHERE reviewer_status='Pending'")['n'];
-                    if (rcb_can_open('ticket_log.php')) $out['open_tickets'] = rcb_one("SELECT COUNT(*) AS n FROM support_ticket t LEFT JOIN LATERAL (SELECT status FROM support_ticket_status s WHERE s.ticket_id=t.ticket_id ORDER BY timestamp DESC LIMIT 1) s ON true WHERE COALESCE(s.status,'Open') IN ('Open','In Progress')")['n'];
-                }
-                return $out ?: ['message' => 'Nothing to approve that you have access to.'];
+                return $out;
             },
         ],
 

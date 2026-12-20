@@ -69,14 +69,8 @@ HTML;
             $collapsedClass = $isExpanded ? '' : 'collapsed';
             $showClass = $isExpanded ? 'show' : '';
 
-            // For Worklist parent menu - show blinking red icon if ANY pending exists
+            // Pending counts moved to the header bell (pending_tasks_sources.php)
             $parentBadge = '';
-            if ($section === 'Worklist') {
-                $totalPending = getTotalPendingWorklistCount();
-                if ($totalPending > 0) {
-                    $parentBadge = '<span class="blink-red-icon"></span>';
-                }
-            }
 
             echo <<<HTML
 <li class="nav-item">
@@ -97,26 +91,7 @@ HTML;
                 $isActive = ($page === $currentPage) ? 'active' : '';
                 $idAttr = isset($info['link_id']) ? 'id="' . $info['link_id'] . '"' : '';
 
-                // For child menu items - show number badge
-                $childBadge = '';
-                if ($page === 'hrms_worklist.php') {
-                    $hrmsCount = getHrmsPendingCount();
-                    $studentCount = getStudentPendingCount();
-                    $totalCount = $hrmsCount + $studentCount;
-                    if ($totalCount > 0) {
-                        $childBadge = '<span class="pending-badge">' . $totalCount . '</span>';
-                    }
-                } elseif ($page === 'post_worklist.php') {
-                    $count = getPostPendingCount();
-                    if ($count > 0) {
-                        $childBadge = '<span class="pending-badge">' . $count . '</span>';
-                    }
-                } elseif ($page === 'iexplore_worklist.php') {
-                    $count = getIexplorePendingCount();
-                    if ($count > 0) {
-                        $childBadge = '<span class="pending-badge">' . $count . '</span>';
-                    }
-                }
+                $childBadge = ''; // pending counts now live in the header bell
 
                 echo <<<HTML
 <li>

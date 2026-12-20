@@ -395,6 +395,65 @@ ORDER BY f.associatenumber, f.attendance_date;
                 ];
             }
         }
+        /* ---- Pending (not yet approved) leave / exception requests for the listed days ----
+         * They don't change the issue itself (only approved requests do), but the reviewer
+         * should act on them first. */
+        if ($byAssociate) {
+            require_once __DIR__ . '/config/menu_config.php';
+            $ids = '{' . implode(',', array_map(fn($i) => '"' . str_replace('"', '', $i) . '"', array_keys($byAssociate))) . '}';
+            $canLeavePage = MenuConfig::canAccessPage('leave_approval.php');
+            $canExcPage   = ($role === 'Admin') && MenuConfig::canAccessPage('exception_admin.php');   // exception dashboard shows others only to Admin
+            $pendingByDay = [];   // aid => date => [request, ...]
+            $lr = pg_query_params($con, "SELECT leaveid, applicantid, fromdate, todate, typeofleave, halfday, COALESCE(status, 'Pending') AS status
+                FROM leavedb_leavedb
+                WHERE applicantid = ANY($1::text[]) AND COALESCE(status, 'Pending') IN ('Pending', 'Under review')
+                  AND fromdate <= $3::date AND todate >= $2::date", [$ids, $startDate, $endDate]);
+            if ($lr) while ($l = pg_fetch_assoc($lr)) {
+                $sup = trim((string)($memberMap[$l['applicantid']]['supervisor'] ?? ''));
+                $req = [
+                    'kind' => 'leave', 'id' => $l['leaveid'], 'status' => $l['status'],
+                    'text' => $l['typeofleave'] . ((int)$l['halfday'] === 1 ? ' (half day)' : '')
+                        . ', ' . date('d M', strtotime($l['fromdate'])) . ($l['todate'] !== $l['fromdate'] ? ' – ' . date('d M', strtotime($l['todate'])) : ''),
+                    'can_review' => $canLeavePage && ($role === 'Admin' || $sup === (string)$associatenumber),
+                    'waiting_on' => $sup !== '' ? (($memberMap[$sup]['fullname'] ?? $sup) . " ($sup)") : 'HR',
+                ];
+                for ($d = max($l['fromdate'], $startDate); $d <= min($l['todate'], $endDate); $d = date('Y-m-d', strtotime($d . ' +1 day'))) {
+                    $pendingByDay[$l['applicantid']][$d][] = $req;
+                }
+            }
+            $subLabels = ['late-entry' => 'Late entry', 'missed-entry' => 'Missed entry', 'early-exit' => 'Early exit', 'missed-exit' => 'Missed exit'];
+            $er = pg_query_params($con, "SELECT id, submitted_by, sub_exception_type, COALESCE(start_date_time, end_date_time) AS dt, submitted_on, status
+                FROM exception_requests
+                WHERE submitted_by = ANY($1::text[]) AND status IN ('Pending', 'Under review')
+                  AND COALESCE(start_date_time, end_date_time) >= $2::date AND COALESCE(start_date_time, end_date_time) < ($3::date + INTERVAL '1 day')", [$ids, $startDate, $endDate]);
+            if ($er) while ($e = pg_fetch_assoc($er)) {
+                $so = strtotime($e['submitted_on'] ?: $e['dt']);
+                $ly = ((int)date('n', $so) >= 4) ? date('Y', $so) . '-' . (date('Y', $so) + 1) : (date('Y', $so) - 1) . '-' . date('Y', $so);
+                $pendingByDay[$e['submitted_by']][date('Y-m-d', strtotime($e['dt']))][] = [
+                    'kind' => 'exception', 'id' => $e['id'], 'status' => $e['status'], 'lyear' => $ly,
+                    'text' => ($subLabels[$e['sub_exception_type']] ?? $e['sub_exception_type']) . ' at ' . date('h:i A', strtotime($e['dt'])),
+                    'can_review' => $canExcPage,
+                    'waiting_on' => 'Admin (Exception Dashboard)',
+                ];
+            }
+            // Attach to the listed days
+            $totals['pending'] = 0;
+            foreach ($byAssociate as $aid => &$a) {
+                $a['pending'] = 0;
+                foreach ($a['items'] as &$it) {
+                    $it['pending'] = $pendingByDay[$aid][$it['date']] ?? [];
+                    if ($it['pending']) { $a['pending']++; $totals['pending']++; }
+                }
+                unset($it);
+            }
+            unset($a);
+            foreach ($flat as &$f) {
+                $p = $pendingByDay[$f[0]][$f[3]] ?? [];
+                $f[] = implode('; ', array_map(fn($r) => ($r['kind'] === 'leave' ? 'Leave ' : 'Exception #') . $r['id'] . ' ' . $r['text'] . ' - ' . $r['status'], $p));
+            }
+            unset($f);
+        }
+
         // High severity first, then total issues
         uasort($byAssociate, function ($a, $b) {
             return [$b['high'], count($b['items'])] <=> [$a['high'], count($a['items'])];
@@ -402,6 +461,8 @@ ORDER BY f.associatenumber, f.attendance_date;
     }
 }
 
+$pendingDays = $totals['pending'] ?? 0;
+unset($totals['pending']);
 $issueDays = array_sum($totals);
 $assocCount = count($byAssociate);
 
@@ -411,8 +472,10 @@ function waLink($a, $ISSUES)
     if (empty($a['phone'])) return '';
     $lines = [];
     foreach ($a['items'] as $it) {
+        if (!empty($it['pending'])) continue;   // the associate already applied; nothing to ask them
         $lines[] = '- ' . date('d M', strtotime($it['date'])) . ': ' . $ISSUES[$it['key']]['label'];
     }
+    if (!$lines) return '';
     $msg = "Dear " . $a['name'] . " (" . $a['id'] . "),\n\n"
         . "The following attendance items need your attention:\n" . implode("\n", $lines) . "\n\n"
         . "Please raise the relevant exception/leave request or update your timesheet at the earliest.\n\n"
@@ -505,6 +568,37 @@ function waLink($a, $ISSUES)
         .toggle-btn {
             cursor: pointer;
         }
+
+        .pending-flag {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            gap: .35rem .5rem;
+            background: #fff8e1;
+            border: 1px solid #ffe08a;
+            border-radius: 8px;
+            padding: 4px 8px;
+            margin-top: 4px;
+            font-size: .78rem;
+            color: #6b4e00;
+        }
+
+        .pending-badge {
+            display: inline-block;
+            font-size: .72rem;
+            background: #ffc107;
+            color: #3d2c00;
+            padding: 2px 8px;
+            border-radius: 10px;
+            margin: 0 4px 3px 0;
+            white-space: nowrap;
+        }
+
+        #refreshBar {
+            position: sticky;
+            top: 70px;
+            z-index: 20;
+        }
     </style>
 </head>
 
@@ -580,6 +674,18 @@ function waLink($a, $ISSUES)
                                 </div>
                             <?php else: ?>
 
+                                <?php if ($pendingDays): ?>
+                                    <div class="alert alert-warning d-flex flex-wrap align-items-center justify-content-between gap-2 py-2">
+                                        <span><i class="bi bi-hourglass-split"></i> <strong><?= $pendingDays ?></strong> day(s) already have a leave or exception request waiting for approval (marked <span class="pending-badge mb-0">Pending request</span>).
+                                            Review those requests first; once approved, the day drops off this list.</span>
+                                        <button type="button" class="btn btn-sm btn-outline-dark" onclick="location.reload()"><i class="bi bi-arrow-clockwise"></i> Refresh</button>
+                                    </div>
+                                <?php endif; ?>
+                                <div id="refreshBar" class="alert alert-info d-none align-items-center justify-content-between gap-2 py-2 shadow-sm">
+                                    <span><i class="bi bi-info-circle"></i> Done reviewing in the other tab? Refresh to see the updated list.</span>
+                                    <button type="button" class="btn btn-sm btn-primary" onclick="location.reload()"><i class="bi bi-arrow-clockwise"></i> Refresh now</button>
+                                </div>
+
                                 <!-- Summary cards (click to filter) -->
                                 <div class="row g-2 mb-3">
                                     <div class="col-6 col-md-2">
@@ -596,6 +702,14 @@ function waLink($a, $ISSUES)
                                             </div>
                                         </div>
                                     <?php endforeach; ?>
+                                    <?php if ($pendingDays): ?>
+                                        <div class="col-6 col-md-2">
+                                            <div class="sum-card" data-cat="pending" style="border-left-color:#ffc107">
+                                                <div class="num"><?= $pendingDays ?></div>
+                                                <div class="lbl">Request pending approval</div>
+                                            </div>
+                                        </div>
+                                    <?php endif; ?>
                                 </div>
 
                                 <div class="d-flex justify-content-between align-items-center mb-2">
@@ -618,6 +732,7 @@ function waLink($a, $ISSUES)
                                             <?php foreach ($byAssociate as $aid => $a):
                                                 $cats = [];
                                                 foreach ($a['counts'] as $k => $c) if ($c) $cats[] = $k;
+                                                if (!empty($a['pending'])) $cats[] = 'pending';
                                                 $supName = $memberMap[$a['supervisor']]['fullname'] ?? '';
                                                 $wa = waLink($a, $ISSUES);
                                                 $rowId = 'd_' . preg_replace('/\W/', '', $aid);
@@ -632,6 +747,10 @@ function waLink($a, $ISSUES)
                                                         <?php foreach ($a['counts'] as $k => $c): if (!$c) continue; ?>
                                                             <span class="issue-badge" data-cat="<?= $k ?>" style="background:<?= $ISSUES[$k]['color'] ?>"><?= h($ISSUES[$k]['label']) ?> &times; <?= $c ?></span>
                                                         <?php endforeach; ?>
+                                                        <?php if (!empty($a['pending'])): ?>
+                                                            <div><span class="pending-badge" title="Leave or exception already applied, waiting for approval"><i class="bi bi-hourglass-split"></i> Request pending &times; <?= (int)$a['pending'] ?></span>
+                                                                <a href="#" class="small toggle-open" data-open="<?= $rowId ?>">review</a></div>
+                                                        <?php endif; ?>
                                                     </td>
                                                     <td><?= count($a['items']) ?></td>
                                                     <td class="text-nowrap">
@@ -668,18 +787,47 @@ function waLink($a, $ISSUES)
                                                             </thead>
                                                             <tbody>
                                                                 <?php foreach ($a['items'] as $it): $meta = $ISSUES[$it['key']]; ?>
-                                                                    <tr class="issue-line" data-cat="<?= $it['key'] ?>">
+                                                                    <tr class="issue-line" data-cat="<?= $it['key'] ?>" data-pending="<?= empty($it['pending']) ? '0' : '1' ?>">
                                                                         <td class="text-nowrap"><?= h(date('D, d M', strtotime($it['date']))) ?></td>
                                                                         <td>
                                                                             <span class="issue-badge" style="background:<?= $meta['color'] ?>"><?= h($meta['label']) ?></span>
                                                                             <?php if (in_array($it['key'], ['late', 'latehalf'], true) && $it['late_min'] !== null): ?>
                                                                                 <div class="small text-muted"><?= intdiv($it['late_min'], 60) ? intdiv($it['late_min'], 60) . ' h ' : '' ?><?= $it['late_min'] % 60 ?> min late</div>
                                                                             <?php endif; ?>
+                                                                            <?php foreach ($it['pending'] ?? [] as $pr): ?>
+                                                                                <div class="pending-flag">
+                                                                                    <span><i class="bi bi-hourglass-split"></i> <?= $pr['kind'] === 'leave' ? 'Leave applied' : 'Exception raised' ?>: <?= h($pr['text']) ?> &middot; <strong><?= h($pr['status']) ?></strong></span>
+                                                                                    <?php if ($pr['can_review']): ?>
+                                                                                        <?php if ($pr['kind'] === 'leave'): ?>
+                                                                                            <form method="POST" action="leave_approval.php" target="_blank" class="d-inline review-form">
+                                                                                                <input type="hidden" name="leave_id" value="<?= h($pr['id']) ?>">
+                                                                                                <input type="hidden" name="enable_leave_id" value="1">
+                                                                                                <button type="submit" class="btn btn-warning btn-sm py-0 px-2"><i class="bi bi-box-arrow-up-right"></i> Review leave</button>
+                                                                                            </form>
+                                                                                        <?php else: ?>
+                                                                                            <form method="POST" action="exception_admin.php" target="_blank" class="d-inline review-form">
+                                                                                                <input type="hidden" name="exception_id" value="<?= h($pr['id']) ?>">
+                                                                                                <input type="hidden" name="lyear" value="<?= h($pr['lyear']) ?>">
+                                                                                                <button type="submit" class="btn btn-warning btn-sm py-0 px-2"><i class="bi bi-box-arrow-up-right"></i> Review exception</button>
+                                                                                            </form>
+                                                                                        <?php endif; ?>
+                                                                                    <?php else: ?>
+                                                                                        <span class="text-muted">Waiting for <?= h($pr['waiting_on']) ?></span>
+                                                                                    <?php endif; ?>
+                                                                                </div>
+                                                                            <?php endforeach; ?>
                                                                         </td>
                                                                         <td><?= h($it['in']) ?: '–' ?></td>
                                                                         <td><?= h($it['out']) ?: '–' ?></td>
                                                                         <td class="small"><?= h($it['rep']) ?: '–' ?> &ndash; <?= h($it['exit']) ?: '–' ?></td>
-                                                                        <td class="small"><?= h($meta['action']) ?></td>
+                                                                        <td class="small">
+                                                                            <?php if (!empty($it['pending'])): ?>
+                                                                                <strong class="text-warning-emphasis d-block mb-1">A request is already pending for this day: approve or reject it first, then refresh this page.</strong>
+                                                                                <span class="text-muted">If it is rejected: <?= h($meta['action']) ?></span>
+                                                                            <?php else: ?>
+                                                                                <?= h($meta['action']) ?>
+                                                                            <?php endif; ?>
+                                                                        </td>
                                                                     </tr>
                                                                 <?php endforeach; ?>
                                                             </tbody>
@@ -725,8 +873,10 @@ function waLink($a, $ISSUES)
                     const detail = document.getElementById(row.dataset.target);
                     if (!show) detail.classList.add('d-none');
                     detail.querySelectorAll('.issue-line').forEach(function(l) {
-                        l.classList.toggle('d-none', !!active && l.dataset.cat !== active);
+                        const match = active === 'pending' ? l.dataset.pending === '1' : l.dataset.cat === active;
+                        l.classList.toggle('d-none', !!active && !match);
                     });
+                    if (active === 'pending' && show) detail.classList.remove('d-none');
                 });
             }
             cards.forEach(function(c) {
@@ -736,9 +886,38 @@ function waLink($a, $ISSUES)
                 });
             });
 
+            // "review" link next to the pending badge opens the details
+            document.querySelectorAll('.toggle-open').forEach(function(l) {
+                l.addEventListener('click', function(e) {
+                    e.preventDefault();
+                    const d = document.getElementById(l.dataset.open);
+                    d.classList.remove('d-none');
+                    const f = d.querySelector('.pending-flag');
+                    if (f) f.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                });
+            });
+
+            // After opening a review tab: offer a refresh when the user comes back
+            let reviewed = false;
+            const bar = document.getElementById('refreshBar');
+            document.querySelectorAll('.review-form').forEach(function(f) {
+                f.addEventListener('submit', function() {
+                    reviewed = true;
+                    f.closest('.pending-flag').style.opacity = '.65';
+                    if (bar) { bar.classList.remove('d-none'); bar.classList.add('d-flex'); }
+                });
+            });
+            document.addEventListener('visibilitychange', function() {
+                if (!document.hidden && reviewed && bar) {
+                    bar.classList.remove('d-none');
+                    bar.classList.add('d-flex');
+                    bar.animate([{ transform: 'scale(1)' }, { transform: 'scale(1.02)' }, { transform: 'scale(1)' }], { duration: 400 });
+                }
+            });
+
             // CSV download
             const rows = <?= json_encode($flat, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) ?>;
-            const head = ['Associate Number', 'Name', 'Reports To', 'Date', 'Issue', 'Punch In', 'Punch Out', 'Scheduled Reporting', 'Scheduled Exit', 'Course of Action'];
+            const head = ['Associate Number', 'Name', 'Reports To', 'Date', 'Issue', 'Punch In', 'Punch Out', 'Scheduled Reporting', 'Scheduled Exit', 'Course of Action', 'Pending Request'];
             const btn = document.getElementById('csvBtn');
             if (btn) btn.addEventListener('click', function() {
                 const q = v => '"' + String(v ?? '').replace(/"/g, '""') + '"';

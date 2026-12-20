@@ -41,6 +41,9 @@ if ($array) {
     // IPF response (accept / reject) by the appraisee once the reviewer has approved
     $isAppraisee  = $array['appraisee_associatenumber'] == $associatenumber;
     $canRespond   = $isAppraisee && $released && $array['ipf_response'] === null && $array['ipf_process_closed_on'] === null;
+    // Before seeing the IPF, the appraisee shares feedback on how the appraisal discussion went
+    $feedbackPending = $isAppraisee && ipf_feedback_pending($con, $array, $associatenumber);
+    $showResults     = $released && !$feedbackPending;
     $respondBy    = !empty($array['goalsheet_reviewed_on']) ? date('j M Y, g:i A', strtotime($array['goalsheet_reviewed_on'] . ' +3 days')) : '';
     $submittedOn = !empty($array['goalsheet_submitted_on']) ? date('j M Y, g:i A', strtotime($array['goalsheet_submitted_on'])) : '';
 }
@@ -115,12 +118,13 @@ if ($array) {
                                     include 'feedforward_widget.php';
                                     $viewer = gt_viewer_role($array, $associatenumber, $role);
                                     $notice = '';
-                                    if ($array['appraisee_response_complete'] === 'yes' && !$released) {
+                                    if ($array['appraisee_response_complete'] === 'yes' && !$showResults && !$feedbackPending) {
                                         $notice = 'You have submitted your self-assessment. Comments posted by your managers after your submission will be visible once the IPF is released.';
                                     }
+                                    if ($feedbackPending) include __DIR__ . '/appraisal_feedback_form.php';
                                     gt_render_workspace($con, $array, $viewer, $associatenumber, [
-                                        'rating'      => $released ? 'show' : 'hidden',
-                                        'ipf'         => $released ? (string)$array['ipf'] : '',
+                                        'rating'      => $showResults ? 'show' : 'hidden',
+                                        'ipf'         => $showResults ? (string)$array['ipf'] : '',
                                         'status'      => gt_status($array),
                                         'people'      => $people,
                                         'notice'      => $notice,
@@ -186,7 +190,15 @@ if ($array) {
                                         </form>
                                     <?php endif; ?>
 
-                                    <?php if ($canRespond): ?>
+                                    <?php if ($canRespond && $feedbackPending): ?>
+                                        <div class="gt-submitbar">
+                                            <div style="flex: 1 1 320px;">
+                                                <i class="bi bi-patch-check text-success"></i> Your IPF has been released.
+                                                <div class="small text-muted mt-1">Share your feedback on the appraisal discussion at the top of this page to see your IPF, ratings and comments.</div>
+                                            </div>
+                                            <a href="#discussionFeedback" class="btn btn-primary"><i class="bi bi-chat-heart"></i> Share feedback</a>
+                                        </div>
+                                    <?php elseif ($canRespond): ?>
                                         <!-- IPF released: accept or reject -->
                                         <div class="gt-submitbar" id="ipfRespondBar">
                                             <div style="flex: 1 1 320px;">

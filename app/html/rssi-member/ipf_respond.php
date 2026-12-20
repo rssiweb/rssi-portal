@@ -25,6 +25,9 @@ $goalsheetid = trim($_POST['goalsheetid'] ?? '');
 $decision    = $_POST['decision'] ?? '';
 if (!in_array($decision, ['accepted', 'rejected'], true)) ir_out(false, 'Please choose Accept or Reject.', 400);
 
+require_once __DIR__ . '/ipf_util.php';
+$feedback = ipf_discussion_feedback($con, $goalsheetid);   // before BEGIN: a missing table must not abort the transaction
+
 pg_query($con, "BEGIN");
 $r = pg_query_params($con, "SELECT * FROM appraisee_response WHERE goalsheetid = $1 FOR UPDATE", [$goalsheetid]);
 $sheet = $r ? pg_fetch_assoc($r) : null;
@@ -35,6 +38,7 @@ elseif ($sheet['appraisee_associatenumber'] != $associatenumber) $error = ['Only
 elseif ($sheet['reviewer_response_complete'] !== 'yes')          $error = ['The IPF has not been released yet.', 409];
 elseif ($sheet['ipf_response'] !== null)                         $error = ['You have already responded to this IPF.', 409];
 elseif ($sheet['ipf_process_closed_on'] !== null)                $error = ['This goal sheet process is closed.', 409];
+elseif ($feedback === null)                                      $error = ['Please share your feedback on the appraisal discussion first.', 409];
 if ($error) {
     pg_query($con, "ROLLBACK");
     ir_out(false, $error[0], $error[1]);

@@ -9,6 +9,7 @@ if (!isLoggedIn("aid")) {
     exit;
 }
 validation();
+require_once __DIR__ . "/ipf_util.php";
 
 /* ======================= FILTER INPUTS ======================= */
 $toArray = fn($v) => array_values(array_filter(array_map('trim', is_array($v) ? $v : ($v === null || $v === '' ? [] : [$v])), 'strlen'));
@@ -126,6 +127,16 @@ if ($hasFilter) {
         exit;
     }
     $resultArr = pg_fetch_all($result) ?: [];
+}
+
+// Appraisee feedback on the appraisal discussion: Admin only
+$showFeedback = ($role == 'Admin');
+$fbMap = [];
+if ($showFeedback && !empty($resultArr)) {
+    $ids = array_column($resultArr, 'goalsheetid');
+    $fr = @pg_query_params($con, "SELECT * FROM appraisal_discussion_feedback WHERE goalsheetid = ANY($1::text[])",
+        ['{' . implode(',', array_map(fn($v) => '"' . str_replace(['\\', '"'], ['\\\\', '\\"'], $v) . '"', $ids)) . '}']);
+    if ($fr) while ($f = pg_fetch_assoc($fr)) $fbMap[$f['goalsheetid']] = $f;
 }
 
 $h = fn($v) => htmlspecialchars((string)$v, ENT_QUOTES, 'UTF-8');
@@ -319,6 +330,7 @@ $person = fn($name, $id) => $id ? $h(trim(($name ?? '') . ' (' . $id . ')')) : '
                                             <th scope="col">Status</th>
                                             <th scope="col">Appraisee responded on</th>
                                             <th scope="col">Closed on</th>
+                                            <?php if ($showFeedback): ?><th scope="col">Discussion feedback</th><?php endif; ?>
                                         </tr>
                                     </thead>
                                     <tbody>
@@ -370,6 +382,29 @@ $person = fn($name, $id) => $id ? $h(trim(($name ?? '') . ' (' . $id . ')')) : '
                                                             <?= $fmtDT($array['ipf_process_closed_on']) ?>
                                                         <?php endif; ?>
                                                     </td>
+                                                    <?php if ($showFeedback): ?>
+                                                        <td>
+                                                            <?php if (isset($fbMap[$array['goalsheetid']])): $f = $fbMap[$array['goalsheetid']]; ?>
+                                                                <button type="button" class="btn btn-sm btn-outline-primary text-nowrap" data-feedback='<?= $h(json_encode([
+                                                                    'goalsheetid' => $array['goalsheetid'],
+                                                                    'appraisee'   => trim(($array['aname'] ?? '') . ' (' . $array['appraisee_associatenumber'] . ')'),
+                                                                    'manager'     => trim(($array['mname'] ?? '') . ' (' . $array['manager_associatenumber'] . ')'),
+                                                                    'held'        => $f['discussion_held'] === 't',
+                                                                    'rating'      => $f['overall_rating'],
+                                                                    'explained'   => $f['explained'],
+                                                                    'guidance'    => $f['guidance'],
+                                                                    'heard'       => $f['heard'],
+                                                                    'comments'    => $f['comments'],
+                                                                    'on'          => $fmtDT($f['submitted_on']),
+                                                                ])) ?>'>
+                                                                    <?php if ($f['discussion_held'] !== 't'): ?><i class="bi bi-exclamation-triangle text-danger"></i> No discussion
+                                                                    <?php else: ?><i class="bi bi-star-fill text-warning"></i> <?= (int)$f['overall_rating'] ?>/5<?php endif; ?>
+                                                                </button>
+                                                            <?php elseif ($array['status'] === 'IPF released'): ?>
+                                                                <span class="text-muted small">Awaiting</span>
+                                                            <?php endif; ?>
+                                                        </td>
+                                                    <?php endif; ?>
                                                 </tr>
                                             <?php endforeach; ?>
                                         <?php endif; ?>
@@ -390,6 +425,57 @@ $person = fn($name, $id) => $id ? $h(trim(($name ?? '') . ' (' . $id . ')')) : '
     </main><!-- End #main -->
 
     <a href="#" class="back-to-top d-flex align-items-center justify-content-center"><i class="bi bi-arrow-up-short"></i></a>
+
+    <?php if ($showFeedback): $fbQ = ipf_feedback_questions(); $fbR = ipf_feedback_rating_labels(); ?>
+        <!-- Appraisee feedback on the appraisal discussion -->
+        <div class="modal fade" id="feedbackModal" tabindex="-1" aria-labelledby="feedbackModalTitle" aria-hidden="true">
+            <div class="modal-dialog modal-dialog-centered modal-lg">
+                <div class="modal-content">
+                    <div class="modal-header">
+                        <div>
+                            <h5 class="modal-title" id="feedbackModalTitle">Appraisal discussion feedback</h5>
+                            <div class="small text-muted" id="fbSub"></div>
+                        </div>
+                        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                    </div>
+                    <div class="modal-body">
+                        <div class="alert alert-danger d-none" id="fbNoDiscussion"><i class="bi bi-exclamation-triangle"></i> The appraisee said the appraisal discussion <strong>did not happen</strong>.</div>
+                        <table class="table align-middle mb-3" id="fbTable">
+                            <tbody>
+                                <tr><th class="fw-normal text-muted" style="width:60%"><?= $h($fbQ['overall_rating']) ?></th><td id="fb_rating"></td></tr>
+                                <tr><th class="fw-normal text-muted"><?= $h($fbQ['explained']) ?></th><td id="fb_explained"></td></tr>
+                                <tr><th class="fw-normal text-muted"><?= $h($fbQ['guidance']) ?></th><td id="fb_guidance"></td></tr>
+                                <tr><th class="fw-normal text-muted"><?= $h($fbQ['heard']) ?></th><td id="fb_heard"></td></tr>
+                            </tbody>
+                        </table>
+                        <div class="fw-semibold mb-1">Comments</div>
+                        <div id="fb_comments" class="border rounded p-2 bg-light" style="white-space:pre-wrap"></div>
+                        <div class="small text-muted mt-3"><i class="bi bi-info-circle"></i> Given before the appraisee saw the IPF. Not visible to the managers or reviewer.</div>
+                    </div>
+                    <div class="modal-footer"><button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Close</button></div>
+                </div>
+            </div>
+        </div>
+        <script>
+            document.addEventListener('click', e => {
+                const b = e.target.closest('[data-feedback]');
+                if (!b) return;
+                const d = JSON.parse(b.dataset.feedback), labels = <?= json_encode($fbR) ?>;
+                const badge = v => ({ yes: '<span class="badge bg-success">Yes</span>', partly: '<span class="badge bg-warning text-dark">Partly</span>', no: '<span class="badge bg-danger">No</span>' }[v] || '<span class="text-muted">-</span>');
+                const set = (id, html) => document.getElementById(id).innerHTML = html;
+                document.getElementById('fbSub').textContent = 'Goal sheet ' + d.goalsheetid + ' · ' + d.appraisee + ' · Manager: ' + d.manager + ' · ' + d.on;
+                document.getElementById('fbNoDiscussion').classList.toggle('d-none', d.held);
+                document.getElementById('fbTable').classList.toggle('d-none', !d.held);
+                if (d.held) {
+                    const r = parseInt(d.rating, 10);
+                    set('fb_rating', '<span class="text-warning">' + '★'.repeat(r) + '</span><span class="text-black-50">' + '★'.repeat(5 - r) + '</span> ' + r + '/5 · ' + (labels[r] || ''));
+                    set('fb_explained', badge(d.explained)); set('fb_guidance', badge(d.guidance)); set('fb_heard', badge(d.heard));
+                }
+                document.getElementById('fb_comments').textContent = d.comments || 'No comments.';
+                bootstrap.Modal.getOrCreateInstance(document.getElementById('feedbackModal')).show();
+            });
+        </script>
+    <?php endif; ?>
 
     <!-- Vendor JS Files -->
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.2.3/dist/js/bootstrap.bundle.min.js" integrity="sha384-kenU1KFdBIe4zVF0s0G1M5b4hcpxyD9F7jL+jjXkk+Q2h455rYXK/7HAuoJl+0I4" crossorigin="anonymous"></script>
@@ -476,4 +562,4 @@ $person = fn($name, $id) => $id ? $h(trim(($name ?? '') . ' (' . $id . ')')) : '
     </script>
 </body>
 
-</html>
+</html>

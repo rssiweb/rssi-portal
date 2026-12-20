@@ -2,6 +2,7 @@
 require_once __DIR__ . "/../../bootstrap.php";
 
 include("../../util/login_util.php");
+require_once __DIR__ . "/ipf_util.php";
 
 if (!isLoggedIn("aid")) {
     $_SESSION["login_redirect"] = $_SERVER["PHP_SELF"];
@@ -374,7 +375,13 @@ function displayTDs($array)
                                                                     <td>
                                                                         <?php echo getAssessmentStatus($array); ?>
                                                                     </td>
-                                                                    <td><?php echo ($array['reviewer_response_complete'] == "yes") ? $array['ipf'] : "" ?></td>
+                                                                    <td>
+                                                                        <?php if (ipf_feedback_pending($con, $array, $associatenumber)): ?>
+                                                                            <a href="appraisee_response.php?goalsheetid=<?php echo urlencode($array['goalsheetid']) ?>#discussionFeedback" class="small" title="Share feedback on your appraisal discussion to see your IPF">Share feedback to view</a>
+                                                                        <?php else: ?>
+                                                                            <?php echo ($array['reviewer_response_complete'] == "yes") ? $array['ipf'] : "" ?>
+                                                                        <?php endif; ?>
+                                                                    </td>
                                                                     <td>
                                                                         <?php echo (isset($array['ipf_process_closed_on']) ? date("d/m/Y", strtotime($array['ipf_process_closed_on'])) : null) ?>
                                                                     </td>
@@ -588,83 +595,9 @@ function displayTDs($array)
                                 </div>
 
 
-                                <?php if (@$_GET['form-type'] == "appraisee" && @$array['reviewer_response_complete'] == "yes" && @$array['ipf_response'] == null) { ?>
-                                    <div id="conf">
-                                        <form name="ipfsubmission" action="#" method="POST">
-                                            <span id='close'>x</span>
-                                            <input type="hidden" name="form-type" value="ipfsubmission">
-                                            <input type="hidden" name="status2" id="count2" readonly required>
-                                            <input type="hidden" name="ipf" id="ipf" value="<?php echo $array['ipf']; ?>" readonly required>
-                                            <input type="hidden" name="ipfid" id="ipfid" value="<?php echo $array['goalsheetid']; ?>" readonly required>
-                                            <input type="hidden" name="ipf_response_by" id="ipf_response_by" value="<?php echo $associatenumber; ?>" readonly required>
-                                            <input type="hidden" name="ipf_response_by_name" id="ipf_response_by_name" value="<?php echo $fullname; ?>" readonly required>
-                                            <input type="hidden" name="ipf_response_by_email" id="ipf_response_by_email" value="<?php echo $email; ?>" readonly required>
-                                            <p style="display: inline-block; word-break: break-word; margin-left:5%; margin-top:2%">If you are not satisfied with the outcome of your appraisal discussion and the Individual Performance Factor (IPF) issued against the Goal Sheet ID <strong><?php echo @$array['goalsheetid'] ?></strong>, you have the option to reject the IPF. If you choose to reject it, another round of discussion will be scheduled with the concerned team to address your concerns and ensure that the IPF accurately reflects your performance.<br>
-                                                Please note that if we do not receive a response from you by <?php echo @date('d/m/y h:i:s a', strtotime('+3 days', strtotime($array['goalsheet_reviewed_on']))) ?>, the Goal Sheet will be auto-closed.</p>
-                                            <div style="margin-left:5%;">
-                                                <button type="submit" id="yes" class="btn btn-success btn-sm close-button2" style="white-space:normal !important;word-wrap:break-word"><i class="bi bi-check2-circle" style="font-size: 17px;"></i> Accept</button>
-                                                <button type="submit" id="no" class="btn btn-danger btn-sm close-button2" style="white-space:normal !important;word-wrap:break-word;"><i class="bi bi-x-lg" style="font-size: 17px;"></i> Reject</button>
-                                            </div><br>
-                                        </form>
-                                    </div>
-                                <?php } ?>
 
         </section>
         </section>
-
-        <script>
-            $('#yes').click(function() {
-                $('#count2').val('accepted');
-            });
-
-            $('#no').click(function() {
-                $('#count2').val('rejected');
-            });
-        </script>
-
-        <script>
-            const scriptURL = 'payment-api.php'
-            const form = document.forms['ipfsubmission']
-
-            form.addEventListener('submit', e => {
-                e.preventDefault()
-                fetch(scriptURL, {
-                        method: 'POST',
-                        body: new FormData(document.forms['ipfsubmission'])
-                    })
-                    .then(response => response.text())
-                    .then(result => {
-                        if (result == 'success') {
-                            alert("Your response has been recorded.") +
-                                location.reload()
-                        } else {
-                            alert("An error occurred while processing your request. Please try again later.") + location.reload()
-                        }
-                    })
-            })
-        </script>
-        <script>
-            $(document).ready(function() {
-
-                $('.close-button2').click(function(e) {
-
-                    $('#conf').delay(10).fadeOut(700);
-                    e.stopPropagation();
-                });
-            });
-        </script>
-
-        <script>
-            window.addEventListener("load", function() {
-                {
-                    document.getElementById('close').onclick = function() {
-                        this.parentNode.parentNode.parentNode
-                            .removeChild(this.parentNode.parentNode);
-                        return false;
-                    };
-                };
-            }, false);
-        </script>
 
         </div>
 
@@ -686,4 +619,4 @@ function displayTDs($array)
 
 </body>
 
-</html>
+</html>

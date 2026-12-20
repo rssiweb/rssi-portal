@@ -16,6 +16,9 @@ include("../../util/email.php");
 
 if ($role == 'Admin') {
     $user_id = isset($_GET['user_id']) ? strtoupper(trim($_GET['user_id'])) : '';
+    // A single document (e.g. opened from the notification bell)
+    $doc_id = isset($_GET['doc_id']) ? (int)$_GET['doc_id'] : 0;
+    if ($doc_id > 0) $user_id = '';
 
     // Base query:
     // For all file_name values → latest upload only
@@ -33,8 +36,12 @@ if ($role == 'Admin') {
     ";
 
     // Apply filter by user if given
+    if ($doc_id > 0) {
+        $baseQuery .= " AND a.doc_id = $doc_id";
+    } else {
     if (!empty($user_id)) {
-        $baseQuery .= " AND (rm.associatenumber = '$user_id' OR rm.applicationnumber = '$user_id')";
+        $user_id_sql = pg_escape_string($con, $user_id);
+        $baseQuery .= " AND (rm.associatenumber = '$user_id_sql' OR rm.applicationnumber = '$user_id_sql')";
     }
 
     // If no filter selected → show only Pending verification
@@ -52,9 +59,9 @@ if ($role == 'Admin') {
                 WHERE sub.uploaded_for = a.uploaded_for
                 AND sub.file_name = a.file_name
             ))
-        )
-        ORDER BY a.doc_id DESC
-    ";
+        )";
+    }
+    $baseQuery .= " ORDER BY a.doc_id DESC";
 
     $result = pg_query($con, $baseQuery);
 }
@@ -204,12 +211,21 @@ $resultArr = pg_fetch_all($result);
                             </div>
                             <?php if ($role == 'Admin' && $filterstatus == 'Active') { ?>
 
+                                <?php if ($doc_id > 0): ?>
+                                    <div class="alert alert-info d-flex flex-wrap align-items-center gap-2 py-2">
+                                        <i class="bi bi-funnel"></i> Showing only document #<?= (int)$doc_id ?><?= !empty($resultArr[0]['fullname']) ? ' of ' . htmlspecialchars($resultArr[0]['fullname']) : '' ?>.
+                                        <a href="archive_approval.php" class="ms-auto">Show all pending documents</a>
+                                        <?php if (!empty($resultArr[0]['uploaded_for'])): ?>
+                                            <span class="text-muted">|</span> <a href="archive_approval.php?user_id=<?= urlencode($resultArr[0]['uploaded_for']) ?>">All documents of this person</a>
+                                        <?php endif; ?>
+                                    </div>
+                                <?php endif; ?>
                                 <form action="" method="GET" style="display: flex; align-items: center;">
                                     <div class="col-md-3 col-lg-2 pe-4">
                                         <div class="form-group">
                                             <select class="form-select" id="user_id" name="user_id" required>
                                                 <?php if (!empty($user_id)): ?>
-                                                    <option value="<?= $user_id ?>" selected><?= $user_id ?></option>
+                                                    <option value="<?= htmlspecialchars($user_id) ?>" selected><?= htmlspecialchars($user_id) ?></option>
                                                 <?php endif; ?>
                                             </select>
                                         </div>
@@ -629,4 +645,4 @@ $resultArr = pg_fetch_all($result);
     </script>
 </body>
 
-</html>
+</html>

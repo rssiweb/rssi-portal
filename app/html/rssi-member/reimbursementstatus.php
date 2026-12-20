@@ -20,34 +20,49 @@ if (date('m') == 1 || date('m') == 2 || date('m') == 3) {
 $currentAcademicYear = $academic_year;
 
 // Retrieve the filters based on the role and filter status
-if ($role == 'Admin' && $filterstatus == 'Active') {
-  $status = isset($_POST['get_id']) ? $_POST['get_id'] : $currentAcademicYear;
-  $id = isset($_POST['get_aid']) ? strtoupper($_POST['get_aid']) : null;
+$isAdminUser = ($role == 'Admin' && $filterstatus == 'Active');
+$filterSubmitted = $_SERVER['REQUEST_METHOD'] === 'POST' && (isset($_POST['get_id']) || isset($_POST['reimbid']) || isset($_POST['get_aid']));
+
+$status = isset($_POST['get_id']) ? $_POST['get_id'] : $currentAcademicYear;
+if ($isAdminUser) {
+  $id = isset($_POST['get_aid']) ? strtoupper(trim($_POST['get_aid'])) : null;
 } else {
-  $status = isset($_POST['get_id']) ? $_POST['get_id'] : $currentAcademicYear;
-  $id = $associatenumber;
+  $id = $associatenumber; // others only ever see their own claims
 }
 
-$reimbid = isset($_POST['reimbid']) ? $_POST['reimbid'] : null;
+$reimbid = isset($_POST['reimbid']) ? trim($_POST['reimbid']) : '';
+
+// "Pending only": on by default when an Admin opens the page from the Work menu (?source=work)
+$pendingOnly = $isAdminUser && ($filterSubmitted ? !empty($_POST['pending_only']) : (($_GET['source'] ?? '') === 'work'));
+$pendingStatuses = "('Under review', 'Review', 'In progress', 'Approved')"; // same rule as the header bell
 
 // Initialize query conditions
 $queryConditions = [];
 
-// Split the comma-separated claim numbers into an array
-if ($reimbid !== null && $reimbid !== "") {
-  $reimbidArray = explode(',', $reimbid);
-  $reimbidConditions = array_map(function ($item) {
-    return "'" . trim($item) . "'";
-  }, $reimbidArray);
-  $queryConditions[] = "claim.reimbid IN (" . implode(',', $reimbidConditions) . ")";
+if ($reimbid !== '') {
+  // Claim numbers are unique, so look them up whatever the year / associate / pending filters say
+  $reimbidConditions = [];
+  foreach (explode(',', $reimbid) as $item) {
+    if (trim($item) !== '') $reimbidConditions[] = "'" . pg_escape_string($con, trim($item)) . "'";
+  }
+  if ($reimbidConditions) {
+    $queryConditions[] = "claim.reimbid IN (" . implode(',', $reimbidConditions) . ")";
+    $status = 'ALL';
+    $pendingOnly = false;
+    if ($isAdminUser) $id = null;
+  }
+} elseif ($pendingOnly) {
+  // Pending claims are shown from every year
+  $status = 'ALL';
+  $queryConditions[] = "(claim.claimstatus IS NULL OR claim.claimstatus IN $pendingStatuses OR (claim.claimstatus = 'Claim settled' AND NULLIF(claim.closedon::text, '') IS NULL))";
 }
 
 if ($id !== null && $id !== "") {
-  $queryConditions[] = "claim.registrationid = '$id'";
+  $queryConditions[] = "claim.registrationid = '" . pg_escape_string($con, $id) . "'";
 }
 
 if ($status !== null && $status !== "" && $status !== 'ALL') {
-  $queryConditions[] = "claim.year = '$status'";
+  $queryConditions[] = "claim.year = '" . pg_escape_string($con, $status) . "'";
 }
 
 // Build the condition string
@@ -272,9 +287,9 @@ $resultArrrr = pg_fetch_result($totalclaimedamount, 0, 0);
                 <form action="" method="POST" id="filterForm">
                   <div class="form-group" style="display: inline-block;">
                     <div class="col2" style="display: inline-block;">
-                      <input name="reimbid" id="reimbidFilter" class="form-control" style="width:max-content; display:inline-block" placeholder="Enter Claim Numbers separated by commas" value="<?php echo $reimbid ?>">
+                      <input name="reimbid" id="reimbidFilter" class="form-control" style="width:max-content; display:inline-block" placeholder="Enter Claim Numbers separated by commas" value="<?php echo htmlspecialchars($reimbid) ?>">
                       <?php if ($role == 'Admin' && $filterstatus == 'Active') { ?>
-                        <input name="get_aid" class="form-control" style="width:max-content; display:inline-block" placeholder="Associate number" value="<?php echo $id ?>">
+                        <input name="get_aid" id="get_aid" class="form-control" style="width:max-content; display:inline-block" placeholder="Associate number" value="<?php echo htmlspecialchars((string)$id) ?>">
                       <?php } ?>
                       <select name="get_id" id="get_id" class="form-select" style="width:max-content; display:inline-block" placeholder="Select policy year" required>
                         <?php if ($status == null) { ?>
@@ -286,6 +301,12 @@ $resultArrrr = pg_fetch_result($totalclaimedamount, 0, 0);
                         ?>
                         <option>ALL</option>
                       </select>
+                      <?php if ($isAdminUser) { ?>
+                        <div class="form-check form-switch d-inline-block ms-2 align-middle" title="Claims not yet settled or rejected, from every year">
+                          <input class="form-check-input" type="checkbox" role="switch" name="pending_only" id="pendingOnly" value="1" <?= $pendingOnly ? 'checked' : '' ?>>
+                          <label class="form-check-label" for="pendingOnly">Pending only</label>
+                        </div>
+                      <?php } ?>
                     </div>
                   </div>
                   <div class="col2 left" style="display: inline-block;">
@@ -307,6 +328,26 @@ $resultArrrr = pg_fetch_result($totalclaimedamount, 0, 0);
                     $('#get_id').append(new Option(year, year));
                     currentYear--;
                   }
+                </script>
+                <script>
+                  // A claim number finds the claim on its own, so associate and year don't apply;
+                  // "Pending only" shows every year, so the year doesn't apply either.
+                  (function() {
+                    const claim = document.getElementById('reimbidFilter');
+                    const aid = document.getElementById('get_aid');
+                    const year = document.getElementById('get_id');
+                    const pending = document.getElementById('pendingOnly');
+                    function sync() {
+                      const byClaim = claim.value.trim() !== '';
+                      if (aid) { aid.disabled = byClaim; aid.title = byClaim ? 'Not needed when searching by claim number' : ''; }
+                      if (pending) pending.disabled = byClaim;
+                      year.disabled = byClaim || (pending && pending.checked);
+                      year.title = byClaim ? 'Not needed when searching by claim number' : (year.disabled ? 'Pending claims are shown from every year' : '');
+                    }
+                    claim.addEventListener('input', sync);
+                    if (pending) pending.addEventListener('change', sync);
+                    sync();
+                  })();
                 </script>
 
                 <!-- Select All Controls -->
@@ -369,6 +410,9 @@ $resultArrrr = pg_fetch_result($totalclaimedamount, 0, 0);
                                 <p class="badge bg-warning"><?php echo $array['claimstatus']; ?></p>
                               <?php elseif (in_array($array['claimstatus'], ['Approved', 'Claim settled'])): ?>
                                 <p class="badge bg-success"><?php echo $array['claimstatus']; ?></p>
+                                <?php if ($array['claimstatus'] === 'Claim settled' && empty($array['closedon'])): ?>
+                                  <div class="small text-warning-emphasis text-nowrap" title="Settled, closed-on date still to be added"><i class="bi bi-hourglass-split"></i> Not closed yet</div>
+                                <?php endif; ?>
                               <?php elseif (in_array($array['claimstatus'], ['Rejected', 'On hold'])): ?>
                                 <p class="badge bg-danger"><?php echo $array['claimstatus']; ?></p>
                               <?php else: ?>
@@ -734,6 +778,7 @@ $resultArrrr = pg_fetch_result($totalclaimedamount, 0, 0);
                                   <div class="col-md-6">
                                     <label for="closedon" class="form-label">Closed On</label>
                                     <input type="date" name="closedon" id="closedon" class="form-control">
+                                    <div class="form-text" id="closedonHelp">Optional when settling. You can add it later; the claim closes when this date is added.</div>
                                   </div>
                                 </div>
 
@@ -889,6 +934,8 @@ $resultArrrr = pg_fetch_result($totalclaimedamount, 0, 0);
                         const transaction = document.getElementById("transactionid");
                         const transfered = document.getElementById("transfereddate");
 
+                        const closed = document.getElementById("closedon");
+                        if (closeLater) return; // settled earlier: only the closed-on date can be added
                         if (claimStatus === "" || claimStatus === "Rejected" || claimStatus === "Under review") {
                           approved.disabled = true;
                           transaction.disabled = true;
@@ -902,13 +949,27 @@ $resultArrrr = pg_fetch_result($totalclaimedamount, 0, 0);
                           transaction.disabled = false;
                           transfered.disabled = false;
                         }
+                        closed.disabled = claimStatus !== "Claim settled";
+                        closed.required = false;
                       }
+
+                      // A claim settled without a closed-on date stays open until the date is added
+                      const closeLater = mydata["claimstatus"] === 'Claim settled' && !mydata["closedon"];
+                      ['claimstatus', 'approvedamount', 'transactionid', 'transfereddate', 'mediremarks'].forEach(id => document.getElementById(id).disabled = closeLater);
+                      document.getElementById("closedon").disabled = false;
+                      document.getElementById("closedon").required = closeLater;
+                      document.getElementById("closedonHelp").textContent = closeLater
+                        ? 'This claim was settled without a closed-on date. Add the date to close it.'
+                        : 'Optional when settling. You can add it later; the claim closes when this date is added.';
 
                       document.getElementById('claimstatus').addEventListener('change', updateFieldStatus);
                       updateFieldStatus();
 
                       const updateButton = document.getElementById("claimupdate");
-                      if (mydata["claimstatus"] == 'Claim settled' || mydata["claimstatus"] == 'Rejected') {
+                      if (closeLater) {
+                        updateButton.disabled = false;
+                        updateButton.textContent = "Save closed-on date";
+                      } else if (mydata["claimstatus"] == 'Claim settled' || mydata["claimstatus"] == 'Rejected') {
                         updateButton.disabled = true;
                         updateButton.textContent = "Claim Already Processed";
                       } else {
@@ -971,17 +1032,19 @@ $resultArrrr = pg_fetch_result($totalclaimedamount, 0, 0);
 
                   document.getElementById('claimreviewform').addEventListener('submit', e => {
                     e.preventDefault();
-
-                    fetch(scriptURL, {
+                    const btn = document.getElementById('claimupdate');
+                    btn.disabled = true;
+                    fetch('claim_review.php', {
                         method: 'POST',
-                        body: new FormData(e.target)
+                        body: new FormData(e.target),
+                        headers: { 'X-Requested-With': 'fetch' }
                       })
-                      .then(response => response.text())
-                      .then(data => {
-                        alert(data.trim() === 'success' ? "Record has been successfully updated." : "Update failed. Please try again.");
-                        location.reload();
+                      .then(response => response.json())
+                      .then(d => {
+                        alert(d.message || (d.success ? "Record has been successfully updated." : "Update failed. Please try again."));
+                        if (d.success) location.reload(); else btn.disabled = false;
                       })
-                      .catch(error => console.error('Error!', error.message));
+                      .catch(() => { alert("Update failed. Please try again."); btn.disabled = false; });
                   });
 
                   document.querySelectorAll('form[id^="email-form-"]').forEach(form => {
@@ -1033,4 +1096,4 @@ $resultArrrr = pg_fetch_result($totalclaimedamount, 0, 0);
   </script>
 </body>
 
-</html>
+</html>

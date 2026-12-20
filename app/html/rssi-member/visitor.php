@@ -7,136 +7,117 @@ if (!isLoggedIn("aid")) {
     $_SESSION["login_redirect"] = $_SERVER["PHP_SELF"];
     $_SESSION["login_redirect_params"] = $_GET;
     header("Location: index.php");
+    exit;
 }
 validation();
 
 date_default_timezone_set('Asia/Kolkata');
 $today = date("Y-m-d");
+$isAdmin = ($role == "Admin");
 
-// Handle POST form submissions
-if ($_SERVER['REQUEST_METHOD'] === 'POST') {
-    if (isset($_POST['form-type']) && $_POST['form-type'] === 'visitreviewform') {
-        // Process the visit review form
-        $visitid = pg_escape_string($con, $_POST['visitid']);
-        $visitbranch = pg_escape_string($con, $_POST['visitbranch']);
-        $visitstartdatetime = pg_escape_string($con, $_POST['visitstartdatetime']);
-        $visitenddate = pg_escape_string($con, $_POST['visitenddate']);
-        $visitstatus = pg_escape_string($con, $_POST['visitstatus']);
-        $hrremarks = pg_escape_string($con, $_POST['hrremarks']);
-        $reviewer_id = pg_escape_string($con, $_POST['reviewer_id']);
-
-        $updateQuery = "UPDATE visitor_visitdata SET 
-                        visitbranch = '$visitbranch',
-                        visitstartdatetime = '$visitstartdatetime',
-                        visitenddate = '$visitenddate',
-                        visitstatus = '$visitstatus',
-                        remarks = '$hrremarks',
-                        visitstatusupdatedby = '$reviewer_id',
-                        visitstatusupdatedon = NOW()
-                        WHERE visitid = '$visitid'";
-
-        $result = pg_query($con, $updateQuery);
-
-        if ($result) {
-            echo "<script>alert('Record has been updated.'); window.location.href = window.location.pathname;</script>";
-            exit;
-        } else {
-            echo "<script>alert('Error updating record: " . pg_last_error($con) . "');</script>";
-        }
+// Handle POST form submissions (Admin review)
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['form-type'] ?? '') === 'visitreviewform') {
+    header('Content-Type: text/plain');
+    if (!$isAdmin) {
+        http_response_code(403);
+        echo "Only Admin can update a visit.";
         exit;
     }
+    $newStatus = $_POST['visitstatus'] ?? '';
+    // "Visited" is set only by the OTP check at the centre desk (Verify visit)
+    if (!in_array($newStatus, ['Approved', 'Rejected', 'Duplicate entry'], true)) {
+        http_response_code(422);
+        echo "Please choose Approved, Rejected or Duplicate entry. Visited is set by the OTP check at the centre desk.";
+        exit;
+    }
+    $result = pg_query_params($con, "UPDATE visitor_visitdata SET
+                        visitbranch = $1, visitstartdatetime = $2, visitenddate = $3, visitstatus = $4, remarks = $5,
+                        visitstatusupdatedby = $6, visitstatusupdatedon = NOW()
+                    WHERE visitid = $7 AND COALESCE(visitstatus, '') NOT IN ('Visited', 'Rejected')",
+        [$_POST['visitbranch'] ?? '', $_POST['visitstartdatetime'] ?? '', $_POST['visitenddate'] ?? '', $newStatus,
+         $_POST['hrremarks'] ?? '', $associatenumber, $_POST['visitid'] ?? '']);
+    if ($result && pg_affected_rows($result) === 1) {
+        echo "success";
+    } else {
+        http_response_code(500);
+        echo "Could not update the record.";
+    }
+    exit;
 }
 
 // Retrieve form parameters
 $visitid = isset($_GET['visitid']) ? trim($_GET['visitid']) : '';
 $contact = isset($_GET['contact']) ? trim($_GET['contact']) : '';
-
-// Initialize date_from and date_to
 $date_from = isset($_GET['date_from']) ? trim($_GET['date_from']) : '';
 $date_to = isset($_GET['date_to']) ? trim($_GET['date_to']) : '';
 
 // If visitid or contact is provided, ignore date filters
-if (!empty($visitid) || !empty($contact)) {
+if ($visitid !== '' || $contact !== '') {
     $date_from = '';
     $date_to = '';
 } else {
-    // If date_from or date_to is empty, assign default values
-    if (empty($date_from)) {
-        $date_from = date('Y-m-d');
-    }
-    if (empty($date_to)) {
-        $date_to = date('Y-m-d', strtotime('+1 month'));
-    }
+    if ($date_from === '') $date_from = date('Y-m-d');
+    if ($date_to === '') $date_to = date('Y-m-d', strtotime('+1 month'));
 }
+$validDate = fn($d) => (bool)preg_match('/^\d{4}-\d{2}-\d{2}$/', $d);
 
-// Initialize the WHERE clause of the query
-$whereClause = " WHERE 1=1"; // Always true condition to start with
+$where = [];
+$params = [];
+if ($visitid !== '') { $params[] = $visitid; $where[] = "vd.visitid = $" . count($params); }
+if ($contact !== '') { $params[] = $contact; $where[] = "ud.tel = $" . count($params); }
+if ($date_from !== '' && $validDate($date_from)) { $params[] = $date_from; $where[] = "vd.visitstartdatetime >= $" . count($params) . "::date"; }
+if ($date_to !== '' && $validDate($date_to)) { $params[] = $date_to; $where[] = "vd.visitstartdatetime < $" . count($params) . "::date + 1"; }
 
-// Specify the column to order by
-$orderBy = " ORDER BY vd.timestamp DESC";
-
-// Add conditions based on the filled input fields
-if (!empty($visitid)) {
-    $whereClause .= " AND vd.visitid = '$visitid'";
-}
-
-if (!empty($contact)) {
-    $whereClause .= " AND ud.tel = '$contact'";
-}
-
-// Add date range condition
-if (!empty($date_from) && !empty($date_to)) {
-    $whereClause .= " AND DATE(vd.visitstartdatetime) BETWEEN '$date_from' AND '$date_to'";
-} elseif (!empty($date_from)) {
-    $whereClause .= " AND DATE(vd.visitstartdatetime) >= '$date_from'";
-} elseif (!empty($date_to)) {
-    $whereClause .= " AND DATE(vd.visitstartdatetime) <= '$date_to'";
-}
-
-// Check if any filter parameters are not empty
-if (!empty($visitid) || !empty($contact) || !empty($date_from) || !empty($date_to)) {
-    // Finalize the query with the WHERE clause
-    $query = "SELECT *, 
-                CONCAT(EXTRACT(YEAR FROM vd.visitstartdatetime) - CASE WHEN EXTRACT(MONTH FROM vd.visitstartdatetime) < 4 THEN 1 ELSE 0 END, '-', 
-                EXTRACT(YEAR FROM vd.visitstartdatetime) + CASE WHEN EXTRACT(MONTH FROM vd.visitstartdatetime) >= 4 THEN 1 ELSE 0 END) AS academic_year
+$resultArr = [];
+if ($where) {
+    $query = "SELECT ud.*, vd.*
               FROM visitor_userdata AS ud
-              JOIN visitor_visitdata AS vd ON ud.tel = vd.tel $whereClause $orderBy";
-
-    // Execute the query
-    $result = pg_query($con, $query);
-
+              JOIN visitor_visitdata AS vd ON ud.tel = vd.tel
+              WHERE " . implode(' AND ', $where) . "
+              ORDER BY vd.timestamp DESC";
+    $result = pg_query_params($con, $query, $params);
     if (!$result) {
         echo "An error occurred.\n";
         exit;
     }
-
-    $resultArr = pg_fetch_all($result);
-} else {
-    // If all filter parameters are empty, set an empty result array
-    $resultArr = [];
+    $resultArr = pg_fetch_all($result) ?: [];
 }
 
-// Function to fetch phone number by position
-function getPhoneByPosition($con, $position)
-{
-    $query = "SELECT phone FROM rssimyaccount_members 
-              WHERE position = $1 
-              AND filterstatus = 'Active'
-              LIMIT 1";
-    $result = pg_query_params($con, $query, array($position));
-    if ($result && pg_num_rows($result) > 0) {
-        $row = pg_fetch_assoc($result);
-        return $row['phone'];
-    }
-    return null;
-}
+// Centre Incharge's number, else Chief Human Resources Officer (one query)
+$pr = pg_query($con, "SELECT phone FROM rssimyaccount_members
+                      WHERE position IN ('Centre Incharge', 'Chief Human Resources Officer') AND filterstatus = 'Active'
+                      ORDER BY (position = 'Centre Incharge') DESC LIMIT 1");
+$phoneNumber = ($pr && pg_num_rows($pr) > 0) ? pg_fetch_result($pr, 0, 0) : null;
 
-// First try to get Centre Incharge's number
-$phoneNumber = getPhoneByPosition($con, 'Centre Incharge');
+if (!function_exists('processImageUrl') && is_file(__DIR__ . '/../image_functions.php')) include_once __DIR__ . '/../image_functions.php';
+$h = fn($v) => htmlspecialchars((string)$v, ENT_QUOTES, 'UTF-8');
+/** Drive file id from a Drive link (for the preview iframe) */
+$driveId = function ($url) {
+    if (empty($url)) return '';
+    if (preg_match('~/d/([A-Za-z0-9_-]+)~', $url, $m)) return $m[1];
+    if (preg_match('~[?&]id=([A-Za-z0-9_-]+)~', $url, $m)) return $m[1];
+    return '';
+};
+$thumb = fn($url) => empty($url) ? '' : (function_exists('processImageUrl') ? processImageUrl($url) : $url);
+/** Visit can be verified at the desk today */
+$canVerify = fn($v) => $v['visitstatus'] === 'Approved' && !empty($v['email'])
+    && substr((string)$v['visitstartdatetime'], 0, 10) <= date('Y-m-d') && (string)$v['visitenddate'] >= date('Y-m-d');
 
-// If not found, try Chief Human Resources Officer
-if (!$phoneNumber) {
-    $phoneNumber = getPhoneByPosition($con, 'Chief Human Resources Officer');
+// Data for the details / review modals (documents are loaded only when a modal is opened)
+$clientData = [];
+foreach ($resultArr as $v) {
+    $clientData[$v['visitid']] = [
+        'visitid' => $v['visitid'], 'fullname' => $v['fullname'], 'tel' => $v['tel'], 'email' => $v['email'],
+        'visitpurpose' => $v['visitpurpose'], 'other_reason' => $v['other_reason'], 'mentoremail' => $v['mentoremail'],
+        'enrollmentnumber' => $v['enrollmentnumber'], 'institutename' => $v['institutename'],
+        'additional_services' => $v['additional_services'],
+        'photo' => $driveId($v['photo']), 'instituteid' => $driveId($v['instituteid']), 'nationalid' => $driveId($v['nationalid']),
+        'visitbranch' => $v['visitbranch'], 'visitstartdatetime' => $v['visitstartdatetime'], 'visitenddate' => $v['visitenddate'],
+        'visitstatus' => $v['visitstatus'], 'remarks' => $v['remarks'],
+        'visitstatusupdatedby' => $v['visitstatusupdatedby'], 'visitstatusupdatedon' => $v['visitstatusupdatedon'],
+        'start_label' => date("d/m/Y h:i A", strtotime($v['visitstartdatetime'])),
+        'verified_by' => $v['visit_verified_by'] ?? null, 'verified_on' => !empty($v['visit_verified_on']) ? date('d/m/Y h:i A', strtotime($v['visit_verified_on'])) : null,
+    ];
 }
 ?>
 
@@ -186,12 +167,13 @@ if (!$phoneNumber) {
             vertical-align: top;
         }
 
-        #passwordHelpBlock {
+        .help {
             display: block;
         }
     </style>
 </head>
 
+<body>
 <body>
     <?php include 'includes/header.php'; ?>
     <?php include 'inactive_session_expire_check.php'; ?>
@@ -209,62 +191,47 @@ if (!$phoneNumber) {
                     <div class="card">
                         <div class="card-body">
                             <br>
-                            <?php if (!$phoneNumber) {
-                                echo '<div class="alert alert-warning alert-dismissible fade show" role="alert">
-                                <i class="bi bi-exclamation-triangle-fill"></i> No active Centre Incharge or Chief HR Officer contact found.
-                                <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button>
-                                </div>';
-                            } ?>
+                            <?php if (!$phoneNumber) { ?>
+                                <div class="alert alert-warning alert-dismissible fade show" role="alert">
+                                    <i class="bi bi-exclamation-triangle-fill"></i> No active Centre Incharge or Chief HR Officer contact found.
+                                    <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button>
+                                </div>
+                            <?php } ?>
                             <div class="text-end">
-                                Record count: <?php echo sizeof($resultArr) ?>
+                                Record count: <?php echo count($resultArr) ?>
                             </div>
                             <form id="myform" action="" method="GET">
                                 Customize your search by selecting any combination of filters to retrieve the data.<br><br>
                                 <div class="form-group" style="display: inline-block;">
                                     <div class="col2">
-                                        <input name="visitid" class="form-control"
-                                            style="width: max-content; display: inline-block;" placeholder="Visit ID"
-                                            value="<?php echo htmlspecialchars($visitid); ?>">
-                                        <small id="passwordHelpBlock" class="form-text text-muted">Visit ID<span
-                                                style="color:red"></span></small>
+                                        <input name="visitid" class="form-control" style="width: max-content; display: inline-block;" placeholder="Visit ID" value="<?= $h($visitid) ?>">
+                                        <small class="form-text text-muted help">Visit ID</small>
                                     </div>
                                     <div class="col2">
-                                        <input name="contact" class="form-control"
-                                            style="width: max-content; display: inline-block;" placeholder="Contact"
-                                            value="<?php echo htmlspecialchars($contact); ?>">
-                                        <small id="passwordHelpBlock" class="form-text text-muted">Contact<span
-                                                style="color:red"></span></small>
+                                        <input name="contact" class="form-control" style="width: max-content; display: inline-block;" placeholder="Contact" value="<?= $h($contact) ?>">
+                                        <small class="form-text text-muted help">Contact</small>
                                     </div>
                                     <div class="col2">
-                                        <input type="date" name="date_from" class="form-control"
-                                            style="width: max-content; display: inline-block;"
-                                            value="<?php echo htmlspecialchars($date_from); ?>">
-                                        <small id="passwordHelpBlock" class="form-text text-muted">Date From<span
-                                                style="color:red"></span></small>
+                                        <input type="date" name="date_from" class="form-control" style="width: max-content; display: inline-block;" value="<?= $h($date_from) ?>">
+                                        <small class="form-text text-muted help">Date From</small>
                                     </div>
                                     <div class="col2">
-                                        <input type="date" name="date_to" class="form-control"
-                                            style="width: max-content; display: inline-block;"
-                                            value="<?php echo htmlspecialchars($date_to); ?>">
-                                        <small id="passwordHelpBlock" class="form-text text-muted">Date To<span
-                                                style="color:red"></span></small>
+                                        <input type="date" name="date_to" class="form-control" style="width: max-content; display: inline-block;" value="<?= $h($date_to) ?>">
+                                        <small class="form-text text-muted help">Date To</small>
                                     </div>
                                 </div>
                                 <div class="col2 left" style="display: inline-block;">
-                                    <button type="submit" name="search_by_id" id="search_by_id"
-                                        class="btn btn-success btn-sm" style="outline: none;">
+                                    <button type="submit" name="search_by_id" id="search_by_id" class="btn btn-success btn-sm" style="outline: none;">
                                         <i class="bi bi-search"></i>&nbsp;Search
                                     </button>&nbsp;
-                                    <a href="https://rssi.in/visit-us" target="_blank" class="btn btn-warning btn-sm"
-                                        role="button">
+                                    <a href="https://rssi.in/visit-us" target="_blank" class="btn btn-warning btn-sm" role="button">
                                         <i class="bi bi-plus-lg"></i>&nbsp;Registration
                                     </a>
                                 </div>
                             </form>
                             <br>
-                            <?php echo '
-                                <div class="table-responsive">
-                                <table class="table">
+                            <div class="table-responsive">
+                                <table class="table align-middle">
                                     <thead>
                                         <tr>
                                             <th scope="col">Visit ID</th>
@@ -277,138 +244,63 @@ if (!$phoneNumber) {
                                             <th scope="col">HR remarks</th>
                                             <th scope="col"></th>
                                         </tr>
-                                    </thead>' ?>
-                            <?php if (sizeof($resultArr) > 0) { ?>
-                                <?php
-                                echo '<tbody>';
-                                foreach ($resultArr as $array) {
-                                    echo '<tr><td>' ?>
-                                    <?php echo $array['visitid'] ?>
-                                    <?php echo '</td>
-                                    <td>' . $array['fullname'] . '<br>' . $array['tel'] . '<br>' . $array['email'] . '</td>
-                                    <td>' . date("d/m/Y h:i A", strtotime($array['visitstartdatetime'])) . '</td>
-                                    <td>' . date("d/m/Y", strtotime($array['visitenddate'])) . '</td>' ?>
-                                    <td>
-                                        <?php
-                                        if (!empty($array['photo'])) {
-                                            $urlParts = parse_url($array['photo']);
-                                            $pathParts = explode('/', $urlParts['path']);
-                                            $fileId = $pathParts[3];
-                                            $previewUrl = "https://drive.google.com/file/d/$fileId/preview";
-                                            echo '<iframe src="' . $previewUrl . '" width="50" height="50" frameborder="0" allow="autoplay"></iframe>';
-                                        }
-                                        ?>
-                                    </td>
-                                    <td>
-                                        <?php echo $array['visitpurpose'] . ($array['other_reason'] ? ' - ' . $array['other_reason'] : '') ?>
-                                        <br>
-                                        <a href="#" data-bs-toggle="modal" data-bs-target="#detailsModal<?php echo $array['visitid']; ?>" class="text-decoration-none">Details</a>
-                                    </td>
-
-                                    <!-- Modal for each row -->
-                                    <div class="modal fade" id="detailsModal<?php echo $array['visitid']; ?>" tabindex="-1" aria-labelledby="detailsModalLabel" aria-hidden="true">
-                                        <div class="modal-dialog modal-dialog-scrollable modal-lg">
-                                            <div class="modal-content">
-                                                <div class="modal-header">
-                                                    <h5 class="modal-title" id="detailsModalLabel">Visit Details #<?php echo $array['visitid']; ?></h5>
-                                                    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
-                                                </div>
-                                                <div class="modal-body">
-                                                    <div class="row">
-                                                        <div class="col-md-6">
-                                                            <h6 class="fw-bold">Visitor Information</h6>
-                                                            <p><strong>Name:</strong> <?php echo $array['fullname']; ?></p>
-                                                            <p><strong>Phone:</strong> <?php echo $array['tel']; ?></p>
-                                                            <p><strong>Email:</strong> <?php echo $array['email']; ?></p>
-                                                            <?php if (!empty($array['photo'])): ?>
-                                                                <div class="mt-3">
-                                                                    <h6 class="fw-bold">Visitor Photo</h6>
-                                                                    <?php
-                                                                    $urlParts = parse_url($array['photo']);
-                                                                    $pathParts = explode('/', $urlParts['path']);
-                                                                    $fileId = $pathParts[3];
-                                                                    $previewUrl = "https://drive.google.com/file/d/$fileId/preview";
-                                                                    ?>
-                                                                    <iframe src="<?php echo $previewUrl; ?>" width="150" height="150" frameborder="0" allow="autoplay" class="img-thumbnail"></iframe>
-                                                                </div>
+                                    </thead>
+                                    <tbody>
+                                        <?php if (count($resultArr) > 0) { ?>
+                                            <?php foreach ($resultArr as $array) { ?>
+                                                <tr>
+                                                    <td><?= $h($array['visitid']) ?></td>
+                                                    <td><?= $h($array['fullname']) ?><br><?= $h($array['tel']) ?><br><?= $h($array['email']) ?></td>
+                                                    <td><?= date("d/m/Y h:i A", strtotime($array['visitstartdatetime'])) ?></td>
+                                                    <td><?= date("d/m/Y", strtotime($array['visitenddate'])) ?></td>
+                                                    <td>
+                                                        <?php if (!empty($array['photo'])): ?>
+                                                            <a href="javascript:void(0)" onclick="openVisitDetails('<?= $h($array['visitid']) ?>')" title="View details">
+                                                                <img src="<?= $h($thumb($array['photo'])) ?>" alt="" loading="lazy" decoding="async" class="visitor-thumb" onerror="this.replaceWith(Object.assign(document.createElement('i'),{className:'bi bi-person-square text-muted fs-3'}))">
+                                                            </a>
+                                                        <?php endif; ?>
+                                                    </td>
+                                                    <td>
+                                                        <?= $h($array['visitpurpose']) . ($array['other_reason'] ? ' - ' . $h($array['other_reason']) : '') ?>
+                                                        <br>
+                                                        <a href="javascript:void(0)" onclick="openVisitDetails('<?= $h($array['visitid']) ?>')" class="text-decoration-none">Details</a>
+                                                    </td>
+                                                    <td><?= $h($array['visitbranch']) ?></td>
+                                                    <td>
+                                                        <?php if ($array['visitstatus'] == 'Visited') { ?>
+                                                            <p class="badge bg-warning mb-1">visited</p>
+                                                            <?php if (!empty($array['visit_verified_on'])): ?>
+                                                                <div class="small text-success" title="Verified by <?= $h($array['visit_verified_by']) ?> on <?= $h(date('d/m/Y h:i A', strtotime($array['visit_verified_on']))) ?>"><i class="bi bi-patch-check-fill"></i> OTP verified</div>
                                                             <?php endif; ?>
-                                                        </div>
-                                                        <div class="col-md-6">
-                                                            <h6 class="fw-bold">Visit Details</h6>
-                                                            <p><strong>Purpose:</strong> <?php echo $array['visitpurpose']; ?></p>
-                                                            <?php if ($array['other_reason']): ?>
-                                                                <p><strong>Other Reason:</strong> <?php echo $array['other_reason']; ?></p>
-                                                            <?php endif; ?>
-                                                            <p><strong>Mentor Email:</strong> <?php echo $array['mentoremail']; ?></p>
-                                                            <p><strong>Enrollment Number:</strong> <?php echo $array['enrollmentnumber']; ?></p>
-                                                            <p><strong>Institute Name:</strong> <?php echo $array['institutename']; ?></p>
-                                                            <p><strong>Additional Services:</strong> <?= !empty($array['additional_services']) ? htmlspecialchars($array['additional_services']) : 'None'; ?></p>
-                                                            <?php if (!empty($array['instituteid'])): ?>
-                                                                <div class="mt-3">
-                                                                    <h6 class="fw-bold">Institute ID Card</h6>
-                                                                    <?php
-                                                                    $urlParts = parse_url($array['instituteid']);
-                                                                    $pathParts = explode('/', $urlParts['path']);
-                                                                    $fileId = $pathParts[3];
-                                                                    $previewUrl = "https://drive.google.com/file/d/$fileId/preview";
-                                                                    ?>
-                                                                    <iframe src="<?php echo $previewUrl; ?>" width="100%" height="300" frameborder="0" allow="autoplay" style="border: 1px solid #ddd;"></iframe>
-                                                                </div>
-                                                            <?php endif; ?>
-                                                            <?php if (!empty($array['nationalid'])): ?>
-                                                                <div class="mt-3">
-                                                                    <h6 class="fw-bold">Identity proof</h6>
-                                                                    <?php
-                                                                    $urlParts = parse_url($array['nationalid']);
-                                                                    $pathParts = explode('/', $urlParts['path']);
-                                                                    $fileId = $pathParts[3];
-                                                                    $previewUrl = "https://drive.google.com/file/d/$fileId/preview";
-                                                                    ?>
-                                                                    <iframe src="<?php echo $previewUrl; ?>" width="100%" height="300" frameborder="0" allow="autoplay" style="border: 1px solid #ddd;"></iframe>
-                                                                </div>
-                                                            <?php endif; ?>
-                                                        </div>
-                                                    </div>
-                                                </div>
-                                                <div class="modal-footer">
-                                                    <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Close</button>
-                                                </div>
-                                            </div>
-                                        </div>
-                                    </div>
-                                    </td>
-                                    <td><?php echo $array['visitbranch'] ?></td>
-                                    <?php if ($array['visitstatus'] == 'Approved' && $array['visitenddate'] >= $today) { ?>
-                                        <td>
-                                            <p class="badge bg-success">approved</p>
-                                        </td>
-                                    <?php } else if ($array['visitstatus'] == 'Rejected') { ?>
-                                        <td>
-                                            <p class="badge bg-danger">rejected</p>
-                                        </td>
-                                    <?php } else if ($array['visitstatus'] == null && $array['visitenddate'] >= $today) { ?>
-                                        <td>
-                                            <p class="badge bg-secondary">under review</p>
-                                        </td>
-                                    <?php } else if ($array['visitstatus'] != 'Visited' && $array['visitenddate'] < $today) { ?>
-                                        <td>
-                                            <p class="badge bg-secondary">expired</p>
-                                        </td>
-                                    <?php } else if ($array['visitstatus'] == 'Visited') { ?>
-                                        <td>
-                                            <p class="badge bg-warning">visited</p>
-                                        </td>
-                                    <?php } ?>
-
-                                <?php
-                                    echo '<td>
-                                        <div class="dropdown">
-                                            <button class="btn btn-sm btn-link text-secondary dropdown-toggle" type="button" id="dropdownMenuButton_' . $array['visitid'] . '" data-bs-toggle="dropdown" aria-expanded="false" style="padding: 0.15rem 0.5rem;">
-                                                <i class="bi bi-three-dots-vertical"></i>
-                                            </button>
-                                            <ul class="dropdown-menu" aria-labelledby="dropdownMenuButton_' . $array['visitid'] . '">
-                                                <li><a class="dropdown-item" href="javascript:void(0)" onclick="showDetails(\'' . $array['visitid'] . '\')"><i class="bi bi-box-arrow-up-right me-2"></i>Details</a></li>';
-
+                                                        <?php } else if ($array['visitstatus'] == 'Rejected') { ?>
+                                                            <p class="badge bg-danger">rejected</p>
+                                                        <?php } else if ($array['visitenddate'] < $today) { ?>
+                                                            <p class="badge bg-secondary">expired</p>
+                                                        <?php } else if ($array['visitstatus'] == 'Approved') { ?>
+                                                            <p class="badge bg-success">approved</p>
+                                                        <?php } else if ($array['visitstatus'] == null) { ?>
+                                                            <p class="badge bg-secondary">under review</p>
+                                                        <?php } else { ?>
+                                                            <p class="badge bg-secondary"><?= $h(strtolower($array['visitstatus'])) ?></p>
+                                                        <?php } ?>
+                                                        <?php if ($canVerify($array)): ?>
+                                                            <div><button type="button" class="btn btn-sm btn-primary mt-1 text-nowrap" onclick="openVerify('<?= $h($array['visitid']) ?>')"><i class="bi bi-shield-check"></i> Verify visit</button></div>
+                                                        <?php endif; ?>
+                                                    </td>
+                                                    <td>
+                                                        <div class="dropdown">
+                                                            <button class="btn btn-sm btn-link text-secondary dropdown-toggle" type="button" data-bs-toggle="dropdown" aria-expanded="false" style="padding: 0.15rem 0.5rem;">
+                                                                <i class="bi bi-three-dots-vertical"></i>
+                                                            </button>
+                                                            <ul class="dropdown-menu">
+                                                                <li><a class="dropdown-item" href="javascript:void(0)" onclick="openVisitDetails('<?= $h($array['visitid']) ?>')"><i class="bi bi-person-vcard me-2"></i>Visitor details</a></li>
+                                                                <?php if ($canVerify($array)): ?>
+                                                                    <li><a class="dropdown-item" href="javascript:void(0)" onclick="openVerify('<?= $h($array['visitid']) ?>')"><i class="bi bi-shield-check me-2"></i>Verify visit (OTP)</a></li>
+                                                                <?php endif; ?>
+                                                                <?php if ($isAdmin): ?>
+                                                                    <li><a class="dropdown-item" href="javascript:void(0)" onclick="showDetails('<?= $h($array['visitid']) ?>')"><i class="bi bi-box-arrow-up-right me-2"></i>Update status</a></li>
+                                                                <?php endif; ?>
+<?php
                                     if ($role == "Admin") {
                                         if ($array['tel'] != null && @$array['visitstatus'] != null) {
                                             if ($array['visitstatus'] == "Approved") {
@@ -446,29 +338,20 @@ if (!$phoneNumber) {
                                                 </li>';
                                         }
                                     }
-
-                                    echo '      </ul>
-                                    </div>
-                                    </td>';
-                                } ?>
-                                </tbody>
-                            <?php } else if ($visitid == null && $contact == null && $date_from == null && $date_to == null) {
-                            ?>
-                                <tr>
-                                    <td colspan="5">Please provide either the Visit ID, Contact, or Visit Date.</td>
-                                </tr>
-                            <?php
-                            } else {
-                            ?>
-                                <tr>
-                                    <td colspan="5">No record was found for the selected filter value.</td>
-                                </tr>
-                            <?php }
-
-                            echo '</tbody>
-                            </table>
-                            </div>';
-                            ?>
+?>
+                                                            </ul>
+                                                        </div>
+                                                    </td>
+                                                </tr>
+                                            <?php } ?>
+                                        <?php } else if ($visitid === '' && $contact === '' && $date_from === '' && $date_to === '') { ?>
+                                            <tr><td colspan="9">Please provide either the Visit ID, Contact, or Visit Date.</td></tr>
+                                        <?php } else { ?>
+                                            <tr><td colspan="9">No record was found for the selected filter value.</td></tr>
+                                        <?php } ?>
+                                    </tbody>
+                                </table>
+                            </div>
                         </div>
                     </div>
                 </div>
@@ -477,8 +360,7 @@ if (!$phoneNumber) {
 
     </main>
 
-    <a href="#" class="back-to-top d-flex align-items-center justify-content-center"><i
-            class="bi bi-arrow-up-short"></i></a>
+    <a href="#" class="back-to-top d-flex align-items-center justify-content-center"><i class="bi bi-arrow-up-short"></i></a>
 
     <!-- Vendor JS Files -->
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.2.3/dist/js/bootstrap.bundle.min.js"
@@ -488,247 +370,269 @@ if (!$phoneNumber) {
     <!-- Template Main JS File -->
     <script src="../assets_new/js/main.js"></script>
 
-    <style>
-        .modal {
-            background-color: rgba(0, 0, 0, 0.4);
-        }
-    </style>
-
-    <div class="modal" id="myModal" tabindex="-1" aria-hidden="true">
-        <div class="modal-dialog modal-xl">
+    <!-- One shared details modal: documents load only when it is opened -->
+    <div class="modal fade" id="visitDetailsModal" tabindex="-1" aria-labelledby="visitDetailsTitle" aria-hidden="true">
+        <div class="modal-dialog modal-dialog-scrollable modal-lg">
             <div class="modal-content">
                 <div class="modal-header">
-                    <h1 class="modal-title fs-5" id="exampleModalLabel">Visitor Status Control Panel</h1>
-                    <button type="button" id="closedetails-header" class="btn-close" data-bs-dismiss="modal"
-                        aria-label="Close"></button>
+                    <h5 class="modal-title" id="visitDetailsTitle">Visit Details</h5>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
                 </div>
                 <div class="modal-body">
-                    <div style="width:100%; text-align:right">
-                        <p>
-                            Visit id: <span class="visitid"></span><br>
-                            <span class="fullname"></span> | <span class="visitstartdatetime"></span>
-                        </p>
+                    <div class="row">
+                        <div class="col-md-6">
+                            <h6 class="fw-bold">Visitor Information</h6>
+                            <p><strong>Name:</strong> <span data-f="fullname"></span></p>
+                            <p><strong>Phone:</strong> <span data-f="tel"></span></p>
+                            <p><strong>Email:</strong> <span data-f="email"></span></p>
+                            <div class="mt-3" data-doc="photo"><h6 class="fw-bold">Visitor Photo</h6><div class="doc-slot" data-h="150" data-w="150"></div></div>
+                        </div>
+                        <div class="col-md-6">
+                            <h6 class="fw-bold">Visit Details</h6>
+                            <p><strong>Purpose:</strong> <span data-f="visitpurpose"></span></p>
+                            <p data-if="other_reason"><strong>Other Reason:</strong> <span data-f="other_reason"></span></p>
+                            <p><strong>Mentor Email:</strong> <span data-f="mentoremail"></span></p>
+                            <p><strong>Enrollment Number:</strong> <span data-f="enrollmentnumber"></span></p>
+                            <p><strong>Institute Name:</strong> <span data-f="institutename"></span></p>
+                            <p><strong>Additional Services:</strong> <span data-f="additional_services"></span></p>
+                            <p data-if="verified_on" class="text-success"><i class="bi bi-patch-check-fill"></i> Visit verified by OTP: <span data-f="verified_by"></span> on <span data-f="verified_on"></span></p>
+                            <div class="mt-3" data-doc="instituteid"><h6 class="fw-bold">Institute ID Card</h6><div class="doc-slot" data-h="300"></div></div>
+                            <div class="mt-3" data-doc="nationalid"><h6 class="fw-bold">Identity proof</h6><div class="doc-slot" data-h="300"></div></div>
+                        </div>
                     </div>
-                    <?php if ($role == "Admin") { ?>
-                        <form id="visitreviewform" name="visitreviewform" action="" method="POST" class="row g-3">
-                            <input type="hidden" name="form-type" value="visitreviewform" readonly>
-                            <input type="hidden" name="reviewer_id" id="reviewer_id" value="<?php echo $associatenumber ?>" readonly>
-                            <input type="hidden" name="visitid" id="visitid" value="" readonly>
-                            <div class="col-md-3">
-                                <div class="input-help">
-                                    <select class="form-select" id="visitbranch" name="visitbranch" required>
-                                        <option value disabled selected>Select Branch</option>
-                                        <option value="Gomti Nagar, Lucknow">Gomti Nagar, Lucknow</option>
-                                    </select>
-                                    <small class="form-text text-muted">Which branch do you want to visit?<span style="color:red">*</span></small>
-                                </div>
-                            </div>
-                            <div class="col-md-3">
-                                <div class="input-help">
-                                    <input type="datetime-local" class="form-control" id="visitstartdatetime" name="visitstartdatetime" required>
-                                    <small class="form-text text-muted">Visit start date<span style="color:red">*</span></small>
-                                </div>
-                            </div>
-                            <div class="col-md-3">
-                                <div class="input-help">
-                                    <input type="date" class="form-control" id="visitenddate" name="visitenddate" required>
-                                    <small class="form-text text-muted">Visit end date<span style="color:red">*</span></small>
-                                </div>
-                            </div>
-                            <div class="col-md-3">
-                                <div class="input-help">
-                                    <select name="visitstatus" id="visitstatus" class="form-select" required>
-                                        <option disabled selected hidden>Status</option>
-                                        <option value="Approved">Approved</option>
-                                        <option value="Rejected">Rejected</option>
-                                        <option value="Visited">Visited</option>
-                                        <option value="Duplicate entry">Duplicate entry</option>
-                                    </select>
-                                    <small class="form-text text-muted">Visit status<span style="color:red">*</span></small>
-                                </div>
-                            </div>
-                            <div class="col-md-6">
-                                <div class="input-help">
-                                    <textarea name="hrremarks" id="hrremarks" class="form-control" placeholder="HR remarks" required></textarea>
-                                    <small class="form-text text-muted">HR remarks<span style="color:red">*</span></small>
-                                </div>
-                            </div>
-                            <div class="col-md-3">
-                                <button type="submit" id="visitupdate" class="btn btn-danger btn-sm">Update</button>
-                            </div>
-                        </form>
-                    <?php } ?>
-                    <p style="font-size:small; text-align: right; font-style: italic; color:#A2A2A2;">Updated by: <span class="visitstatusupdatedby"></span> on <span class="visitstatusupdatedon"></span>
-                    <div class="modal-footer">
-                        <button type="button" id="closedetails-footer" class="btn btn-secondary" data-bs-dismiss="modal">Close</button>
-                    </div>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Close</button>
                 </div>
             </div>
         </div>
     </div>
 
+    <!-- Verify visit at the centre desk: email OTP -->
+    <div class="modal fade" id="verifyModal" tabindex="-1" aria-labelledby="verifyTitle" aria-hidden="true" data-bs-backdrop="static">
+        <div class="modal-dialog modal-dialog-centered">
+            <div class="modal-content">
+                <div class="modal-header">
+                    <div>
+                        <h5 class="modal-title" id="verifyTitle"><i class="bi bi-shield-check text-primary"></i> Verify visit</h5>
+                        <div class="small text-muted" id="vSub"></div>
+                    </div>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                </div>
+                <div class="modal-body">
+                    <ol class="v-steps">
+                        <li>Check the visitor's ID and confirm the person matches the photo.</li>
+                        <li>Send a one-time code to the visitor's email <strong id="vEmail"></strong>.</li>
+                        <li>Ask the visitor to read out the code and enter it below.</li>
+                    </ol>
+                    <div class="d-flex align-items-center gap-2 mb-3">
+                        <button type="button" class="btn btn-outline-primary" id="vSend"><i class="bi bi-envelope-paper"></i> Send OTP to visitor</button>
+                        <span class="small text-muted" id="vSendInfo"></span>
+                    </div>
+                    <label for="vCode" class="form-label">OTP told by the visitor</label>
+                    <input type="text" class="form-control form-control-lg text-center v-code" id="vCode" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="------" disabled>
+                    <div class="small mt-2" id="vMsg" role="alert"></div>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+                    <button type="button" class="btn btn-success" id="vVerify" disabled><i class="bi bi-check2-circle"></i> Verify and mark visited</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <?php if ($isAdmin) { ?>
+        <div class="modal fade" id="myModal" tabindex="-1" aria-labelledby="exampleModalLabel" aria-hidden="true">
+            <div class="modal-dialog modal-xl">
+                <div class="modal-content">
+                    <div class="modal-header">
+                        <h1 class="modal-title fs-5" id="exampleModalLabel">Visitor Status Control Panel</h1>
+                        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                    </div>
+                    <div class="modal-body">
+                        <div style="width:100%; text-align:right">
+                            <p>Visit id: <span class="visitid"></span><br><span class="fullname"></span> | <span class="start_label"></span></p>
+                        </div>
+                        <form id="visitreviewform" name="visitreviewform" action="" method="POST" class="row g-3">
+                            <input type="hidden" name="form-type" value="visitreviewform" readonly>
+                            <input type="hidden" name="visitid" id="visitid" value="" readonly>
+                            <div class="col-md-3">
+                                <select class="form-select" id="visitbranch" name="visitbranch" required>
+                                    <option value disabled selected>Select Branch</option>
+                                    <option value="Gomti Nagar, Lucknow">Gomti Nagar, Lucknow</option>
+                                </select>
+                                <small class="form-text text-muted">Which branch do you want to visit?<span style="color:red">*</span></small>
+                            </div>
+                            <div class="col-md-3">
+                                <input type="datetime-local" class="form-control" id="visitstartdatetime" name="visitstartdatetime" required>
+                                <small class="form-text text-muted">Visit start date<span style="color:red">*</span></small>
+                            </div>
+                            <div class="col-md-3">
+                                <input type="date" class="form-control" id="visitenddate" name="visitenddate" required>
+                                <small class="form-text text-muted">Visit end date<span style="color:red">*</span></small>
+                            </div>
+                            <div class="col-md-3">
+                                <select name="visitstatus" id="visitstatus" class="form-select" required>
+                                    <option value="" disabled selected hidden>Status</option>
+                                    <option value="Approved">Approved</option>
+                                    <option value="Rejected">Rejected</option>
+                                    <option value="Duplicate entry">Duplicate entry</option>
+                                </select>
+                                <small class="form-text text-muted">Visit status<span style="color:red">*</span> &middot; "Visited" is set by the OTP check at the centre desk</small>
+                            </div>
+                            <div class="col-md-6">
+                                <textarea name="hrremarks" id="hrremarks" class="form-control" placeholder="HR remarks" required></textarea>
+                                <small class="form-text text-muted">HR remarks<span style="color:red">*</span></small>
+                            </div>
+                            <div class="col-md-3">
+                                <button type="submit" id="visitupdate" class="btn btn-danger btn-sm">Update</button>
+                            </div>
+                        </form>
+                        <p style="font-size:small; text-align: right; font-style: italic; color:#A2A2A2;">Updated by: <span class="visitstatusupdatedby"></span> on <span class="visitstatusupdatedon"></span></p>
+                    </div>
+                    <div class="modal-footer">
+                        <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Close</button>
+                    </div>
+                </div>
+            </div>
+        </div>
+    <?php } ?>
+
+    <style>
+        .visitor-thumb { width: 50px; height: 50px; object-fit: cover; border-radius: 8px; border: 1px solid #e3e6ea; background: #f4f6fa; }
+        .v-steps { padding-left: 1.2rem; color: #4b5675; font-size: 14px; }
+        .v-steps li { margin-bottom: .3rem; }
+        .v-code { letter-spacing: .6em; font-weight: 700; font-family: ui-monospace, Menlo, Consolas, monospace; }
+    </style>
+
     <script>
-        var data = <?php echo json_encode($resultArr) ?>;
-        var modal = document.getElementById("myModal");
-        var closeHeader = document.getElementById("closedetails-header");
-        var closeFooter = document.getElementById("closedetails-footer");
+        const visits = <?= json_encode($clientData, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) ?>;
 
-        function showDetails(id) {
-            var mydata = null;
-            data.forEach(function(item) {
-                if (item["visitid"] == id) {
-                    mydata = item;
+        /* ---------- Details (documents load only now) ---------- */
+        function openVisitDetails(id) {
+            const v = visits[id];
+            if (!v) return;
+            const m = document.getElementById('visitDetailsModal');
+            m.querySelector('#visitDetailsTitle').textContent = 'Visit Details #' + v.visitid;
+            m.querySelectorAll('[data-f]').forEach(el => el.textContent = v[el.dataset.f] || (el.dataset.f === 'additional_services' ? 'None' : ''));
+            m.querySelectorAll('[data-if]').forEach(el => el.style.display = v[el.dataset.if] ? '' : 'none');
+            m.querySelectorAll('[data-doc]').forEach(box => {
+                const fileId = v[box.dataset.doc], slot = box.querySelector('.doc-slot');
+                box.style.display = fileId ? '' : 'none';
+                slot.innerHTML = '';
+                if (fileId) {
+                    const f = document.createElement('iframe');
+                    f.src = 'https://drive.google.com/file/d/' + encodeURIComponent(fileId) + '/preview';
+                    f.width = slot.dataset.w || '100%'; f.height = slot.dataset.h; f.loading = 'lazy';
+                    f.style.border = '1px solid #ddd'; f.allow = 'autoplay';
+                    slot.appendChild(f);
                 }
             });
-
-            if (!mydata) return;
-
-            var keys = Object.keys(mydata);
-            keys.forEach(function(key) {
-                var spans = modal.getElementsByClassName(key);
-                if (spans.length > 0) {
-                    spans[0].innerHTML = mydata[key];
-                }
-            });
-
-            modal.style.display = "block";
-
-            var profile = document.getElementById("visitid");
-            if (profile) profile.value = mydata["visitid"];
-
-            var branchSelect = document.getElementById("visitbranch");
-            if (branchSelect && mydata["visitbranch"] !== null) {
-                branchSelect.value = mydata["visitbranch"];
-            } else if (branchSelect) {
-                branchSelect.value = "";
-            }
-
-            var startDateInput = document.getElementById("visitstartdatetime");
-            if (startDateInput && mydata["visitstartdatetime"] !== null) {
-                startDateInput.value = mydata["visitstartdatetime"];
-            } else if (startDateInput) {
-                startDateInput.value = "";
-            }
-
-            var endDateInput = document.getElementById("visitenddate");
-            if (endDateInput && mydata["visitenddate"] !== null) {
-                endDateInput.value = mydata["visitenddate"];
-            } else if (endDateInput) {
-                endDateInput.value = "";
-            }
-
-            var statusSelect = document.getElementById("visitstatus");
-            if (statusSelect && mydata["visitstatus"] !== null) {
-                statusSelect.value = mydata["visitstatus"];
-            } else if (statusSelect) {
-                statusSelect.value = "";
-            }
-
-            var remarksTextarea = document.getElementById("hrremarks");
-            if (remarksTextarea && mydata["remarks"] !== null) {
-                remarksTextarea.value = mydata["remarks"];
-            } else if (remarksTextarea) {
-                remarksTextarea.value = "";
-            }
-
-            var updateBtn = document.getElementById("visitupdate");
-            if (updateBtn) {
-                if (mydata["visitstatus"] == 'Visited' || mydata["visitstatus"] == 'Rejected') {
-                    updateBtn.disabled = true;
-                } else {
-                    updateBtn.disabled = false;
-                }
-            }
+            bootstrap.Modal.getOrCreateInstance(m).show();
         }
+        // stop the Drive previews when the modal closes
+        document.getElementById('visitDetailsModal').addEventListener('hidden.bs.modal', e => e.target.querySelectorAll('.doc-slot').forEach(s => s.innerHTML = ''));
 
-        function closeModal() {
-            if (modal) {
-                modal.style.display = "none";
+        /* ---------- Verify visit with an email OTP ---------- */
+        let vId = null, vTimer = null;
+        const vEl = id => document.getElementById(id);
+        function vMsg(text, ok) { const m = vEl('vMsg'); m.textContent = text || ''; m.className = 'small mt-2 ' + (ok ? 'text-success' : 'text-danger'); }
+        async function vPost(data) {
+            const res = await fetch('visit_otp.php', { method: 'POST', body: new URLSearchParams(data), headers: { 'X-Requested-With': 'fetch' } });
+            return res.json().catch(() => ({ success: false, message: 'Unexpected response from the server.' }));
+        }
+        function openVerify(id) {
+            const v = visits[id];
+            if (!v) return;
+            vId = id;
+            vEl('vSub').textContent = v.fullname + ' · Visit ID ' + v.visitid;
+            vEl('vEmail').textContent = v.email ? v.email.replace(/^(.{2})[^@]*(@.*)$/, '$1•••$2') : '';
+            vEl('vCode').value = ''; vEl('vCode').disabled = true; vEl('vVerify').disabled = true;
+            vEl('vSend').disabled = false; vEl('vSend').innerHTML = '<i class="bi bi-envelope-paper"></i> Send OTP to visitor';
+            vEl('vSendInfo').textContent = ''; vMsg('');
+            clearInterval(vTimer);
+            bootstrap.Modal.getOrCreateInstance(vEl('verifyModal')).show();
+        }
+        vEl('vSend').addEventListener('click', async () => {
+            const b = vEl('vSend');
+            b.disabled = true; b.innerHTML = '<span class="spinner-border spinner-border-sm"></span> Sending...'; vMsg('');
+            const d = await vPost({ action: 'send', visitid: vId });
+            if (!d.success) {
+                vMsg(d.message); b.disabled = false; b.innerHTML = '<i class="bi bi-envelope-paper"></i> Send OTP to visitor';
+                if (d.wait) startWait(d.wait);
+                return;
             }
-        }
-
-        if (closeHeader) closeHeader.addEventListener("click", closeModal);
-        if (closeFooter) closeFooter.addEventListener("click", closeModal);
-
-        // Handle visit review form submission
-        var reviewForm = document.getElementById('visitreviewform');
-        if (reviewForm) {
-            reviewForm.addEventListener('submit', function(e) {
-                e.preventDefault();
-                var formData = new FormData(reviewForm);
-                fetch(window.location.href, {
-                        method: 'POST',
-                        body: formData
-                    })
-                    .then(function(response) {
-                        return response.text();
-                    })
-                    .then(function() {
-                        alert("Record has been updated.");
-                        location.reload();
-                    })
-                    .catch(function(error) {
-                        console.error('Error!', error.message);
-                        alert("Error updating record. Please try again.");
-                    });
-            });
-        }
-
-        // Handle email form submissions - FIXED: No nested loop!
-        // This runs once and attaches one event listener per form
-        document.querySelectorAll('.email-form').forEach(function(emailForm, index) {
-            // Create a unique handler function
-            var emailHandler = function(e) {
-                e.preventDefault();
-                e.stopPropagation(); // Prevent any other handlers
-
-                var formData = new FormData(emailForm);
-
-                // You can check what's being sent
-                var email = emailForm.querySelector('input[name="email"]').value;
-                console.log("Sending email to:", email);
-
-                fetch('mailer.php', {
-                        method: 'POST',
-                        body: formData
-                    })
-                    .then(function(response) {
-                        return response.text();
-                    })
-                    .then(function(data) {
-                        alert("Email has been sent to " + email);
-                        console.log("Email sent successfully");
-                    })
-                    .catch(function(error) {
-                        console.error('Error!', error.message);
-                        alert("Error sending email. Please try again.");
-                    });
-            };
-
-            // Remove any existing listener first
-            emailForm.removeEventListener('submit', emailForm._emailHandler);
-            // Store the handler reference
-            emailForm._emailHandler = emailHandler;
-            // Add the listener
-            emailForm.addEventListener('submit', emailHandler);
+            vMsg(d.message, true);
+            vEl('vCode').disabled = false; vEl('vCode').focus();
+            startWait(d.wait || 60);
         });
-    </script>
-    <script>
-        <?php if (date('m') == 1 || date('m') == 2 || date('m') == 3) { ?>
-            var currentYear = new Date().getFullYear() - 1;
-        <?php } else { ?>
-            var currentYear = new Date().getFullYear();
-        <?php } ?>
-        for (var i = 0; i < 5; i++) {
-            var next = currentYear + 1;
-            var year = currentYear + '-' + next;
-            if ($('#ayear').length) {
-                $('#ayear').append(new Option(year, year));
-            }
-            currentYear--;
+        function startWait(sec) {
+            const b = vEl('vSend'); let left = sec;
+            b.disabled = true; clearInterval(vTimer);
+            const tick = () => {
+                if (left <= 0) { clearInterval(vTimer); b.disabled = false; b.innerHTML = '<i class="bi bi-arrow-repeat"></i> Resend OTP'; vEl('vSendInfo').textContent = ''; return; }
+                b.innerHTML = '<i class="bi bi-envelope-check"></i> OTP sent'; vEl('vSendInfo').textContent = 'Resend in ' + left-- + 's';
+            };
+            tick(); vTimer = setInterval(tick, 1000);
         }
-    </script>
+        vEl('vCode').addEventListener('input', e => {
+            e.target.value = e.target.value.replace(/\D/g, '').slice(0, 6);
+            vEl('vVerify').disabled = e.target.value.length !== 6; vMsg('');
+        });
+        vEl('vCode').addEventListener('keydown', e => { if (e.key === 'Enter' && !vEl('vVerify').disabled) vEl('vVerify').click(); });
+        vEl('vVerify').addEventListener('click', async () => {
+            const b = vEl('vVerify'), old = b.innerHTML;
+            b.disabled = true; b.innerHTML = '<span class="spinner-border spinner-border-sm"></span> Verifying...';
+            const d = await vPost({ action: 'verify', visitid: vId, otp: vEl('vCode').value });
+            if (d.success) {
+                vMsg(d.message, true); b.innerHTML = '<i class="bi bi-check2-all"></i> Verified';
+                setTimeout(() => location.reload(), 1200);
+                return;
+            }
+            vMsg(d.message); b.innerHTML = old; b.disabled = false;
+            if (d.locked) { vEl('vCode').value = ''; b.disabled = true; }
+        });
+        vEl('verifyModal').addEventListener('hidden.bs.modal', () => clearInterval(vTimer));
 
+        <?php if ($isAdmin) { ?>
+        /* ---------- Admin: update status ---------- */
+        function showDetails(id) {
+            const v = visits[id], m = document.getElementById('myModal');
+            if (!v) return;
+            ['visitid', 'fullname', 'start_label', 'visitstatusupdatedby', 'visitstatusupdatedon'].forEach(k => {
+                const el = m.querySelector('.' + k); if (el) el.textContent = v[k] || '';
+            });
+            vEl('visitid').value = v.visitid;
+            vEl('visitbranch').value = v.visitbranch || '';
+            vEl('visitstartdatetime').value = v.visitstartdatetime ? v.visitstartdatetime.replace(' ', 'T').slice(0, 16) : '';
+            vEl('visitenddate').value = v.visitenddate || '';
+            vEl('visitstatus').value = ['Approved', 'Rejected', 'Duplicate entry'].includes(v.visitstatus) ? v.visitstatus : '';
+            vEl('hrremarks').value = v.remarks || '';
+            const done = v.visitstatus === 'Visited' || v.visitstatus === 'Rejected';
+            vEl('visitupdate').disabled = done;
+            vEl('visitupdate').textContent = done ? 'Already ' + v.visitstatus.toLowerCase() : 'Update';
+            bootstrap.Modal.getOrCreateInstance(m).show();
+        }
+        vEl('visitreviewform').addEventListener('submit', e => {
+            e.preventDefault();
+            const b = vEl('visitupdate'); b.disabled = true;
+            fetch(window.location.pathname, { method: 'POST', body: new FormData(e.target) })
+                .then(r => r.text())
+                .then(t => { if (t.trim() === 'success') { alert('Record has been updated.'); location.reload(); } else { alert(t || 'Error updating record. Please try again.'); b.disabled = false; } })
+                .catch(() => { alert('Error updating record. Please try again.'); b.disabled = false; });
+        });
+
+        document.querySelectorAll('.email-form').forEach(emailForm => {
+            emailForm.addEventListener('submit', e => {
+                e.preventDefault();
+                const email = emailForm.querySelector('input[name="email"]').value;
+                fetch('mailer.php', { method: 'POST', body: new FormData(emailForm) })
+                    .then(() => alert('Email has been sent to ' + email))
+                    .catch(() => alert('Error sending email. Please try again.'));
+            });
+        });
+        <?php } ?>
+    </script>
 </body>
 
 </html>

@@ -29,6 +29,19 @@ if ($locRes) {
 /**
  * Resolve a location value (ID or legacy name) to a display name.
  */
+/** HTML-escape a profile value for output. */
+function hrms_e($v)
+{
+    return htmlspecialchars((string)($v ?? ''), ENT_QUOTES, 'UTF-8');
+}
+
+/** Escaped link target: only http(s) links, so a saved "javascript:" value can't run. */
+function hrms_url($v)
+{
+    $v = trim((string)($v ?? ''));
+    return preg_match('#^https?://#i', $v) ? htmlspecialchars($v, ENT_QUOTES, 'UTF-8') : '#';
+}
+
 function locationName($locationMap, $value)
 {
     if ($value === null || $value === '') return '';
@@ -42,10 +55,10 @@ $search_id = ($role === 'Admin')
     : strtoupper($associatenumber);
 
 // Deny access if non-Admin user manipulates the URL
-if ($role !== 'Admin' && isset($_GET['associatenumber']) && $_GET['associatenumber'] !== $associatenumber) {
+if ($role !== 'Admin' && isset($_GET['associatenumber']) && strtoupper($_GET['associatenumber']) !== strtoupper($associatenumber)) {
     echo "<script>
     alert('You are not authorized to view this data.');
-    window.location.href = 'hrms.php?associatenumber=$associatenumber';
+    window.location.href = 'hrms.php?associatenumber=" . rawurlencode($associatenumber) . "';
 </script>";
     exit;
 }
@@ -105,9 +118,9 @@ LEFT JOIN
 LEFT JOIN 
     associate_exit ae ON ae.exit_associate_id = m.associatenumber
 WHERE 
-    m.associatenumber = '$search_id';
+    m.associatenumber = $1;
 ";
-$result = pg_query($con, $sql);
+$result = pg_query_params($con, $sql, [(string)$search_id]);
 $resultArr = pg_fetch_all($result);
 
 // Ensure data is fetched correctly
@@ -130,8 +143,7 @@ if ($result_managers && pg_num_rows($result_managers) > 0) {
 
 // Step 3: Fetch the supervisor's full name (can be inactive)
 if (!empty($supervisorID)) {
-    $sql_supervisor = "SELECT fullname FROM rssimyaccount_members WHERE associatenumber = '$supervisorID'";
-    $result_supervisor = pg_query($con, $sql_supervisor);
+    $result_supervisor = pg_query_params($con, "SELECT fullname FROM rssimyaccount_members WHERE associatenumber = $1", [$supervisorID]);
 
     if ($result_supervisor && pg_num_rows($result_supervisor) > 0) {
         $supervisor = pg_fetch_assoc($result_supervisor);
@@ -173,379 +185,212 @@ if ($result && pg_num_rows($result) > 0) {
 }
 ?>
 <?php
+/* =====================================================================
+ * SAVE HANDLER
+ * - Every changed field is normalised and validated on the server (hrms_profile_rules.php),
+ *   so bad data can't be saved even if the browser checks are bypassed.
+ * - Only fields actually posted are considered (cards not in edit mode post nothing).
+ * - Values are compared un-escaped, so text with apostrophes isn't treated as "changed".
+ * - All SQL uses parameters.
+ * ===================================================================== */
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    require_once __DIR__ . '/hrms_profile_rules.php';
 
-    // Fetch existing values for the associatenumber
-    $query = "SELECT * FROM rssimyaccount_members WHERE associatenumber = $1";
-    $result = pg_query_params($con, $query, [$search_id]);
+    // Small helper: show a message and go back without saving anything
+    $hrmsAlertBack = function ($msg) {
+        echo '<script>alert(' . json_encode($msg) . '); window.history.back();</script>';
+        exit;
+    };
+    $hrmsAlertReload = function ($msg) {
+        echo '<script>alert(' . json_encode($msg) . ');
+            if (window.history.replaceState) { window.history.replaceState(null, null, window.location.href); }
+            window.location.reload();</script>';
+        exit;
+    };
+
+    $result = pg_query_params($con, "SELECT * FROM rssimyaccount_members WHERE associatenumber = $1", [$search_id]);
 
     if ($result && pg_num_rows($result) > 0) {
-        $current_data = pg_fetch_assoc($result); // Initialize $current_data here
+        $current_data = pg_fetch_assoc($result);
         $fullname = $current_data['fullname'];
         $requestedby_email = $current_data['email'];
+        $isOwnRecord = ($search_id === strtoupper($associatenumber));
 
-        // Check if the user is updating eduq or mjorsub
-        $isUpdatingEduq = isset($_POST['eduq']) && trim($_POST['eduq']) !== $current_data['eduq'];
-        $isUpdatingMjorsub = isset($_POST['mjorsub']) && trim($_POST['mjorsub']) !== $current_data['mjorsub'];
-
-        // If updating eduq or mjorsub, enforce checkbox validation
-        if (($isUpdatingEduq || $isUpdatingMjorsub) && !isset($_POST['markSheetCheckbox'])) {
-            echo "<script>
-                alert('Please confirm that you have uploaded the mark sheet by checking the checkbox.');
-                window.history.back();
-            </script>";
-            exit;
-        }
-
-        // Check if the user is updating workexperience
-        $isUpdatingWorkexperience = isset($_POST['workexperience']) && trim($_POST['workexperience']) !== $current_data['workexperience'];
-
-        // Check if the user is updating caste and the new value is not "General"
-        $isUpdatingCaste = isset($_POST['caste']) && trim($_POST['caste']) !== $current_data['caste'];
-        $isCasteNotGeneral = $isUpdatingCaste && strtolower(trim($_POST['caste'])) !== 'general';
-
-        // If updating workexperience, enforce checkbox validation for supporting document
-        if ($isUpdatingWorkexperience && !isset($_POST['workexperienceDocumentCheckbox'])) {
-            echo "<script>
-                          alert('Please confirm that you have uploaded the supporting document for Relevant Previous Experience by checking the checkbox.');
-                          window.history.back();
-                      </script>";
-            exit;
-        }
-
-        // If updating caste and the new value is not "General", enforce checkbox validation for caste certificate
-        if ($isCasteNotGeneral && !isset($_POST['casteCertificateCheckbox'])) {
-            echo "<script>
-                          alert('If you have selected a caste other than General, please confirm that you have uploaded a valid caste certificate by checking the checkbox.');
-                          window.history.back();
-                      </script>";
-            exit;
-        }
-        // Initialize arrays to store the parts of the UPDATE query
-        $update_fields = [];
-        $updated_fields = []; // To track which fields were updated
-        $unauthorized_updates = []; // To track unauthorized update attempts
-        $pending_approval_fields = []; // Initialize to track fields for pending approval
-
-        // ===== ADD THIS: Capture old values for history tracking =====
-        $history_tracked_fields = ['engagement', 'job_type', 'position', 'class', 'shift', 'grade'];
-        $old_values_for_history = [];
-        foreach ($history_tracked_fields as $tracked_field) {
-            $old_values_for_history[$tracked_field] = $current_data[$tracked_field] ?? null;
-        }
-        // ===== END =====
-
-        // Define field groups
+        // Field groups (unchanged)
         $admin_only_fields = [
-            'doj',
-            'basebranch',
-            'depb',
-            'engagement',
-            'job_type',
-            'position',
-            'class',
-            'role',
-            'supervisor',
-            'filterstatus',
-            'salary',
-            'absconding',
-            'shift',
-            'effectivedate',
-            'remarks',
-            'scode',
-            'photo',
-            'security_deposit',
-            'is_paid_membership',
-            'mandatory_training_pending',
-            'project'
+            'doj', 'basebranch', 'depb', 'engagement', 'job_type', 'position', 'class', 'role', 'supervisor', 'filterstatus',
+            'salary', 'absconding', 'shift', 'effectivedate', 'remarks', 'scode', 'photo', 'security_deposit',
+            'is_paid_membership', 'mandatory_training_pending', 'project'
         ];
-
         $user_editable_fields = [
-            'workexperience',
-            'eduq',
-            'mjorsub',
-            'phone',
-            'alt_phone',
-            'email',
-            'alt_email',
-            'currentaddress',
-            'permanentaddress',
-            'panno',
-            'linkedin',
-            'religion',
-            'caste',
-            'father_name',
-            'mother_name',
-            'blood_group',
-            'emergency_contact1',
-            'emergency_contact2',
-            'contact_person1',
-            'contact_person2',
-            'college_name',
-            'enrollment_number'
+            'workexperience', 'eduq', 'mjorsub', 'phone', 'alt_phone', 'email', 'alt_email', 'currentaddress', 'permanentaddress',
+            'panno', 'linkedin', 'religion', 'caste', 'father_name', 'mother_name', 'blood_group', 'emergency_contact1',
+            'emergency_contact2', 'contact_person1', 'contact_person2', 'college_name', 'enrollment_number'
         ];
-
         $fields_requiring_approval = [
-            'workexperience',
-            'eduq',
-            'mjorsub',
-            'phone',
-            'alt_phone',
-            'email',
-            'alt_email',
-            'panno',
-            'raw_photo',
-            'college_name',
-            'enrollment_number'
+            'workexperience', 'eduq', 'mjorsub', 'phone', 'alt_phone', 'email', 'alt_email', 'panno', 'raw_photo', 'college_name', 'enrollment_number'
         ];
+        $history_tracked_fields = ['engagement', 'job_type', 'position', 'class', 'shift', 'grade'];
 
-        // Process each field once
+        // ---- 1. Collect the posted values that really changed ----
+        $changes = [];   // field => new value (null = clear)
         foreach (array_merge($admin_only_fields, $user_editable_fields) as $field) {
-            // Special handling for textarea fields and absconding
+            if (!array_key_exists($field, $_POST)) continue;   // card not in edit mode -> nothing posted
+            $raw = $_POST[$field];
+            if (is_array($raw)) $raw = end($raw);
             if ($field === 'absconding') {
-                $new_value = isset($_POST['absconding']) && $_POST['absconding'] === "Yes" ? "Yes" : null;
-                $current_value = $current_data[$field];
-            } elseif ($field === 'is_paid_membership') {
-                $new_value = isset($_POST['is_paid_membership']) && $_POST['is_paid_membership'] === 't' ? 't' : 'f';
-                $current_value = $current_data[$field];
-            } elseif (isset($_POST[$field])) {
-                $new_value = trim($_POST[$field]) === "" ? null : pg_escape_string($con, trim($_POST[$field]));
-                $current_value = $current_data[$field];
+                $new_value = ($raw === 'Yes') ? 'Yes' : null;
+            } elseif ($field === 'is_paid_membership' || $field === 'mandatory_training_pending') {
+                $new_value = ($raw === 't') ? 't' : 'f';
             } else {
-                continue; // Skip fields not included in the form
+                $new_value = hrms_normalise($field, $raw);
             }
+            $current_value = $current_data[$field] ?? null;
+            if ($current_value === '') $current_value = null;
+            if ((string)$new_value === (string)$current_value && ($new_value === null) === ($current_value === null)) continue;
+            $changes[$field] = $new_value;
+        }
 
-            // Skip updates if the value hasn't changed
-            if ($new_value === $current_value) {
-                continue;
-            }
-
-            // Admin and user role validation as before
-            if ($role === 'Admin' && in_array($field, $admin_only_fields)) {
-                if ($search_id === $associatenumber) {
-                    $unauthorized_updates[] = $field; // Admin cannot update their own data
-                } else {
-                    $update_fields[] = "$field = " . ($new_value === null ? "NULL" : "'$new_value'");
-                    $updated_fields[] = $field;
-                }
-            } elseif ($search_id === $associatenumber && in_array($field, $user_editable_fields)) {
-                if (in_array($field, $fields_requiring_approval)) {
-                    // Track pending approval fields
-                    $pending_approval_fields[] = $field;
-                } else {
-                    $update_fields[] = "$field = " . ($new_value === null ? "NULL" : "'$new_value'");
-                    $updated_fields[] = $field;
-                }
+        // ---- 2. Who may change what ----
+        $update_values = [];            // field => value, saved straight away
+        $pending_approval_fields = [];  // field => value, sent for approval
+        $unauthorized_updates = [];
+        foreach ($changes as $field => $new_value) {
+            if ($role === 'Admin' && in_array($field, $admin_only_fields, true)) {
+                if ($isOwnRecord) $unauthorized_updates[] = $field;   // Admins can't change their own employment data
+                else $update_values[$field] = $new_value;
+            } elseif ($isOwnRecord && in_array($field, $user_editable_fields, true)) {
+                if (in_array($field, $fields_requiring_approval, true)) $pending_approval_fields[$field] = $new_value;
+                else $update_values[$field] = $new_value;
             } else {
                 $unauthorized_updates[] = $field;
             }
         }
-        // Special handling for 'position' to get and compare the grade
-        if (isset($_POST['position']) && $role === 'Admin') {
-            $position = pg_escape_string($con, $_POST['position']);
-            $query = "SELECT grade FROM designation WHERE designation = $1 AND is_inactive = FALSE";
-            $result = pg_query_params($con, $query, [$position]);
+        if ($unauthorized_updates) {
+            $hrmsAlertBack('You are not authorized to update the following fields: ' . implode(', ', array_map('hrms_label', $unauthorized_updates)));
+        }
+        if (!$changes) {
+            $hrmsAlertBack('No changes were made to your profile.');
+        }
 
-            if ($result && pg_num_rows($result) > 0) {
-                $row = pg_fetch_assoc($result);
-                $grade = $row['grade'];
-                if ($grade !== $current_data['grade']) {
-                    $update_fields[] = "grade = '$grade'";
-                    $updated_fields[] = "grade";
-                    $old_values_for_history['grade'] = $current_data['grade']; // <-- ADD THIS
-                }
+        // ---- 3. Validate (only the values being saved / requested) ----
+        $locationsForCheck = $locationMap;
+        $ctx = [
+            'locations'    => $locationsForCheck,
+            'designations' => array_column($roles ?: [], 'designation'),
+            'roles'        => $role_options,
+            'managers'     => array_map('strtoupper', array_column($managersArr ?: [], 'associatenumber')),
+            'self'         => $search_id,
+        ];
+        $errors = [];
+        foreach ($changes as $field => $value) {
+            if ($msg = hrms_validate_field($field, $value, $ctx)) $errors[] = $msg;
+        }
+        $finalValues = array_merge($current_data, $changes);
+        $errors = array_merge($errors, hrms_validate_pairs($finalValues, array_keys($changes)));
+        if ($errors) {
+            $hrmsAlertBack("Please correct the following and try again:\n\n- " . implode("\n- ", $errors));
+        }
+
+        // Supporting-document confirmations (same rules as before)
+        if ((array_key_exists('eduq', $changes) || array_key_exists('mjorsub', $changes)) && !isset($_POST['markSheetCheckbox'])) {
+            $hrmsAlertBack('Please confirm that you have uploaded the mark sheet by checking the checkbox.');
+        }
+        if (array_key_exists('workexperience', $changes) && !isset($_POST['workexperienceDocumentCheckbox'])) {
+            $hrmsAlertBack('Please confirm that you have uploaded the supporting document for Relevant Previous Experience by checking the checkbox.');
+        }
+        if (array_key_exists('caste', $changes) && $changes['caste'] !== null && strtolower($changes['caste']) !== 'general'
+            && $changes['caste'] !== 'Prefer not to disclose' && !isset($_POST['casteCertificateCheckbox'])) {
+            $hrmsAlertBack('If you have selected a caste other than General, please confirm that you have uploaded a valid caste certificate by checking the checkbox.');
+        }
+
+        // Designation decides the grade
+        $old_values_for_history = [];
+        foreach ($history_tracked_fields as $f) $old_values_for_history[$f] = $current_data[$f] ?? null;
+        if (array_key_exists('position', $update_values)) {
+            $g = pg_query_params($con, "SELECT grade FROM designation WHERE designation = $1 AND is_inactive = FALSE", [$update_values['position']]);
+            if ($g && pg_num_rows($g) > 0) {
+                $grade = pg_fetch_result($g, 0, 0);
+                if ($grade !== $current_data['grade']) $update_values['grade'] = $grade;
             }
         }
 
-        // ===== ADD THIS NEW BLOCK HERE =====
-        // Special handling for 'role' field - update associate_roles table when role changes
-        if ($role === 'Admin' && isset($_POST['role']) && $_POST['role'] !== $current_data['role']) {
-            $new_role_name = pg_escape_string($con, trim($_POST['role']));
-            $associate_number = $search_id;
-            $assigned_by = $associatenumber; // Current admin's associate number
-            $effective_from = date('Y-m-d'); // Current date
-
-            // Get the role_id from roles table
-            $role_query = "SELECT id FROM roles WHERE role_name = $1 AND is_active = true";
-            $role_result = pg_query_params($con, $role_query, [$new_role_name]);
-
-            if ($role_result && pg_num_rows($role_result) > 0) {
-                $role_row = pg_fetch_assoc($role_result);
-                $role_id = $role_row['id'];
-
-                // First, expire any existing active role (set effective_to to yesterday)
-                $expire_query = "UPDATE associate_roles 
-                         SET effective_to = CURRENT_DATE - INTERVAL '1 day'
-                         WHERE associatenumber = $1 
-                         AND effective_to IS NULL";
-                pg_query_params($con, $expire_query, [$associate_number]);
-
-                // Insert the new role assignment
-                $insert_query = "INSERT INTO associate_roles (associatenumber, role_id, assigned_by, effective_from) 
-                         VALUES ($1, $2, $3, $4)";
-                $insert_result = pg_query_params($con, $insert_query, [
-                    $associate_number,
-                    $role_id,
-                    $assigned_by,
-                    $effective_from
-                ]);
-
-                if (!$insert_result) {
-                    // Log error but don't block the main update
-                    error_log("Failed to insert associate_role for $associate_number: " . pg_last_error($con));
-                }
+        // ---- 4. Save direct updates ----
+        $cmdtuples = null;
+        if ($update_values) {
+            $set = [];
+            $params = [];
+            foreach ($update_values as $field => $value) {
+                $params[] = $value;
+                $set[] = pg_escape_identifier($con, $field) . ' = $' . count($params);
             }
-        }
-        // ===== END OF NEW BLOCK =====
-
-
-        // Handle unauthorized updates
-        if (!empty($unauthorized_updates)) {
-            $unauthorized_list = implode(", ", $unauthorized_updates);
-            echo "<script>
-                alert('You are not authorized to update the following fields: $unauthorized_list');
-                window.history.back();
-            </script>";
-            exit;
-        }
-
-        // If there are fields to update, build the query and execute it
-        if (!empty($update_fields)) {
-            $update_sql = "UPDATE rssimyaccount_members SET " . implode(", ", $update_fields) . " WHERE associatenumber = '$search_id'";
-
-            $update_result = pg_query($con, $update_sql);
-            $cmdtuples = pg_affected_rows($update_result);
-        }
-
-        // Insert pending approval fields into the workflow table
-        foreach ($pending_approval_fields as $field) {
-            $new_value = pg_escape_string($con, $_POST[$field]);
-
-            // Check the status of the most recent request for this field
-            $check_status_query = "SELECT reviewer_status FROM hrms_workflow 
-                      WHERE associatenumber = $1 
-                      AND fieldname = $2 
-                      ORDER BY submission_timestamp DESC
-                      LIMIT 1";
-            $check_status_result = pg_query_params($con, $check_status_query, [$search_id, $field]);
-
-            if (pg_num_rows($check_status_result) > 0) {
-                $row = pg_fetch_assoc($check_status_result);
-                $latest_status = $row['reviewer_status'];
-
-                if ($latest_status === 'Pending') {
-                    // Remove this field from pending_approval_fields as it already has a pending request
-                    $key = array_search($field, $pending_approval_fields);
-                    if ($key !== false) {
-                        unset($pending_approval_fields[$key]);
-                    }
-
-                    // Show alert for this specific field
-                    echo "<script>
-                alert('You already have a pending request for $field. Please wait for approval or rejection before submitting a new request.');
-            </script>";
-                    continue;
-                }
+            $params[] = $search_id;
+            $update_result = pg_query_params($con, "UPDATE rssimyaccount_members SET " . implode(', ', $set) . " WHERE associatenumber = $" . count($params), $params);
+            $cmdtuples = $update_result ? pg_affected_rows($update_result) : 0;
+            if ($cmdtuples !== 1) {
+                error_log('hrms.php update failed for ' . $search_id . ': ' . pg_last_error($con));
+                $hrmsAlertBack('Error: We encountered an error while updating the record. Nothing was saved. Please try again.');
             }
 
-            // If no pending request exists, proceed with insertion
-
-            $workflow_query = "INSERT INTO hrms_workflow (associatenumber, fieldname, submitted_value, submission_timestamp, reviewer_status) VALUES ($1, $2, $3, NOW(), 'Pending')";
-            $workflow_result = pg_query_params($con, $workflow_query, [$search_id, $field, $new_value]);
-
-            if (!$workflow_result) {
-                echo "<script>
-                    alert('An error occurred while submitting the change request for the field: $field.');
-                    window.history.back();
-                </script>";
-                exit;
-            }
-        }
-
-        // Re-index the array after potential removals
-        $pending_approval_fields = array_values($pending_approval_fields);
-
-        // Show the alert for pending approval fields outside the $update_result check
-        if (!empty($pending_approval_fields)) {
-            $pending_fields_list = implode(", ", $pending_approval_fields);
-            if (!empty($requestedby_email)) {
-                sendEmail("hrms_workflow", [
-                    "associatenumber" => $search_id,
-                    "fullname" => $fullname,
-                    "pending_fields_list" => $pending_fields_list,
-                    "now" => date("d/m/Y g:i a"),
-                ], $requestedby_email);
-            }
-            echo "<script>
-                alert('Change request has been successfully submitted for the following fields: $pending_fields_list. These fields are under review for approval.');
-                if (window.history.replaceState) {
-                    window.history.replaceState(null, null, window.location.href);
-                }
-                window.location.reload();
-            </script>";
-            exit;
-        }
-
-        // Handle the success or failure of the update operation
-        if (!empty($update_fields)) {
-            if (isset($cmdtuples) && $cmdtuples == 1) {
-
-                // ===== Log history for tracked fields =====
-                $changeReason  = trim($_POST['change_reason'] ?? '') ?: null;
-                $effectiveFrom = trim($_POST['effective_from'] ?? '') ?: null;
-
-                // Validate effective_from format — must be Y-m-d, else null
-                if ($effectiveFrom && !preg_match('/^\d{4}-\d{2}-\d{2}$/', $effectiveFrom)) {
-                    $effectiveFrom = null;
-                }
-
-                foreach ($history_tracked_fields as $tracked_field) {
-                    if (in_array($tracked_field, $updated_fields)) {
-                        $oldVal = $old_values_for_history[$tracked_field] ?? null;
-
-                        if ($tracked_field === 'grade') {
-                            $gradeQuery = "SELECT grade FROM rssimyaccount_members WHERE associatenumber = $1";
-                            $gradeResult = pg_query_params($con, $gradeQuery, [$search_id]);
-                            $gradeRow = $gradeResult ? pg_fetch_assoc($gradeResult) : null;
-                            $newVal = $gradeRow['grade'] ?? null;
-                        } else {
-                            $newVal = $_POST[$tracked_field] ?? null;
-                        }
-
-                        logEmploymentHistory(
-                            $con,
-                            $search_id,
-                            $tracked_field,
-                            $oldVal,
-                            $newVal,
-                            $associatenumber,
-                            $changeReason,
-                            $effectiveFrom
-                        );
+            // Access role changed -> keep associate_roles in step (only after the save succeeded)
+            if (array_key_exists('role', $update_values)) {
+                $rr = pg_query_params($con, "SELECT id FROM roles WHERE role_name = $1 AND is_active = true", [$update_values['role']]);
+                if ($rr && pg_num_rows($rr) > 0) {
+                    $role_id = pg_fetch_result($rr, 0, 0);
+                    pg_query_params($con, "UPDATE associate_roles SET effective_to = CURRENT_DATE - INTERVAL '1 day' WHERE associatenumber = $1 AND effective_to IS NULL", [$search_id]);
+                    if (!pg_query_params($con, "INSERT INTO associate_roles (associatenumber, role_id, assigned_by, effective_from) VALUES ($1, $2, $3, CURRENT_DATE)", [$search_id, $role_id, $associatenumber])) {
+                        error_log("Failed to insert associate_role for $search_id: " . pg_last_error($con));
                     }
                 }
-                // ===== END =====
-
-                echo "<script>
-                alert('The following fields were updated: " . implode(", ", $updated_fields) . "');
-                if (window.history.replaceState) {
-                    window.history.replaceState(null, null, window.location.href);
-                }
-                window.location.reload();
-            </script>";
-            } else {
-                // No changes made
-                echo '<script>
-                    alert("Error: We encountered an error while updating the record. Please try again.");
-                  </script>';
             }
-        } else {
-            // Failure: Error occurred
-            echo "<script>
-                alert('No changes were made to your profile.');
-                window.history.back();
-            </script>";
+
+            // Employment history for tracked fields
+            $changeReason = mb_substr(trim($_POST['change_reason'] ?? ''), 0, 200) ?: null;
+            $effectiveFrom = trim($_POST['effective_from'] ?? '') ?: null;
+            if ($effectiveFrom && !preg_match('/^\d{4}-\d{2}-\d{2}$/', $effectiveFrom)) $effectiveFrom = null;
+            foreach ($history_tracked_fields as $tracked_field) {
+                if (array_key_exists($tracked_field, $update_values)) {
+                    logEmploymentHistory($con, $search_id, $tracked_field, $old_values_for_history[$tracked_field] ?? null,
+                        $update_values[$tracked_field], $associatenumber, $changeReason, $effectiveFrom);
+                }
+            }
         }
+
+        // ---- 5. Change requests that need approval ----
+        $already_pending = [];
+        $submitted = [];
+        foreach ($pending_approval_fields as $field => $value) {
+            $chk = pg_query_params($con, "SELECT reviewer_status FROM hrms_workflow WHERE associatenumber = $1 AND fieldname = $2 ORDER BY submission_timestamp DESC LIMIT 1", [$search_id, $field]);
+            if ($chk && pg_num_rows($chk) > 0 && pg_fetch_result($chk, 0, 0) === 'Pending') {
+                $already_pending[] = hrms_label($field);
+                continue;
+            }
+            // Stored escaped: the HRMS Worklist puts this value into its approval UPDATE as text
+            $ok = pg_query_params($con, "INSERT INTO hrms_workflow (associatenumber, fieldname, submitted_value, submission_timestamp, reviewer_status) VALUES ($1, $2, $3, NOW(), 'Pending')",
+                [$search_id, $field, $value === null ? '' : pg_escape_string($con, $value)]);
+            if (!$ok) {
+                error_log('hrms_workflow insert failed: ' . pg_last_error($con));
+                $hrmsAlertBack('An error occurred while submitting the change request for ' . hrms_label($field) . '.');
+            }
+            $submitted[] = hrms_label($field);
+        }
+        if ($submitted && !empty($requestedby_email)) {
+            sendEmail("hrms_workflow", [
+                "associatenumber" => $search_id,
+                "fullname" => $fullname,
+                "pending_fields_list" => implode(', ', $submitted),
+                "now" => date("d/m/Y g:i a"),
+            ], $requestedby_email);
+        }
+
+        // ---- 6. Tell the user what happened ----
+        $msg = [];
+        $savedLabels = array_map('hrms_label', array_keys($update_values));
+        if ($savedLabels) $msg[] = 'Updated: ' . implode(', ', $savedLabels) . '.';
+        if ($submitted) $msg[] = 'Sent for approval: ' . implode(', ', $submitted) . '. These will change once approved.';
+        if ($already_pending) $msg[] = 'Not sent (you already have a pending request): ' . implode(', ', $already_pending) . '. Please wait for approval or rejection.';
+        if ($savedLabels || $submitted) $hrmsAlertReload(implode("\n\n", $msg));
+        $hrmsAlertBack(implode("\n\n", $msg) ?: 'No changes were made to your profile.');
     }
 }
 ob_end_flush();
@@ -958,24 +803,23 @@ echo "<script>
                                         <div class="profile-img">
                                             <?php
                                             if (!empty($array['photo'])) {
-                                                $preview_url = $array['photo'];
-                                                echo '<img src="' . $preview_url . '" alt="Profile Image" class="profile-img-img">';
+                                                echo '<img src="' . hrms_url($array['photo']) . '" alt="Profile Image" class="profile-img-img">';
                                             } else {
                                                 $name = $array['fullname'];
                                                 $initials = strtoupper(substr($name, 0, 1) . substr(strrchr($name, ' '), 1, 1)); // Get initials
-                                                echo '<span class="initials">' . $initials . '</span>';
+                                                echo '<span class="initials">' . hrms_e($initials) . '</span>';
                                             }
                                             ?>
                                         </div>
 
                                         <div class="primary-details">
-                                            <p style="font-size: large;"><?php echo $array["fullname"] ?></p>
-                                            <p><?php echo $array["associatenumber"] ?><br><?php echo $array["engagement"] ?><br>Designation: <?php echo $array["position"] ?></p>
+                                            <p style="font-size: large;"><?php echo hrms_e($array['fullname']); ?></p>
+                                            <p><?php echo hrms_e($array['associatenumber']); ?><br><?php echo hrms_e($array['engagement']); ?><br>Designation: <?php echo hrms_e($array['position']); ?></p>
                                             <!-- Wrapper for both dropdowns -->
                                             <div class="dropdowns-container d-flex gap-3">
                                                 <!-- View Hierarchy clickable text with down arrow -->
                                                 <div class="dropdown-container" id="viewHierarchyContainer">
-                                                    <span id="viewHierarchyBtn" data-associate="<?php echo $array['associatenumber']; ?>" style="cursor: pointer;">
+                                                    <span id="viewHierarchyBtn" data-associate="<?php echo hrms_e($array['associatenumber']); ?>" style="cursor: pointer;">
                                                         View Hierarchy
                                                         <span class="down-arrow" style="font-size: 16px; margin-left: 5px;">
                                                             <i class="bi bi-chevron-down"></i>
@@ -989,7 +833,7 @@ echo "<script>
 
                                                 <!-- View Reportees clickable text with down arrow -->
                                                 <div class="dropdown-container" id="viewReporteesContainer">
-                                                    <span id="viewReporteesBtn" data-associate="<?php echo $array['associatenumber']; ?>" style="cursor: pointer;">
+                                                    <span id="viewReporteesBtn" data-associate="<?php echo hrms_e($array['associatenumber']); ?>" style="cursor: pointer;">
                                                         View Reportees
                                                         <span class="down-arrow" style="font-size: 16px; margin-left: 5px;">
                                                             <i class="bi bi-chevron-down"></i>
@@ -1005,9 +849,9 @@ echo "<script>
 
                                         </div>
                                         <div class="contact-info">
-                                            <p><?php echo $array["phone"] ?></p>
+                                            <p><?php echo hrms_e($array['phone']); ?></p>
                                             <p><?php echo htmlspecialchars(locationName($locationMap, $array["basebranch"])); ?></p>
-                                            <p><?php echo $array["email"] ?></p>
+                                            <p><?php echo hrms_e($array['email']); ?></p>
                                         </div>
                                     </div>
 
@@ -1112,11 +956,18 @@ echo "<script>
                                                                                     style="display:none;">
                                                                                     <i class="bi bi-x-circle"></i> Clear
                                                                                 </button>
+                                                                                <button type="button"
+                                                                                    class="btn btn-outline-danger btn-sm"
+                                                                                    id="withdrawPhotoBtn"
+                                                                                    onclick="withdrawPhotoRequest()"
+                                                                                    style="display:none;">
+                                                                                    <i class="bi bi-arrow-counterclockwise"></i> Withdraw request
+                                                                                </button>
                                                                             </div>
 
                                                                             <div id="photoUploadStatus" class="small mt-2"></div>
                                                                             <div class="small text-muted mt-2">
-                                                                                Select a JPG or PNG (max 2 MB). Your photo will be reviewed by an Admin before it appears on your profile.
+                                                                                Select a JPG or PNG (max 2 MB), check the preview, then click Upload Photo. You will be asked to confirm before it is sent. An Admin reviews it before it appears on your profile.
                                                                             </div>
                                                                         </div>
                                                                     </div>
@@ -1141,49 +992,49 @@ echo "<script>
                                                                             <tr>
                                                                                 <td><label for="phone">Telephone Number:</label></td>
                                                                                 <td>
-                                                                                    <span id="phoneText"><?php echo $array['phone']; ?></span>
+                                                                                    <span id="phoneText"><?php echo hrms_e($array['phone']); ?></span>
                                                                                     <input class="form-control" type="text" name="phone" id="phone"
-                                                                                        value="<?php echo $array['phone']; ?>" disabled style="display:none;"
-                                                                                        maxlength="10" pattern="\d{10}" title="Enter a valid 10-digit phone number"
+                                                                                        value="<?php echo hrms_e($array['phone']); ?>" disabled style="display:none;"
+                                                                                        maxlength="10" pattern="[6-9][0-9]{9}" inputmode="numeric" required title="Enter a valid 10-digit mobile number starting with 6, 7, 8 or 9"
                                                                                         oninput="this.value = this.value.replace(/[^0-9]/g, '').slice(0, 10);">
                                                                                 </td>
                                                                             </tr>
                                                                             <tr>
                                                                                 <td><label for="alt_phone">Telephone Number (Alt):</label></td>
                                                                                 <td>
-                                                                                    <span id="alt_phoneText"><?php echo $array['alt_phone']; ?></span>
+                                                                                    <span id="alt_phoneText"><?php echo hrms_e($array['alt_phone']); ?></span>
                                                                                     <input class="form-control" type="text" name="alt_phone" id="alt_phone"
-                                                                                        value="<?php echo $array['alt_phone']; ?>" disabled style="display:none;"
-                                                                                        maxlength="10" pattern="\d{10}" title="Enter a valid 10-digit alternate phone number"
+                                                                                        value="<?php echo hrms_e($array['alt_phone']); ?>" disabled style="display:none;"
+                                                                                        maxlength="10" pattern="[6-9][0-9]{9}" inputmode="numeric" title="Enter a valid 10-digit mobile number starting with 6, 7, 8 or 9 (different from your main number)"
                                                                                         oninput="this.value = this.value.replace(/[^0-9]/g, '').slice(0, 10);">
                                                                                 </td>
                                                                             </tr>
                                                                             <tr>
                                                                                 <td><label for="email">Email Address:</label></td>
                                                                                 <td>
-                                                                                    <span id="emailText"><?php echo $array['email']; ?></span>
-                                                                                    <input class="form-control" type="email" name="email" id="email" value="<?php echo $array['email']; ?>" disabled style="display:none;">
+                                                                                    <span id="emailText"><?php echo hrms_e($array['email']); ?></span>
+                                                                                    <input class="form-control" type="email" maxlength="100" required name="email" id="email" value="<?php echo hrms_e($array['email']); ?>" disabled style="display:none;">
                                                                                 </td>
                                                                             </tr>
                                                                             <tr>
                                                                                 <td><label for="alt_email">Email Address (Alt):</label></td>
                                                                                 <td>
-                                                                                    <span id="alt_emailText"><?php echo $array['alt_email']; ?></span>
-                                                                                    <input class="form-control" type="email" name="alt_email" id="alt_email" value="<?php echo $array['alt_email']; ?>" disabled style="display:none;">
+                                                                                    <span id="alt_emailText"><?php echo hrms_e($array['alt_email']); ?></span>
+                                                                                    <input class="form-control" type="email" maxlength="100" name="alt_email" id="alt_email" value="<?php echo hrms_e($array['alt_email']); ?>" disabled style="display:none;">
                                                                                 </td>
                                                                             </tr>
                                                                             <tr>
                                                                                 <td><label for="currentaddress">Current Address:</label></td>
                                                                                 <td>
-                                                                                    <span id="currentAddressText"><?php echo $array['currentaddress']; ?></span>
-                                                                                    <textarea name="currentaddress" id="currentaddress" class="form-control" rows="3" disabled style="display: none;"><?php echo !empty($array['currentaddress']) ? $array['currentaddress'] : ''; ?></textarea>
+                                                                                    <span id="currentAddressText"><?php echo hrms_e($array['currentaddress']); ?></span>
+                                                                                    <textarea name="currentaddress" id="currentaddress" class="form-control" rows="3" minlength="10" maxlength="500" disabled style="display: none;"><?php echo hrms_e($array['currentaddress']); ?></textarea>
                                                                                 </td>
                                                                             </tr>
                                                                             <tr>
                                                                                 <td><label for="permanentaddress">Permanent Address:</label></td>
                                                                                 <td>
-                                                                                    <span id="permanentAddressText"><?php echo $array['permanentaddress']; ?></span>
-                                                                                    <textarea name="permanentaddress" id="permanentaddress" class="form-control" rows="3" disabled style="display: none;"><?php echo !empty($array['permanentaddress']) ? $array['permanentaddress'] : ''; ?></textarea>
+                                                                                    <span id="permanentAddressText"><?php echo hrms_e($array['permanentaddress']); ?></span>
+                                                                                    <textarea name="permanentaddress" id="permanentaddress" class="form-control" rows="3" minlength="10" maxlength="500" disabled style="display: none;"><?php echo hrms_e($array['permanentaddress']); ?></textarea>
                                                                                 </td>
                                                                             </tr>
                                                                         </tbody>
@@ -1217,8 +1068,8 @@ echo "<script>
                                                                             <tr>
                                                                                 <td><label for="nationalidentifier">National Identifier Number:</label></td>
                                                                                 <td>
-                                                                                    <?php echo $array["nationalidentifier"] ?><br>
-                                                                                    <?php echo $array["identifier"] ?>
+                                                                                    <?php echo hrms_e($array['nationalidentifier']); ?><br>
+                                                                                    <?php echo hrms_e($array['identifier']); ?>
                                                                                     </select>
                                                                                 </td>
                                                                             </tr>
@@ -1226,16 +1077,16 @@ echo "<script>
                                                                             <tr>
                                                                                 <td><label for="panno">PAN Number:</label></td>
                                                                                 <td>
-                                                                                    <span id="pannoText"><?php echo $array['panno']; ?></span>
-                                                                                    <input type="text" name="panno" id="panno" placeholder="Enter your PAN number" value="<?php echo $array["panno"]; ?>" disabled class="form-control" style="display:none;">
+                                                                                    <span id="pannoText"><?php echo hrms_e($array['panno']); ?></span>
+                                                                                    <input type="text" name="panno" id="panno" placeholder="e.g. ABCDE1234F" maxlength="10" pattern="[A-Za-z]{5}[0-9]{4}[A-Za-z]" title="PAN must look like ABCDE1234F" oninput="this.value = this.value.toUpperCase().replace(/[^A-Z0-9]/g, '')" value="<?php echo hrms_e($array['panno']); ?>" disabled class="form-control" style="display:none;">
                                                                                 </td>
                                                                             </tr>
                                                                             <!-- Father's Name -->
                                                                             <tr>
                                                                                 <td><label for="father_name">Father's Name:</label></td>
                                                                                 <td>
-                                                                                    <span id="fatherNameText"><?php echo $array['father_name']; ?></span>
-                                                                                    <input type="text" name="father_name" id="father_name" placeholder="Enter your Father's Name" value="<?php echo $array['father_name']; ?>" disabled class="form-control" style="display:none;">
+                                                                                    <span id="fatherNameText"><?php echo hrms_e($array['father_name']); ?></span>
+                                                                                    <input type="text" maxlength="80" pattern="[\p{L}][\p{L} .'\-]{1,79}" title="Letters, spaces, dots, apostrophes or hyphens only" name="father_name" id="father_name" placeholder="Enter your Father's Name" value="<?php echo hrms_e($array['father_name']); ?>" disabled class="form-control" style="display:none;">
                                                                                 </td>
                                                                             </tr>
 
@@ -1243,8 +1094,8 @@ echo "<script>
                                                                             <tr>
                                                                                 <td><label for="mother_name">Mother's Name:</label></td>
                                                                                 <td>
-                                                                                    <span id="motherNameText"><?php echo $array['mother_name']; ?></span>
-                                                                                    <input type="text" name="mother_name" id="mother_name" placeholder="Enter your Mother's Name" value="<?php echo $array['mother_name']; ?>" disabled class="form-control" style="display:none;">
+                                                                                    <span id="motherNameText"><?php echo hrms_e($array['mother_name']); ?></span>
+                                                                                    <input type="text" maxlength="80" pattern="[\p{L}][\p{L} .'\-]{1,79}" title="Letters, spaces, dots, apostrophes or hyphens only" name="mother_name" id="mother_name" placeholder="Enter your Mother's Name" value="<?php echo hrms_e($array['mother_name']); ?>" disabled class="form-control" style="display:none;">
                                                                                 </td>
                                                                             </tr>
 
@@ -1252,7 +1103,7 @@ echo "<script>
                                                                             <tr>
                                                                                 <td><label for="blood_group">Blood Group:</label></td>
                                                                                 <td>
-                                                                                    <span id="bloodGroupText"><?php echo $array['blood_group']; ?></span>
+                                                                                    <span id="bloodGroupText"><?php echo hrms_e($array['blood_group']); ?></span>
                                                                                     <select name="blood_group" id="blood_group" class="form-select" style="display:none;" disabled>
                                                                                         <option value="">Select Blood Group</option>
                                                                                         <?php
@@ -1293,22 +1144,22 @@ echo "<script>
                                                                             <tr>
                                                                                 <td><label for="contact_person1">Emergency Contact Person 1:</label></td>
                                                                                 <td>
-                                                                                    <span id="contactPerson1Text"><?php echo $array['contact_person1']; ?></span>
-                                                                                    <input type="text" name="contact_person1" id="contact_person1"
+                                                                                    <span id="contactPerson1Text"><?php echo hrms_e($array['contact_person1']); ?></span>
+                                                                                    <input type="text" maxlength="80" pattern="[\p{L}][\p{L} .'\-]{1,79}" title="Letters, spaces, dots, apostrophes or hyphens only" name="contact_person1" id="contact_person1"
                                                                                         placeholder="Name of Contact Person 1"
-                                                                                        value="<?php echo $array['contact_person1']; ?>"
+                                                                                        value="<?php echo hrms_e($array['contact_person1']); ?>"
                                                                                         disabled class="form-control" style="display:none;">
                                                                                 </td>
                                                                             </tr>
                                                                             <tr>
                                                                                 <td><label for="emergency_contact1">Emergency Contact Number 1:</label></td>
                                                                                 <td>
-                                                                                    <span id="emergencyContact1Text"><?php echo $array['emergency_contact1']; ?></span>
+                                                                                    <span id="emergencyContact1Text"><?php echo hrms_e($array['emergency_contact1']); ?></span>
                                                                                     <input type="text" name="emergency_contact1" id="emergency_contact1"
                                                                                         placeholder="Contact Number 1"
-                                                                                        value="<?php echo $array['emergency_contact1']; ?>"
+                                                                                        value="<?php echo hrms_e($array['emergency_contact1']); ?>"
                                                                                         disabled class="form-control" style="display:none;"
-                                                                                        maxlength="10" pattern="\d{10}" title="Enter a valid 10-digit contact number"
+                                                                                        maxlength="10" pattern="[6-9][0-9]{9}" inputmode="numeric" title="Enter a valid 10-digit mobile number starting with 6, 7, 8 or 9"
                                                                                         oninput="this.value = this.value.replace(/[^0-9]/g, '').slice(0, 10);">
                                                                                 </td>
                                                                             </tr>
@@ -1327,10 +1178,10 @@ echo "<script>
                                                                                 <?php echo (empty($array['contact_person2'])) ? 'style="display:none;"' : '' ?>>
                                                                                 <td><label for="contact_person2">Emergency Contact Person 2:</label></td>
                                                                                 <td>
-                                                                                    <span id="contactPerson2Text"><?php echo $array['contact_person2']; ?></span>
-                                                                                    <input type="text" name="contact_person2" id="contact_person2"
+                                                                                    <span id="contactPerson2Text"><?php echo hrms_e($array['contact_person2']); ?></span>
+                                                                                    <input type="text" maxlength="80" pattern="[\p{L}][\p{L} .'\-]{1,79}" title="Letters, spaces, dots, apostrophes or hyphens only" name="contact_person2" id="contact_person2"
                                                                                         placeholder="Name of Contact Person 2"
-                                                                                        value="<?php echo $array['contact_person2']; ?>"
+                                                                                        value="<?php echo hrms_e($array['contact_person2']); ?>"
                                                                                         disabled class="form-control" style="display:none;">
                                                                                 </td>
                                                                             </tr>
@@ -1338,12 +1189,12 @@ echo "<script>
                                                                                 <?php echo (empty($array['contact_person2'])) ? 'style="display:none;"' : '' ?>>
                                                                                 <td><label for="emergency_contact2">Emergency Contact Number 2:</label></td>
                                                                                 <td>
-                                                                                    <span id="emergencyContact2Text"><?php echo $array['emergency_contact2']; ?></span>
+                                                                                    <span id="emergencyContact2Text"><?php echo hrms_e($array['emergency_contact2']); ?></span>
                                                                                     <input type="text" name="emergency_contact2" id="emergency_contact2"
                                                                                         placeholder="Contact Number 2"
-                                                                                        value="<?php echo $array['emergency_contact2']; ?>"
+                                                                                        value="<?php echo hrms_e($array['emergency_contact2']); ?>"
                                                                                         disabled class="form-control" style="display:none;"
-                                                                                        maxlength="10" pattern="\d{10}" title="Enter a valid 10-digit contact number"
+                                                                                        maxlength="10" pattern="[6-9][0-9]{9}" inputmode="numeric" title="Enter a valid 10-digit mobile number starting with 6, 7, 8 or 9"
                                                                                         oninput="this.value = this.value.replace(/[^0-9]/g, '').slice(0, 10);">
                                                                                 </td>
                                                                             </tr>
@@ -1372,7 +1223,7 @@ echo "<script>
                                                                             <tr>
                                                                                 <td><label for="religion">Religion:</label></td>
                                                                                 <td>
-                                                                                    <span id="religionText"><?php echo $array['religion']; ?></span>
+                                                                                    <span id="religionText"><?php echo hrms_e($array['religion']); ?></span>
                                                                                     <select name="religion" id="religion" disabled class="form-select" style="display:none;">
                                                                                         <option disabled selected>Select Religion</option>
                                                                                         <?php
@@ -1404,7 +1255,7 @@ echo "<script>
                                                                             <tr>
                                                                                 <td><label for="caste">Caste:</label></td>
                                                                                 <td>
-                                                                                    <span id="casteText"><?php echo $array['caste']; ?></span>
+                                                                                    <span id="casteText"><?php echo hrms_e($array['caste']); ?></span>
                                                                                     <select name="caste" id="caste" disabled class="form-select" style="display:none;">
                                                                                         <option value="" disabled selected>Select Caste</option>
                                                                                         <?php
@@ -1433,7 +1284,7 @@ echo "<script>
                                                                                 <td>
                                                                                     <div id="casteCertificateSection" style="display: none;">
                                                                                         <div class="form-check" style="display: none;">
-                                                                                            <input class="form-check-input" type="checkbox" value="" id="casteCertificateCheckbox" name="casteCertificateCheckbox" required>
+                                                                                            <input class="form-check-input doc-confirm" type="checkbox" value="1" id="casteCertificateCheckbox" name="casteCertificateCheckbox" disabled>
                                                                                             <label class="form-check-label" for="casteCertificateCheckbox">
                                                                                                 I have uploaded a valid caste certificate.
                                                                                             </label>
@@ -1528,14 +1379,14 @@ echo "<script>
                                                                                 <td><label for="doj">Date of Join:</label></td>
                                                                                 <td class="d-flex align-items-center">
                                                                                     <span id="doj"><?php echo !empty($array["doj"]) ? (new DateTime($array["doj"]))->format("d/m/Y") : ''; ?></span>
-                                                                                    <input type="date" name="doj" id="doj" value="<?php echo $array["doj"]; ?>" disabled class="form-control" style="display:none;">
+                                                                                    <input type="date" name="doj" id="doj" value="<?php echo hrms_e($array['doj']); ?>" disabled class="form-control" style="display:none;">
                                                                                 </td>
                                                                             </tr>
                                                                             <!-- Work Mode -->
                                                                             <tr>
                                                                                 <td><label for="class">Work Mode:</label></td>
                                                                                 <td class="d-flex align-items-center">
-                                                                                    <span id="class"><?php echo $array['class']; ?></span>
+                                                                                    <span id="class"><?php echo hrms_e($array['class']); ?></span>
                                                                                     <!-- Work Mode Dropdown -->
                                                                                     <select name="class" id="class" disabled class="form-select" style="display:none;">
                                                                                         <option disabled selected>Select Work Mode</option>
@@ -1560,7 +1411,7 @@ echo "<script>
                                                                             <tr>
                                                                                 <td><label for="shift">Shift:</label></td>
                                                                                 <td class="d-flex align-items-center">
-                                                                                    <span id="shift"><?php echo $array['shift']; ?></span>
+                                                                                    <span id="shift"><?php echo hrms_e($array['shift']); ?></span>
                                                                                     <!-- Shift Dropdown -->
                                                                                     <select name="shift" id="shift" disabled class="form-select" style="display:none;">
                                                                                         <option disabled selected>Select Shift</option>
@@ -1583,7 +1434,7 @@ echo "<script>
                                                                             <tr>
                                                                                 <td><label for="immediate_manager">Supervisor:</label></td>
                                                                                 <td class="d-flex align-items-center">
-                                                                                    <span id="supervisorText"><?php echo !empty($array['supervisor']) ? (!empty($supervisorFullName) ? "$supervisorFullName ($array[supervisor])" : $array['supervisor']) : "Supervisor not assigned"; ?></span>
+                                                                                    <span id="supervisorText"><?php echo !empty($array['supervisor']) ? hrms_e(!empty($supervisorFullName) ? "$supervisorFullName ({$array['supervisor']})" : $array['supervisor']) : "Supervisor not assigned"; ?></span>
                                                                                     <select name="supervisor" id="supervisor" class="form-select" disabled style="display:none;">
                                                                                         <option disabled selected>Select Supervisor</option>
                                                                                         <?php
@@ -1674,7 +1525,7 @@ echo "<script>
                                                                             <tr>
                                                                                 <td><label for="engagement">Type of Association:</label></td>
                                                                                 <td class="d-flex align-items-center">
-                                                                                    <span id="engagement"><?php echo $array['engagement']; ?></span>
+                                                                                    <span id="engagement"><?php echo hrms_e($array['engagement']); ?></span>
                                                                                     <!-- Type of Association Dropdown -->
                                                                                     <select name="engagement" id="engagement" disabled class="form-select" style="display:none;">
                                                                                         <option disabled selected>Select Type of Association</option>
@@ -1701,7 +1552,7 @@ echo "<script>
                                                                             <tr>
                                                                                 <td><label for="job_type">Job Type:</label></td>
                                                                                 <td class="d-flex align-items-center">
-                                                                                    <span id="job_type"><?php echo $array['job_type']; ?></span>
+                                                                                    <span id="job_type"><?php echo hrms_e($array['job_type']); ?></span>
                                                                                     <!-- Job Type Dropdown -->
                                                                                     <select name="job_type" id="job_type" disabled class="form-select" style="display:none;">
                                                                                         <option disabled selected>Select Job Type</option>
@@ -1729,7 +1580,7 @@ echo "<script>
                                                                                 <td><label for="position">Designation:</label></td>
                                                                                 <td class="d-flex align-items-center">
                                                                                     <!-- Position Dropdown -->
-                                                                                    <span id="position"><?php echo $array['position']; ?></span>
+                                                                                    <span id="position"><?php echo hrms_e($array['position']); ?></span>
                                                                                     <select name="position" id="position" disabled class="form-select" style="display:none;">
                                                                                         <option disabled selected>Select Designation</option>
                                                                                         <?php
@@ -1747,7 +1598,7 @@ echo "<script>
                                                                             <tr>
                                                                                 <td><label for="grade">Grade:</label></td>
                                                                                 <td>
-                                                                                    <?php echo $array["grade"] ?>
+                                                                                    <?php echo hrms_e($array['grade']); ?>
                                                                                 </td>
                                                                             </tr>
                                                                             <!-- Access Role -->
@@ -1755,7 +1606,7 @@ echo "<script>
                                                                                 <td><label for="role">Access Role:</label></td>
                                                                                 <td class="d-flex align-items-center">
                                                                                     <!-- Access Role Dropdown -->
-                                                                                    <span id="role"><?php echo $array['role']; ?></span>
+                                                                                    <span id="role"><?php echo hrms_e($array['role']); ?></span>
                                                                                     <select name="role" id="role" disabled style="display:none;" class="form-select">
                                                                                         <option disabled selected>Select Access Role</option>
                                                                                         <?php
@@ -1818,21 +1669,21 @@ echo "<script>
                                                                             <tr>
                                                                                 <td><label for="college_name">College name:</label></td>
                                                                                 <td>
-                                                                                    <span id="college_nameText"><?php echo is_null($array['college_name']) ? 'N/A' : $array['college_name']; ?></span>
-                                                                                    <input type="text" name="college_name" id="college_name" value="<?php echo $array["college_name"]; ?>" disabled class="form-control" style="display:none;">
+                                                                                    <span id="college_nameText"><?php echo is_null($array['college_name']) ? 'N/A' : hrms_e($array['college_name']); ?></span>
+                                                                                    <input type="text" minlength="3" maxlength="150" name="college_name" id="college_name" value="<?php echo hrms_e($array['college_name']); ?>" disabled class="form-control" style="display:none;">
                                                                                 </td>
                                                                             </tr>
                                                                             <tr>
                                                                                 <td><label for="enrollment_number">Enrolment Number:</label></td>
                                                                                 <td>
-                                                                                    <span id="enrollment_numberText"><?php echo is_null($array['enrollment_number']) ? 'N/A' : $array['enrollment_number']; ?></span>
-                                                                                    <input type="text" name="enrollment_number" id="enrollment_number" value="<?php echo $array["enrollment_number"]; ?>" disabled class="form-control" style="display:none;">
+                                                                                    <span id="enrollment_numberText"><?php echo is_null($array['enrollment_number']) ? 'N/A' : hrms_e($array['enrollment_number']); ?></span>
+                                                                                    <input type="text" maxlength="40" pattern="[A-Za-z0-9/.\- ]{1,40}" title="Letters, digits, / - . only" name="enrollment_number" id="enrollment_number" value="<?php echo hrms_e($array['enrollment_number']); ?>" disabled class="form-control" style="display:none;">
                                                                                 </td>
                                                                             </tr>
                                                                             <tr>
                                                                                 <td><label for="eduq">Educational Qualification:</label></td>
                                                                                 <td>
-                                                                                    <span id="eduqText"><?php echo $array['eduq']; ?></span>
+                                                                                    <span id="eduqText"><?php echo hrms_e($array['eduq']); ?></span>
                                                                                     <select name="eduq" id="eduq" disabled class="form-select" style="display:none;">
                                                                                         <option disabled selected>Select Status</option>
                                                                                         <?php
@@ -1860,8 +1711,8 @@ echo "<script>
                                                                             <tr>
                                                                                 <td><label for="mjorsub">Area of Specialization:</label></td>
                                                                                 <td>
-                                                                                    <span id="mjorsubText"><?php echo $array['mjorsub']; ?></span>
-                                                                                    <input type="text" name="mjorsub" id="mjorsub" value="<?php echo $array["mjorsub"]; ?>" placeholder="e.g., Computer Science, Physics, Fine Arts" disabled class="form-control" style="display:none;">
+                                                                                    <span id="mjorsubText"><?php echo hrms_e($array['mjorsub']); ?></span>
+                                                                                    <input type="text" minlength="2" maxlength="100" name="mjorsub" id="mjorsub" value="<?php echo hrms_e($array['mjorsub']); ?>" placeholder="e.g., Computer Science, Physics, Fine Arts" disabled class="form-control" style="display:none;">
                                                                                 </td>
                                                                             </tr>
                                                                             <tr>
@@ -1870,7 +1721,7 @@ echo "<script>
                                                                                     <!-- Checkbox with required attribute -->
                                                                                     <div id="upload_marksheet" style="display: none;">
                                                                                         <div class="form-check" style="display:none;">
-                                                                                            <input class="form-check-input" type="checkbox" value="" id="markSheetCheckbox" name="markSheetCheckbox" required>
+                                                                                            <input class="form-check-input doc-confirm" type="checkbox" value="1" id="markSheetCheckbox" name="markSheetCheckbox" disabled>
                                                                                             <label class="form-check-label" for="markSheetCheckbox">
                                                                                                 I have uploaded the mark sheet as supporting documentation for the changes in qualification details.
                                                                                             </label>
@@ -1906,8 +1757,8 @@ echo "<script>
                                                                             <tr>
                                                                                 <td><label for="workexperience">Relevant Previous Experience:</label></td>
                                                                                 <td>
-                                                                                    <span id="workexperienceText"><?php echo $array['workexperience']; ?></span>
-                                                                                    <textarea name="workexperience" id="workexperience" class="form-control" rows="3" disabled style="display: none;"><?php echo !empty($array['workexperience']) ? $array['workexperience'] : ''; ?></textarea>
+                                                                                    <span id="workexperienceText"><?php echo hrms_e($array['workexperience']); ?></span>
+                                                                                    <textarea name="workexperience" id="workexperience" class="form-control" rows="3" maxlength="2000" disabled style="display: none;"><?php echo hrms_e($array['workexperience']); ?></textarea>
                                                                                 </td>
                                                                             </tr>
                                                                             <!-- Checkbox for Relevant Previous Experience -->
@@ -1916,7 +1767,7 @@ echo "<script>
                                                                                 <td>
                                                                                     <div id="workexperienceDocumentSection" style="display: none;">
                                                                                         <div class="form-check" style="display: none;">
-                                                                                            <input class="form-check-input" type="checkbox" value="" id="workexperienceDocumentCheckbox" name="workexperienceDocumentCheckbox" required>
+                                                                                            <input class="form-check-input doc-confirm" type="checkbox" value="1" id="workexperienceDocumentCheckbox" name="workexperienceDocumentCheckbox" disabled>
                                                                                             <label class="form-check-label" for="workexperienceDocumentCheckbox">
                                                                                                 I have uploaded the supporting document for Relevant Previous Experience.
                                                                                             </label>
@@ -1955,8 +1806,8 @@ echo "<script>
                                                                             <tr>
                                                                                 <td><label for="salary">CTC per Annum:</label></td>
                                                                                 <td>
-                                                                                    <span id="salary"><?php echo $array['salary']; ?></span>
-                                                                                    <input type="number" name="salary" id="salary" value="<?php echo $array["salary"]; ?>" disabled class="form-control" style="display:none;">
+                                                                                    <span id="salary"><?php echo hrms_e($array['salary']); ?></span>
+                                                                                    <input type="number" min="0" max="100000000" step="any" name="salary" id="salary" value="<?php echo hrms_e($array['salary']); ?>" disabled class="form-control" style="display:none;">
                                                                                 </td>
                                                                             </tr>
                                                                         </tbody>
@@ -1983,7 +1834,7 @@ echo "<script>
                                                                             <tr>
                                                                                 <td><label for="filterstatus">Status:</label></td>
                                                                                 <td>
-                                                                                    <span id="filterstatus"><?php echo $array['filterstatus']; ?></span>
+                                                                                    <span id="filterstatus"><?php echo hrms_e($array['filterstatus']); ?></span>
                                                                                     <select name="filterstatus" id="filterstatus" disabled class="form-select" style="display:none;">
                                                                                         <option disabled selected>Select Status</option>
                                                                                         <?php
@@ -2009,25 +1860,25 @@ echo "<script>
                                                                                 <td class="d-flex align-items-center">
                                                                                     <span id="effectivedateText"><?php echo !empty($array["effectivedate"]) ? (new DateTime($array["effectivedate"]))->format("d/m/Y") : ''; ?></span>
                                                                                     <input type="date" name="effectivedate" id="effectivedate"
-                                                                                        value="<?php echo $array["effectivedate"]; ?>"
+                                                                                        value="<?php echo hrms_e($array['effectivedate']); ?>"
                                                                                         disabled class="form-control" style="display:none;">
                                                                                 </td>
                                                                             </tr>
                                                                             <tr>
                                                                                 <td><label for="remarks">Remarks:</label></td>
                                                                                 <td>
-                                                                                    <span id="remarks"><?php echo $array['remarks']; ?></span>
-                                                                                    <textarea name="remarks" id="remarks" class="form-control" rows="3" disabled style="display: none;"><?php echo !empty($array['remarks']) ? $array['remarks'] : ''; ?></textarea>
+                                                                                    <span id="remarks"><?php echo hrms_e($array['remarks']); ?></span>
+                                                                                    <textarea name="remarks" id="remarks" class="form-control" rows="3" maxlength="1000" disabled style="display: none;"><?php echo hrms_e($array['remarks']); ?></textarea>
                                                                                 </td>
                                                                             </tr>
                                                                             <tr>
                                                                                 <td><label for="scode">Scode:</label></td>
                                                                                 <td>
-                                                                                    <span id="scodeText"><?php echo $array['scode']; ?></span>
+                                                                                    <span id="scodeText"><?php echo hrms_e($array['scode']); ?></span>
                                                                                     <div class="form-group">
                                                                                         <fieldset <?php echo !empty($array['scode']) ? 'disabled' : ''; ?>>
                                                                                             <div class="input-group">
-                                                                                                <input type="text" name="scode" id="scode" value="<?php echo $array['scode']; ?>" disabled class="form-control" style="display:none;">
+                                                                                                <input type="text" pattern="[A-Za-z0-9]{6,50}" maxlength="50" name="scode" id="scode" value="<?php echo hrms_e($array['scode']); ?>" disabled class="form-control" style="display:none;">
                                                                                                 <button type="button" id="generateButton" class="btn btn-primary">Generate Code</button>
                                                                                             </div>
                                                                                         </fieldset>
@@ -2041,7 +1892,7 @@ echo "<script>
 
                                                                                     <div id="absconding-container" style="display: none;">
                                                                                         <!-- Hidden field to send NULL if checkbox is unchecked -->
-                                                                                        <input type="hidden" name="absconding" value="NULL">
+                                                                                        <input type="hidden" class="cb-fallback" name="absconding" value="" disabled>
                                                                                         <input class="form-check-input" type="checkbox" name="absconding" id="absconding" value="Yes"
                                                                                             <?php echo ($array["absconding"] == "Yes") ? "checked" : ""; ?>>
                                                                                         <label class="form-check-label ms-2" for="absconding">Yes</label>
@@ -2075,8 +1926,8 @@ echo "<script>
                                                                             <tr>
                                                                                 <td><label for="linkedin">LinkedIn:</label></td>
                                                                                 <td>
-                                                                                    <span id="linkedinText"><a href="<?php echo $array['linkedin']; ?>" id="linkedinText" target="_blank"><?php echo $array['linkedin']; ?></a></span>
-                                                                                    <input type="url" name="linkedin" id="linkedin" value="<?php echo $array["linkedin"]; ?>" disabled class="form-control" style="display:none;" placeholder="Enter LinkedIn profile URL">
+                                                                                    <span id="linkedinText"><a href="<?php echo hrms_url($array['linkedin']); ?>" id="linkedinText" target="_blank"><?php echo hrms_e($array['linkedin']); ?></a></span>
+                                                                                    <input type="url" maxlength="200" pattern="https://([a-zA-Z]{2,3}\.)?linkedin\.com/.+" title="A linkedin.com profile link starting with https://" name="linkedin" id="linkedin" value="<?php echo hrms_e($array['linkedin']); ?>" disabled class="form-control" style="display:none;" placeholder="Enter LinkedIn profile URL">
                                                                                 </td>
                                                                             </tr>
                                                                         </tbody>
@@ -2113,8 +1964,8 @@ echo "<script>
                                                                                 <tr>
                                                                                     <td><label for="photo">Photo:</label></td>
                                                                                     <td>
-                                                                                        <span id="photoText"><a href="<?php echo $array['photo']; ?>" id="photoText" target="_blank"><?php echo $array['photo']; ?></a></span>
-                                                                                        <input type="url" name="photo" id="photo" value="<?php echo $array["photo"]; ?>" disabled class="form-control" style="display:none;" placeholder="Enter Photo URL">
+                                                                                        <span id="photoText"><a href="<?php echo hrms_url($array['photo']); ?>" id="photoText" target="_blank"><?php echo hrms_e($array['photo']); ?></a></span>
+                                                                                        <input type="url" maxlength="500" pattern="https://.+" title="An https:// link" name="photo" id="photo" value="<?php echo hrms_e($array['photo']); ?>" disabled class="form-control" style="display:none;" placeholder="Enter Photo URL">
                                                                                     </td>
                                                                                 </tr>
                                                                             </tbody>
@@ -2144,7 +1995,7 @@ echo "<script>
                                                                                         <p id="security_depositText" class="mb-1">
                                                                                             <?php
                                                                                             echo is_null($array['security_deposit_amount']) ?
-                                                                                                'No security deposit has been made.' : $array['security_deposit_currency'] . ' ' . $array['security_deposit_amount'];
+                                                                                                'No security deposit has been made.' : hrms_e($array['security_deposit_currency'] . ' ' . $array['security_deposit_amount']);
                                                                                             ?>
                                                                                         </p>
                                                                                         <p id="security_deposit_transaction_idText" class="mb-1">
@@ -2152,7 +2003,7 @@ echo "<script>
                                                                                             <?php
                                                                                             echo is_null($array['security_deposit_transaction_id']) ?
                                                                                                 'N/A' :
-                                                                                                $array['security_deposit_transaction_id'];
+                                                                                                hrms_e($array['security_deposit_transaction_id']);
                                                                                             ?>
                                                                                         </p>
                                                                                         <p id="refund_statusText" class="mb-0">
@@ -2173,7 +2024,7 @@ echo "<script>
 
                                                                                         <div id="is_paid_membership-container" style="display: none;">
                                                                                             <!-- Hidden field to send f if checkbox is unchecked -->
-                                                                                            <input type="hidden" name="is_paid_membership" value="f">
+                                                                                            <input type="hidden" class="cb-fallback" name="is_paid_membership" value="f" disabled>
                                                                                             <input class="form-check-input" type="checkbox" name="is_paid_membership" id="is_paid_membership" value="t"
                                                                                                 <?php echo ($array["is_paid_membership"] == 't') ? "checked" : ""; ?>>
                                                                                             <label class="form-check-label ms-2" for="is_paid_membership">Yes</label>
@@ -2189,7 +2040,7 @@ echo "<script>
 
                                                                                         <div id="mandatory_training_pending-container" style="display: none;">
                                                                                             <!-- Hidden field to send f if checkbox is unchecked -->
-                                                                                            <input type="hidden" name="mandatory_training_pending" value="f">
+                                                                                            <input type="hidden" class="cb-fallback" name="mandatory_training_pending" value="f" disabled>
                                                                                             <input class="form-check-input" type="checkbox" name="mandatory_training_pending" id="mandatory_training_pending" value="t"
                                                                                                 <?php echo ($array["mandatory_training_pending"] == 't') ? "checked" : ""; ?>>
                                                                                             <label class="form-check-label ms-2" for="mandatory_training_pending">Yes</label>
@@ -2199,7 +2050,7 @@ echo "<script>
                                                                                 <tr>
                                                                                     <td><label for="project">Project:</label></td>
                                                                                     <td>
-                                                                                        <span id="projectText"><?php echo $array['project']; ?></span>
+                                                                                        <span id="projectText"><?php echo hrms_e($array['project']); ?></span>
                                                                                         <select name="project" id="project" disabled class="form-select" style="display:none;">
                                                                                             <option disabled selected>Select Project</option>
                                                                                             <?php
@@ -2365,7 +2216,13 @@ echo "<script>
             // Handle all inputs/selects/textareas (skip hidden inputs)
             const inputs = section.querySelectorAll('input, select, textarea');
             inputs.forEach(input => {
-                if (input.type === 'hidden') return;
+                // Hidden fallback of an admin checkbox: only sent while its card is being edited
+                if (input.type === 'hidden') {
+                    if (input.classList.contains('cb-fallback')) input.disabled = !toEdit;
+                    return;
+                }
+                // Supporting-document confirmations are shown only when the related field changes (see hrmsDocConfirm)
+                if (input.classList.contains('doc-confirm')) return;
 
                 // Checkbox special handling: show/hide its container if present
                 if (input.type === 'checkbox') {
@@ -2421,39 +2278,39 @@ echo "<script>
             if (editIcon) editIcon.style.display = toEdit ? 'none' : 'inline';
             if (saveIcon) saveIcon.style.display = toEdit ? 'inline' : 'none';
 
-            // Generic function for checkbox sections
-            function toggleCheckboxSection(containerId, checkboxId) {
-                const container = section.querySelector(containerId);
-                const checkbox = section.querySelector(checkboxId);
+            // Supporting-document confirmations follow the field values
+            if (window.hrmsDocConfirm) window.hrmsDocConfirm.refresh();
+        }
 
-                if (container && checkbox) {
-                    const formCheck = checkbox.closest('.form-check');
-
-                    // Always show the container when toggling edit
-                    container.style.display = 'block';
-
-                    if (inEditMode) {
-                        // Switch to edit mode → enable + show checkbox + label
-                        if (formCheck) formCheck.style.display = 'block';
-                        checkbox.disabled = false;
-                        checkbox.style.display = 'inline';
-                    } else {
-                        // Switch back to view mode → disable + hide checkbox
-                        if (formCheck) formCheck.style.display = 'none';
-                        checkbox.disabled = true;
-                        checkbox.style.display = 'none';
-                    }
-                }
-            }
-
-            // Apply to all three sections
-            toggleCheckboxSection('#upload_marksheet', '#markSheetCheckbox');
-            toggleCheckboxSection('#workexperienceDocumentSection', '#workexperienceDocumentCheckbox');
-            toggleCheckboxSection('#casteCertificateSection', '#casteCertificateCheckbox');
+        // Checks the browser can't express with patterns (same rules as the server)
+        function hrmsCrossChecks() {
+            const v = id => { const el = document.getElementById(id); return el && !el.disabled ? el.value.trim() : null; };
+            const val = id => { const el = document.getElementById(id); return el ? el.value.trim() : ''; };
+            const errs = [];
+            const phone = val('phone');
+            if (v('alt_phone') && v('alt_phone') === phone) errs.push('Telephone Number (Alt) must be different from your main number.');
+            if (v('alt_email') && v('alt_email').toLowerCase() === val('email').toLowerCase()) errs.push('Email Address (Alt) must be different from your main email.');
+            [1, 2].forEach(i => {
+                const p = v('contact_person' + i), n = v('emergency_contact' + i);
+                if (p === null && n === null) return;
+                if (p && !n) errs.push('Please enter Emergency Contact Number ' + i + '.');
+                if (n && !p) errs.push('Please enter the name of Emergency Contact Person ' + i + '.');
+                if (n && n === phone) errs.push('Emergency Contact Number ' + i + ' cannot be your own number.');
+            });
+            if (v('emergency_contact1') && v('emergency_contact1') === v('emergency_contact2')) errs.push('The two emergency contact numbers are the same.');
+            return errs;
         }
 
         function saveChanges() {
-            document.getElementById('signup').submit();
+            const form = document.getElementById('signup');
+            if (form.dataset.saving) return;                       // ignore double clicks
+            if (window.hrmsDocConfirm) window.hrmsDocConfirm.refresh();
+            if (!form.reportValidity()) return;                    // browser checks: patterns, required, email, lengths
+            const errs = hrmsCrossChecks();
+            if (errs.length) { alert('Please correct the following:\n\n- ' + errs.join('\n- ')); return; }
+            form.dataset.saving = '1';
+            document.querySelectorAll('.save-icon').forEach(i => { i.style.pointerEvents = 'none'; i.innerHTML = '<span class="spinner-border spinner-border-sm"></span>'; });
+            form.submit();
         }
     </script>
 
@@ -2705,29 +2562,46 @@ echo "<script>
         // Initial sync to ensure visibility consistency
         syncVisibility();
     </script>
-    <!-- JavaScript to handle dynamic visibility -->
+    <!-- Supporting-document confirmations: shown (and required) only when the related field is actually changed -->
     <script>
-        document.addEventListener('DOMContentLoaded', function() {
-            const casteSelect = document.getElementById('caste');
-            const casteCertificateRow = document.getElementById('casteCertificateRow');
-
-            if (casteSelect && casteCertificateRow) {
-                // Function to toggle visibility of caste certificate row
-                function toggleCasteCertificateRow() {
-                    if (casteSelect.value !== "General" && casteSelect.value !== "") {
-                        casteCertificateRow.style.display = 'table-row'; // Show the row
-                    } else {
-                        casteCertificateRow.style.display = 'none'; // Hide the row
-                    }
-                }
-
-                // Attach event listener to caste select
-                casteSelect.addEventListener('change', toggleCasteCertificateRow);
-
-                // Initial check on page load
-                toggleCasteCertificateRow();
+        window.hrmsDocConfirm = (function() {
+            const original = el => {
+                if (!el) return '';
+                if (el.tagName === 'SELECT') { const o = Array.from(el.options).filter(x => x.defaultSelected && !x.disabled).pop(); return o ? o.value : ''; }
+                return el.defaultValue;
+            };
+            const changed = id => { const el = document.getElementById(id); return !!el && !el.disabled && el.value.trim() !== original(el).trim(); };
+            const groups = [{
+                    box: 'casteCertificateRow', inner: 'casteCertificateSection', cb: 'casteCertificateCheckbox',
+                    need: () => { const c = document.getElementById('caste'); return changed('caste') && c && !['', 'General', 'Prefer not to disclose'].includes(c.value); }
+                },
+                { box: 'upload_marksheet', inner: null, cb: 'markSheetCheckbox', need: () => changed('eduq') || changed('mjorsub') },
+                { box: 'workexperienceDocumentSection', inner: null, cb: 'workexperienceDocumentCheckbox', need: () => changed('workexperience') }
+            ];
+            function refresh() {
+                groups.forEach(g => {
+                    const show = g.need();
+                    const box = document.getElementById(g.box), inner = g.inner && document.getElementById(g.inner), cb = document.getElementById(g.cb);
+                    if (!cb) return;
+                    if (box) box.style.display = show ? (box.tagName === 'TR' ? 'table-row' : 'block') : 'none';
+                    if (inner) inner.style.display = show ? 'block' : 'none';
+                    const fc = cb.closest('.form-check');
+                    if (fc) fc.style.display = show ? 'block' : 'none';
+                    cb.style.display = '';
+                    cb.disabled = !show;
+                    cb.required = show;
+                    if (!show) cb.checked = false;
+                });
             }
-        });
+            document.addEventListener('DOMContentLoaded', () => {
+                ['caste', 'eduq', 'mjorsub', 'workexperience'].forEach(id => {
+                    const el = document.getElementById(id);
+                    if (el) { el.addEventListener('change', refresh); el.addEventListener('input', refresh); }
+                });
+                refresh();
+            });
+            return { refresh };
+        })();
     </script>
     <script>
         // Tab URL handling
@@ -3145,9 +3019,11 @@ echo "<script>
             if (input) input.disabled = true;
             if (uploadBtn) uploadBtn.disabled = true;
             if (clearBtn) clearBtn.style.display = 'none';
+            const withdrawBtn = document.getElementById('withdrawPhotoBtn');
+            if (withdrawBtn) withdrawBtn.style.display = 'inline-block';
 
             if (status) {
-                status.innerHTML = '<span class="text-warning"><i class="bi bi-hourglass-split"></i> You already have a pending photo change request. Please wait for approval or rejection before uploading a new photo.</span>';
+                status.innerHTML = '<span class="text-warning"><i class="bi bi-hourglass-split"></i> Your new photo is waiting for Admin approval. Sent by mistake? Click Withdraw request.</span>';
             }
 
             // Optional: grey out the card header to reinforce the state
@@ -3175,6 +3051,7 @@ echo "<script>
             }
 
             const file = input.files[0];
+            if (!file) { resetPhotoInput(); return; }   // picker cancelled
 
             // Client-side validation
             const allowed = ['image/jpeg', 'image/jpg', 'image/png'];
@@ -3224,7 +3101,54 @@ echo "<script>
             clearBtn.style.display = 'none';
         }
 
-        function uploadProfilePhoto() {
+        // Ask before sending: shows the picked photo so nothing is submitted by mistake
+        function confirmPhotoUpload(previewSrc) {
+            return new Promise(resolve => {
+                let el = document.getElementById('photoConfirmModal');
+                if (!el) {
+                    el = document.createElement('div');
+                    el.className = 'modal fade';
+                    el.id = 'photoConfirmModal';
+                    el.tabIndex = -1;
+                    el.innerHTML = `<div class="modal-dialog modal-dialog-centered modal-sm"><div class="modal-content">
+                        <div class="modal-header"><h5 class="modal-title">Send this photo for approval?</h5><button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button></div>
+                        <div class="modal-body text-center">
+                            <img id="photoConfirmImg" alt="New photo" style="width:140px;height:140px;border-radius:50%;object-fit:cover;border:3px solid #e9ecef;">
+                            <p class="small text-muted mt-3 mb-0">An Admin will review it. Until then you can't upload another photo, but you can withdraw this request.</p>
+                        </div>
+                        <div class="modal-footer"><button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+                            <button type="button" class="btn btn-primary" id="photoConfirmYes"><i class="bi bi-cloud-upload"></i> Yes, send</button></div>
+                    </div></div>`;
+                    document.body.appendChild(el);
+                }
+                el.querySelector('#photoConfirmImg').src = previewSrc;
+                const modal = bootstrap.Modal.getOrCreateInstance(el);
+                let answered = false;
+                const yes = el.querySelector('#photoConfirmYes');
+                const onYes = () => { answered = true; modal.hide(); };
+                yes.addEventListener('click', onYes, { once: true });
+                el.addEventListener('hidden.bs.modal', () => { yes.removeEventListener('click', onYes); resolve(answered); }, { once: true });
+                modal.show();
+            });
+        }
+
+        function withdrawPhotoRequest() {
+            if (!confirm('Withdraw your pending photo request? Your current profile photo stays as it is.')) return;
+            const btn = document.getElementById('withdrawPhotoBtn');
+            const status = document.getElementById('photoUploadStatus');
+            btn.disabled = true;
+            const fd = new FormData();
+            fd.append('action', 'withdraw_raw_photo');
+            fetch('upload_profile_photo.php', { method: 'POST', body: fd })
+                .then(r => r.json())
+                .then(data => {
+                    if (data.success) { alert(data.message); location.reload(); }
+                    else { status.innerHTML = `<span class="text-danger"><i class="bi bi-x-circle"></i> ${escapeHtmlJs(data.message || 'Could not withdraw.')}</span>`; btn.disabled = false; }
+                })
+                .catch(() => { status.innerHTML = '<span class="text-danger"><i class="bi bi-x-circle"></i> Network error. Please try again.</span>'; btn.disabled = false; });
+        }
+
+        async function uploadProfilePhoto() {
             const input = document.getElementById('photoFileInput');
             const status = document.getElementById('photoUploadStatus');
             const btn = document.getElementById('uploadPhotoBtn');
@@ -3233,12 +3157,17 @@ echo "<script>
                 status.innerHTML = '<span class="text-danger"><i class="bi bi-exclamation-circle"></i> Please choose a file first.</span>';
                 return;
             }
+            if (btn.dataset.busy) return;
 
             const file = input.files[0];
+            if (!(await confirmPhotoUpload(document.getElementById('photoPreview').src))) {
+                status.innerHTML = '<span class="text-muted"><i class="bi bi-info-circle"></i> Not sent. You can choose another photo or click Clear.</span>';
+                return;
+            }
+            btn.dataset.busy = '1';
 
             const fd = new FormData();
             fd.append('action', 'upload_raw_photo');
-            fd.append('associatenumber', '<?php echo htmlspecialchars($search_id); ?>');
             fd.append('photo', file);
 
             // UI: loading state
@@ -3259,7 +3188,12 @@ echo "<script>
                         // After successful upload: hide preview + reset file input → clean page
                         setTimeout(() => {
                             resetPhotoInput();
-                            status.innerHTML = '<span class="text-success"><i class="bi bi-check-circle"></i> Photo uploaded successfully. Awaiting admin approval.</span>';
+                            input.disabled = true;
+                            btn.disabled = true;
+                            const w = document.getElementById('withdrawPhotoBtn');
+                            if (w) w.style.display = 'inline-block';
+                            if (Array.isArray(pendingFields)) pendingFields.push({ fieldname: 'raw_photo', status: 'Pending' });
+                            status.innerHTML = '<span class="text-success"><i class="bi bi-check-circle"></i> Photo sent. Awaiting Admin approval. Sent by mistake? Click Withdraw request.</span>';
                         }, 600);
                     } else {
                         status.innerHTML = `<span class="text-danger"><i class="bi bi-x-circle"></i> ${escapeHtmlJs(data.message || 'Upload failed.')}</span>`;
@@ -3279,6 +3213,7 @@ echo "<script>
                     // Always restore the button TEXT. The disabled state is handled
                     // per-branch above (disabled on success, enabled on error).
                     btn.innerHTML = originalBtnHtml;
+                    delete btn.dataset.busy;
                 });
         }
 
