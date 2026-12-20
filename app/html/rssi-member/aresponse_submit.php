@@ -4,6 +4,7 @@ require_once __DIR__ . "/../../bootstrap.php";
 include("../../util/login_util.php");
 include("../../util/email.php");
 include("../../util/drive.php");
+require_once __DIR__ . "/ipf_util.php";
 
 if (!isLoggedIn("aid")) {
     $_SESSION["login_redirect"] = $_SERVER["PHP_SELF"];
@@ -13,117 +14,69 @@ if (!isLoggedIn("aid")) {
 }
 
 validation();
-?>
-<?php
 
-if (@$_POST['form-type'] === "appraisee_response_update") {
-    $goalsheetid = $_POST['goalsheetid'];
-    $appraisee_associatenumber = $_POST['appraisee_associatenumber'];
-    $manager_associatenumber = $_POST['manager_associatenumber'];
-    $manager1_associatenumber = $_POST['manager1_associatenumber'];
-    $goalsheet_submitted_by = $associatenumber;
-    $goalsheet_submitted_on = date('Y-m-d H:i:s');
+/*
+ * Appraisee submits the self-assessment.
+ * Comments are saved continuously in appraisee_response_N by goalsheet_comment_api.php,
+ * so this handler only marks the goal sheet as submitted. It never writes appraisee_response_N
+ * (doing so would wipe the conversation threads).
+ */
+$goalsheetid = $_POST['goalsheetid'] ?? '';
+$cmdtuples = 0;
+$error = null;
 
-    // Initialize an array to store appraisee responses
-    $appraisee_responses = array();
-
-    // Collect the appraisee responses from $_POST and store them in the array
-    for ($i = 1; $i <= 20; $i++) {
-        $appraisee_responses[$i] = $_POST['appraisee_response_' . $i] ?? null;
-    }
-
-    // Prepare the SQL update query with placeholders
-    $sql = "UPDATE appraisee_response 
-            SET appraisee_response_complete = 'yes', 
-            goalsheet_submitted_by = '$goalsheet_submitted_by',
-            goalsheet_submitted_on = '$goalsheet_submitted_on',";
-
-    // Generate the SET clause of the query dynamically
-    for ($i = 1; $i <= 20; $i++) {
-        $sql .= "appraisee_response_$i = $" . $i;
-        if ($i !== 20) {
-            $sql .= ", ";
-        }
-    }
-
-    $sql .= " WHERE goalsheetid = $21";
-
-    // Prepare the statement
-    $stmt = pg_prepare($con, "update_query", $sql);
-
-    // Build the parameters array
-    $params = array_merge($appraisee_responses, array($goalsheetid));
-
-    // Execute the prepared statement with the parameters
-    $result = pg_execute($con, "update_query", $params);
-
-    if ($result) {
-        $cmdtuples = pg_affected_rows($result);
+if (($_POST['form-type'] ?? '') !== 'appraisee_response_update') {
+    $error = 'Invalid request.';
+} else {
+    $sheet = ipf_load_sheet($con, $goalsheetid);
+    if (!$sheet)                                                        $error = 'Goal sheet not found.';
+    elseif ($sheet['appraisee_associatenumber'] !== $associatenumber && !($role === 'Admin' && $filterstatus === 'Active')) $error = 'Only the appraisee (or Admin) can submit the self-assessment.';
+    elseif ($sheet['appraisee_response_complete'] === 'yes')           $error = 'The self-assessment has already been submitted.';
+    elseif ($sheet['ipf_process_closed_on'] !== null)                  $error = 'This goal sheet process is closed.';
+    elseif (date('Y-m-d') < date('Y-m-d', strtotime($sheet['effective_end_date'] . ' -30 days'))) {
+        $error = 'Submission opens on ' . date('F j, Y', strtotime($sheet['effective_end_date'] . ' -30 days')) . '.';
     } else {
-        echo "Error while executing the update query: " . pg_last_error($con);
+        $result = pg_query_params($con, "UPDATE appraisee_response
+                                         SET appraisee_response_complete = 'yes', goalsheet_submitted_by = $1, goalsheet_submitted_on = $2
+                                         WHERE goalsheetid = $3 AND COALESCE(appraisee_response_complete, '') <> 'yes' AND ipf_process_closed_on IS NULL",
+            [$associatenumber, date('Y-m-d H:i:s'), $goalsheetid]);
+        $cmdtuples = $result ? pg_affected_rows($result) : 0;
+        if ($cmdtuples !== 1) $error = 'The goal sheet could not be updated.';
     }
+}
 
-    $result_a = pg_query($con, "SELECT fullname,email
-FROM appraisee_response
-LEFT JOIN rssimyaccount_members ON rssimyaccount_members.associatenumber = appraisee_response.appraisee_associatenumber WHERE goalsheetid = '$goalsheetid'");
-    @$appraisee_name = pg_fetch_result($result_a, 0, 0);
-    @$appraisee_email = pg_fetch_result($result_a, 0, 1);
-
-
-    $result_m = pg_query($con, "SELECT fullname, email
-FROM appraisee_response
-LEFT JOIN rssimyaccount_members ON rssimyaccount_members.associatenumber = appraisee_response.manager_associatenumber WHERE goalsheetid = '$goalsheetid'");
-    @$manager_name = pg_fetch_result($result_m, 0, 0);
-    @$manager_email = pg_fetch_result($result_m, 0, 1);
-
-    $result_m = pg_query($con, "SELECT fullname, email
-FROM appraisee_response
-LEFT JOIN rssimyaccount_members ON rssimyaccount_members.associatenumber = appraisee_response.manager1_associatenumber WHERE goalsheetid = '$goalsheetid'");
-    @$manager1_name = pg_fetch_result($result_m, 0, 0);
-    @$manager1_email = pg_fetch_result($result_m, 0, 1);
-
-
-    $result_r = pg_query($con, "SELECT fullname, email
-FROM appraisee_response
-LEFT JOIN rssimyaccount_members ON rssimyaccount_members.associatenumber = appraisee_response.reviewer_associatenumber WHERE goalsheetid = '$goalsheetid'");
-    @$reviewer_name = pg_fetch_result($result_r, 0, 0);
-    @$reviewer_email = pg_fetch_result($result_r, 0, 1);
-
-
-    $result_appraisal_details = pg_query($con, "SELECT appraisaltype, appraisalyear, appraisee_associatenumber FROM appraisee_response WHERE goalsheetid = '$goalsheetid'");
-    @$appraisaltype = pg_fetch_result($result_appraisal_details, 0, 0);
-    @$appraisalyear = pg_fetch_result($result_appraisal_details, 0, 1);
-    @$appraisee_associatenumber = pg_fetch_result($result_appraisal_details, 0, 2); ?>
-
-<?php
-    if (@$cmdtuples == 1 && $manager1_email != "") {
+if ($cmdtuples === 1) {
+    $people = ipf_people($con, $sheet);
+    $manager1_email = $people['manager1']['email'];
+    if ($manager1_email != "") {
         sendEmail("goal_sheet_evaluation_request_manager1", array(
-            "goalsheetid" => $goalsheetid,
-            "appraisaltype" => @$appraisaltype,
-            "appraisalyear" => @$appraisalyear,
-            "appraisee_name" => @$appraisee_name,
-            "appraiseeemail" => @$appraisee_email,
-            "appraiseeid" => @$appraisee_associatenumber,
-            "manager1_name" => @$manager1_name,
+            "goalsheetid"    => $goalsheetid,
+            "appraisaltype"  => $sheet['appraisaltype'],
+            "appraisalyear"  => $sheet['appraisalyear'],
+            "appraisee_name" => $people['appraisee']['name'],
+            "appraiseeemail" => $people['appraisee']['email'],
+            "appraiseeid"    => $sheet['appraisee_associatenumber'],
+            "manager1_name"  => $people['manager1']['name'],
         ), $manager1_email);
     }
-    if (@$cmdtuples == 1) {
-        $emailTemplate = ($manager1_email != "") ? "goal_sheet_evaluation_request_cc" : "goal_sheet_evaluation_request_manager1";
+    $emailTemplate = ($manager1_email != "") ? "goal_sheet_evaluation_request_cc" : "goal_sheet_evaluation_request_manager1";
+    sendEmail($emailTemplate, array(
+        "goalsheetid"              => $goalsheetid,
+        "appraisaltype"            => $sheet['appraisaltype'],
+        "appraisalyear"            => $sheet['appraisalyear'],
+        "appraisee_name"           => $people['appraisee']['name'],
+        "appraiseeemail"           => $people['appraisee']['email'],
+        "appraiseeid"              => $sheet['appraisee_associatenumber'],
+        "manager_name"             => $people['manager']['name'],
+        "manager1_name"            => $people['manager1']['name'],
+        "manager1_email"           => $manager1_email,
+        "manager1_associatenumber" => $sheet['manager1_associatenumber'],
+    ), $people['manager']['email']);
+}
 
-        sendEmail($emailTemplate, array(
-            "goalsheetid" => $goalsheetid,
-            "appraisaltype" => @$appraisaltype,
-            "appraisalyear" => @$appraisalyear,
-            "appraisee_name" => @$appraisee_name,
-            "appraiseeemail" => @$appraisee_email,
-            "appraiseeid" => @$appraisee_associatenumber,
-            "manager_name" => @$manager_name,
-            "manager1_name" => @$manager1_name,
-            "manager1_email" => @$manager1_email,
-            "manager1_associatenumber" => @$manager1_associatenumber,
-        ), $manager_email);
-    }
-} ?>
+$h = fn($v) => htmlspecialchars((string)$v, ENT_QUOTES, 'UTF-8');
+$back = 'appraisee_response.php?goalsheetid=' . urlencode((string)$goalsheetid);
+?>
 
 <head>
     <!-- Google tag (gtag.js) -->
@@ -138,41 +91,32 @@ LEFT JOIN rssimyaccount_members ON rssimyaccount_members.associatenumber = appra
 
         gtag('config', 'AW-11316670180');
     </script>
-    <meta name="description" content="">
-    <meta name="author" content="">
     <meta charset="UTF-8">
-    <meta http-equiv="X-UA-Compatible" content="IE=Edge">
     <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
     <?php include 'includes/meta.php' ?>
-    
     <link rel="shortcut icon" href="../img/favicon.ico" type="image/x-icon" />
-    <!-- Bootstrap CSS -->
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/bootstrap/5.1.0/css/bootstrap.min.css">
-    <script src="https://kit.fontawesome.com/58c4cdb942.js" crossorigin="anonymous"></script>
 </head>
 
-<?php if (@$cmdtuples == 0) { ?>
-
+<?php if ($cmdtuples !== 1) { ?>
     <div class="container">
         <div class="alert alert-danger" role="alert">
             <h4 class="alert-heading">Error submitting Goal Sheet!</h4>
             <hr>
             <p>Unfortunately, there was an error submitting your goal sheet. Please try again later or contact support for assistance.</p>
-            <a href="appraisee_response.php?goalsheetid=<?php echo $goalsheetid ?>" class="btn btn-primary">Back to Goal Sheet</a>
+            <?php if ($error): ?><p><strong>Reason:</strong> <?= $h($error) ?></p><?php endif; ?>
+            <a href="<?= $h($back) ?>" class="btn btn-primary">Back to Goal Sheet</a>
         </div>
     </div>
-
-<?php } else if (@$cmdtuples == 1) { ?>
-
+<?php } else { ?>
     <div class="container">
         <div class="alert alert-success" role="alert">
             <h4 class="alert-heading">Goal Sheet has been submitted successfully!</h4>
             <hr>
-            <p>Your goal sheet has been submitted. The unique goal sheet ID is <?php echo $goalsheetid ?>.</p>
-            <a href="appraisee_response.php?goalsheetid=<?php echo $goalsheetid ?>" class="btn btn-primary">Back to Goal Sheet</a>
+            <p>Your goal sheet has been submitted. The unique goal sheet ID is <?= $h($goalsheetid) ?>.</p>
+            <a href="<?= $h($back) ?>" class="btn btn-primary">Back to Goal Sheet</a>
         </div>
     </div>
-
     <script>
         if (window.history.replaceState) {
             window.history.replaceState(null, null, window.location.href);

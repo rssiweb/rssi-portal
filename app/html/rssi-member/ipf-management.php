@@ -324,13 +324,17 @@ $person = fn($name, $id) => $id ? $h(trim(($name ?? '') . ' (' . $id . ')')) : '
                                     <tbody>
                                         <?php if ($resultArr): ?>
                                             <?php foreach ($resultArr as $array):
+                                                // Link to the page for the user's own role on this goal sheet
                                                 $roleBasedLink = '';
+                                                $gsParam = '?goalsheetid=' . urlencode($array['goalsheetid']);
                                                 if ($associatenumber == $array['appraisee_associatenumber']) {
-                                                    $roleBasedLink = 'reviewer_response.php?goalsheetid=' . urlencode($array['goalsheetid']);
+                                                    $roleBasedLink = 'appraisee_response.php' . $gsParam;
+                                                } elseif (!empty($array['manager1_associatenumber']) && $associatenumber == $array['manager1_associatenumber']) {
+                                                    $roleBasedLink = 'manager_response.php' . $gsParam;   // immediate manager
                                                 } elseif ($associatenumber == $array['manager_associatenumber']) {
-                                                    $roleBasedLink = 'manager_response.php?goalsheetid=' . urlencode($array['goalsheetid']);
+                                                    $roleBasedLink = 'manager_response.php' . $gsParam;
                                                 } elseif ($associatenumber == $array['reviewer_associatenumber']) {
-                                                    $roleBasedLink = 'reviewer_response.php?goalsheetid=' . urlencode($array['goalsheetid']);
+                                                    $roleBasedLink = 'reviewer_response.php' . $gsParam;
                                                 }
                                             ?>
                                                 <tr>

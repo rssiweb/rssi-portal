@@ -13,50 +13,34 @@ if (!isLoggedIn("aid")) {
 }
 
 validation();
-require_once __DIR__ . "/ipf_util.php"; // weights shown the same way as on the manager / reviewer pages
-?>
+require_once __DIR__ . "/ipf_util.php";
+require_once __DIR__ . "/goalsheet_thread.php";
 
-<?php
-// Retrieve student ID from form input
-@$goalsheetid = $_GET['goalsheetid'];
-// Query database for student information based on ID
+$goalsheetid = trim($_GET['goalsheetid'] ?? '');
+$array = $goalsheetid !== '' ? ipf_load_sheet($con, $goalsheetid) : null;
+$h = fn($v) => htmlspecialchars((string)$v, ENT_QUOTES, 'UTF-8');
 
-$result = pg_query($con, "SELECT * FROM appraisee_response WHERE goalsheetid = '$goalsheetid'");
-$resultArr = pg_fetch_all($result);
+$allowed = $array && ($array['appraisee_associatenumber'] == $associatenumber || ($role == 'Admin' && $filterstatus == 'Active'));
+if ($array) {
+    $people   = gt_people($con, $array);
+    $released = $array['reviewer_response_complete'] === 'yes';
+    $readOnly = $array['appraisee_response_complete'] === 'yes' || $array['ipf_process_closed_on'] !== null || $filterstatus != 'Active';
+    // Submission opens 30 days before the effective end date (unchanged)
+    $currentDate = date('Y-m-d');
+    $enableDate  = date('Y-m-d', strtotime($array['effective_end_date'] . ' -30 days'));
+    // The appraisee submits; Admin (Active) can also submit on their behalf, as before
+    $mayUseSubmit = $array['appraisee_associatenumber'] == $associatenumber || ($role == 'Admin' && $filterstatus == 'Active');
+    $canSubmit    = !$readOnly && $mayUseSubmit && $currentDate >= $enableDate;
 
-$result_a = pg_query($con, "SELECT fullname,email
-FROM appraisee_response
-LEFT JOIN rssimyaccount_members ON rssimyaccount_members.associatenumber = appraisee_response.appraisee_associatenumber WHERE goalsheetid = '$goalsheetid'");
-@$appraisee_name = pg_fetch_result($result_a, 0, 0);
-@$appraisee_email = pg_fetch_result($result_a, 0, 1);
-
-$result_m1 = pg_query($con, "SELECT fullname, email
-FROM appraisee_response
-LEFT JOIN rssimyaccount_members ON rssimyaccount_members.associatenumber = appraisee_response.manager1_associatenumber WHERE goalsheetid = '$goalsheetid'");
-@$manager1_name = pg_fetch_result($result_m1, 0, 0);
-@$manager1_email = pg_fetch_result($result_m1, 0, 1);
-
-$result_m = pg_query($con, "SELECT fullname, email
-FROM appraisee_response
-LEFT JOIN rssimyaccount_members ON rssimyaccount_members.associatenumber = appraisee_response.manager_associatenumber WHERE goalsheetid = '$goalsheetid'");
-@$manager_name = pg_fetch_result($result_m, 0, 0);
-@$manager_email = pg_fetch_result($result_m, 0, 1);
-
-
-$result_r = pg_query($con, "SELECT fullname, email
-FROM appraisee_response
-LEFT JOIN rssimyaccount_members ON rssimyaccount_members.associatenumber = appraisee_response.reviewer_associatenumber WHERE goalsheetid = '$goalsheetid'");
-@$reviewer_name = pg_fetch_result($result_r, 0, 0);
-@$reviewer_email = pg_fetch_result($result_r, 0, 1);
-
-
-
-if (!$result) {
-    echo "An error occurred.\n";
-    exit;
+    // Unlock request button (unchanged logic)
+    $enableUnlock = ($array['appraisee_response_complete'] === 'yes' && $array['manager_evaluation_complete'] === null
+        && $array['ipf_response'] === null && $array['unlock_request'] === null);
+    // Shown in the bottom bar after submission, until the manager completes the evaluation
+    $showUnlockBar = $mayUseSubmit && $array['appraisee_response_complete'] === 'yes' && $array['manager_evaluation_complete'] === null
+        && $array['ipf_response'] === null && $array['ipf_process_closed_on'] === null;
+    $submittedOn = !empty($array['goalsheet_submitted_on']) ? date('j M Y, g:i A', strtotime($array['goalsheet_submitted_on'])) : '';
 }
 ?>
-
 <!DOCTYPE html>
 <html>
 
@@ -79,53 +63,16 @@ if (!$result) {
     <meta http-equiv="X-UA-Compatible" content="IE=Edge">
     <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
     <?php include 'includes/meta.php' ?>
-
     <link rel="shortcut icon" href="../img/favicon.ico" type="image/x-icon" />
-    <!-- Bootstrap CSS -->
-    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/bootstrap/5.1.0/css/bootstrap.min.css">
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.2.3/dist/css/bootstrap.min.css" rel="stylesheet" integrity="sha384-rbsA2VBKQhggwzxH7pPCaAqO46MgnOM80zW1RWuH61DGLwZJEdK2Kadq2F9CUG65" crossorigin="anonymous">
     <script src="https://kit.fontawesome.com/58c4cdb942.js" crossorigin="anonymous"></script>
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css">
-    <!-- Template Main CSS File -->
     <link href="../assets_new/css/style.css?v=1.1.0" rel="stylesheet">
     <style>
-        @media (max-width:767px) {
-
-            #cw,
-            #cw1 {
-                width: 100% !important;
-            }
-
-        }
-
-        #cw {
-            width: 15%;
-        }
-
-        #cw1 {
-            width: 30%;
-        }
-
-        .resizable-table th {
-            position: relative;
-            overflow: hidden;
-        }
-
-        .resizable-table th:after {
-            content: "";
-            position: absolute;
-            top: 0;
-            right: 0;
-            bottom: 0;
-            width: 10px;
-            /* Adjust the handle width as needed */
-            cursor: col-resize;
-            background-color: #f4f4f4;
-        }
-
-        .resizable-table th:last-child:after {
-            content: none;
-            /* Hide handle for the last column */
-        }
+        .gt-submitbar { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 1rem; background: #fff; border-top: 1px solid #e3e6ea; border-bottom: 1px solid #e3e6ea; padding: 1.1rem 1.5rem; margin-top: 1.5rem; position: sticky; bottom: 0; z-index: 5; box-shadow: 0 -2px 8px rgba(0,0,0,.04); }
+        .gt-submitbar .btn-submit { padding: .5rem 1.25rem; }
+        .gt-submitbar .btn-submit { border: 1.5px solid #f45b5b; color: #f45b5b; letter-spacing: .05em; }
+        .gt-submitbar .btn-submit:hover { background: #f45b5b; color: #fff; }
     </style>
 </head>
 
@@ -134,889 +81,169 @@ if (!$result) {
     <?php include 'inactive_session_expire_check.php'; ?>
 
     <main id="main" class="main">
-
         <div class="pagetitle">
             <h1><?php echo getPageTitle(); ?></h1>
             <?php echo generateDynamicBreadcrumb(); ?>
-        </div><!-- End Page Title -->
+        </div>
 
         <section class="section dashboard">
             <div class="row">
-
-                <!-- Reports -->
                 <div class="col-12">
                     <div class="card">
-
                         <div class="card-body">
                             <div class="container mt-5">
-                                <form method="GET" action="" id="searchForm">
-                                    <div class="form-group mb-3">
+                                <form method="GET" action="" id="searchForm" class="row g-2 align-items-end mb-4">
+                                    <div class="col-md-6">
                                         <label for="goalsheetid" class="form-label">Goal sheet ID:</label>
-                                        <input type="text" class="form-control" name="goalsheetid" Value="<?php echo @$_GET['goalsheetid'] ?>" placeholder="Goal sheet ID">
+                                        <input type="text" class="form-control" name="goalsheetid" id="goalsheetid" value="<?= $h($goalsheetid) ?>" placeholder="Goal sheet ID">
                                     </div>
-                                    <button type="submit" name="submit" class="btn btn-primary mb-3" id="searchBtn">
-                                        <span id="btnText">Search</span>
-                                        <span id="loadingIndicator" style="display: none;">Loading...</span>
-                                    </button>
+                                    <div class="col-auto"><button type="submit" class="btn btn-primary" id="searchBtn">Search</button></div>
                                 </form>
-                                <br>
-                                <h2 class="text-center mb-4" style="background-color:#CE1212; color:white; padding:10px;">Associate Appraisal
-                                    Form</h2>
 
-                                <?php if (sizeof($resultArr) > 0) { ?>
-                                    <?php foreach ($resultArr as $array) { ?>
-                                        <div class="row">
-                                            <div class="col-md-6">
-                                                <p>Unique Id: WB/2021/0282726 (NGO Darpan, NITI Aayog, Government of India)</p>
+                                <?php if (!$array && $goalsheetid === ''): ?>
+                                    <p>Please enter the Goal sheet ID.</p>
+                                <?php elseif (!$array): ?>
+                                    <p>We could not find any records matching the entered Goal sheet ID.</p>
+                                <?php elseif (!$allowed): ?>
+                                    <p>Oops! It looks like you're trying to access a goal sheet that doesn't belong to you.</p>
+                                <?php else: ?>
+                                    <?php
+                                    include 'feedforward_widget.php';
+                                    $viewer = gt_viewer_role($array, $associatenumber, $role);
+                                    $notice = '';
+                                    if ($array['appraisee_response_complete'] === 'yes' && !$released) {
+                                        $notice = 'You have submitted your self-assessment. Comments posted by your managers after your submission will be visible once the IPF is released.';
+                                    }
+                                    gt_render_workspace($con, $array, $viewer, $associatenumber, [
+                                        'rating'      => $released ? 'show' : 'hidden',
+                                        'ipf'         => $released ? (string)$array['ipf'] : '',
+                                        'status'      => gt_status($array),
+                                        'people'      => $people,
+                                        'notice'      => $notice,
+                                        'feedforward' => feedforwardButton($array['goalsheetid']),
+                                    ]);
+                                    ?>
+
+                                    <?php if (!$readOnly && $mayUseSubmit): ?>
+                                        <form method="post" name="a_response" id="a_response" class="gt-submitbar">
+                                            <input type="hidden" name="form-type" value="appraisee_response_update">
+                                            <input type="hidden" name="goalsheetid" value="<?= $h($array['goalsheetid']) ?>">
+                                            <input type="hidden" name="manager_associatenumber" value="<?= $h($array['manager_associatenumber']) ?>">
+                                            <input type="hidden" name="manager1_associatenumber" value="<?= $h($array['manager1_associatenumber']) ?>">
+                                            <input type="hidden" name="appraisee_associatenumber" value="<?= $h($array['appraisee_associatenumber']) ?>">
+                                            <div>
+                                                Want to submit your evaluation? Please note once submitted, you cannot go back to continuous feedback.
+                                                <div class="small text-muted mt-1">Your comments are saved as you post them. Submitting sends the goal sheet to your <?= !empty($array['manager1_associatenumber']) ? 'immediate manager' : 'manager' ?> for evaluation.</div>
+                                                <?php if (!$canSubmit): ?>
+                                                    <div class="small text-danger mt-1">Goal sheet submission opens on <?= $h(date('F j, Y', strtotime($enableDate))) ?>.
+                                                        <a href="#" data-bs-toggle="modal" data-bs-target="#popup">Know more</a></div>
+                                                <?php endif; ?>
                                             </div>
-                                            <div class="col-md-6 text-end">
-                                                <?php
-                                                // Check if appraisee_response_complete is 'yes', manager_evaluation_complete is null, ipf_response is null, and unlock_request is null
-                                                $enableButton = ($array['appraisee_response_complete'] === 'yes' &&
-                                                    $array['manager_evaluation_complete'] === null &&
-                                                    $array['ipf_response'] === null &&
-                                                    $array['unlock_request'] === null);
+                                            <button type="submit" id="submit2" class="btn btn-submit" <?= $canSubmit ? '' : 'disabled' ?>>SUBMIT EVALUATION</button>
+                                        </form>
 
-                                                // Check if unlock_request is not null
-                                                if ($array['unlock_request'] !== null) {
-                                                    // Update button text based on unlock_request value
-                                                    $buttonText = ($array['unlock_request'] === 'yes') ? 'Unlock Request Sent' : 'Error Sending Request';
-                                                } else {
-                                                    // Use default button text if unlock_request is null
-                                                    $buttonText = 'Request Unlock';
-                                                }
-
-                                                // Check if manager_unlocked value is 'yes'
-                                                if ($array['manager_unlocked'] === 'yes') {
-                                                    // Update button text to indicate goal sheet is unlocked
-                                                    $buttonText = 'Goalsheet Unlocked';
-                                                }
-
-                                                echo '<form name="unlock_request" action="#" method="POST" style="display: -webkit-inline-box;">
-                                                    <input type="hidden" name="form-type" value="unlock_request">
-                                                    <input type="hidden" name="goalsheetid" value="' . $array['goalsheetid'] . '">             
-                                                    <button type="submit" id="submit3" class="btn btn-sm btn-warning" ' . ($enableButton ? '' : 'disabled') . '>
-                                                        ' . $buttonText . '
-                                                    </button>
-                                                </form>';
-                                                ?>
+                                        <div class="modal fade" id="popup" tabindex="-1" aria-labelledby="popupLabel" aria-hidden="true">
+                                            <div class="modal-dialog modal-dialog-centered">
+                                                <div class="modal-content">
+                                                    <div class="modal-header">
+                                                        <h5 class="modal-title" id="popupLabel">Goal Sheet Submission Opens Soon!</h5>
+                                                        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                                                    </div>
+                                                    <div class="modal-body">
+                                                        <p>You can submit your goal sheets starting <b><?= $h(date("F j, Y", strtotime($enableDate))) ?></b>.</p>
+                                                        <p>Keep the conversation going on each goal through the year: post updates, evidence and questions as comments. Don't let your hard work go unnoticed!</p>
+                                                    </div>
+                                                    <div class="modal-footer"><button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Close</button></div>
+                                                </div>
                                             </div>
                                         </div>
-                                        <hr>
-                                        <?php if ($array['appraisee_associatenumber'] == $associatenumber || ($role == 'Admin' && $filterstatus == 'Active')) { ?>
-                                            <form method="post" name="a_response" id="a_response">
+                                    <?php endif; ?>
 
-                                                <fieldset <?php echo (($array['appraisee_response_complete'] == "yes" || $array['ipf_process_closed_on'] != null) || $filterstatus != 'Active') ? "disabled" : ""; ?>>
+                                    <?php if ($showUnlockBar): ?>
+                                        <!-- After submission: unlock request lives where the submit button was -->
+                                        <form name="unlock_request" action="#" method="POST" class="gt-submitbar">
+                                            <input type="hidden" name="form-type" value="unlock_request">
+                                            <input type="hidden" name="goalsheetid" value="<?= $h($array['goalsheetid']) ?>">
+                                            <div style="flex: 1 1 320px;">
+                                                <i class="bi bi-check2-circle text-success"></i> Self-assessment submitted<?= $submittedOn ? ' on ' . $h($submittedOn) : '' ?>.
+                                                <?php if ($enableUnlock): ?>
+                                                    <div class="small text-muted mt-1">Need to change something? Ask your manager to unlock the goal sheet so you can edit and resubmit. You can do this once, before the manager evaluation is completed.</div>
+                                                <?php elseif ($array['unlock_request'] === 'yes' && $array['manager_unlocked'] === null): ?>
+                                                    <div class="small text-muted mt-1">Unlock request sent. Your manager will be able to unlock the goal sheet for you.</div>
+                                                <?php elseif ($array['manager_unlocked'] === 'yes'): ?>
+                                                    <div class="small text-muted mt-1">This goal sheet was already unlocked once, so it cannot be unlocked again.</div>
+                                                <?php endif; ?>
+                                            </div>
+                                            <?php if ($enableUnlock): ?>
+                                                <button type="submit" id="submit3" class="btn btn-outline-warning text-dark"><i class="bi bi-unlock"></i> Request unlock</button>
+                                            <?php elseif ($array['unlock_request'] === 'yes' && $array['manager_unlocked'] === null): ?>
+                                                <span class="badge bg-warning text-dark"><i class="bi bi-hourglass-split"></i> Unlock requested</span>
+                                            <?php endif; ?>
+                                        </form>
+                                    <?php endif; ?>
 
-                                                    <?php
-                                                    $status = '';
-
-                                                    if ($array['appraisee_response_complete'] == "" && $array['manager_evaluation_complete'] == "" && $array['reviewer_response_complete'] == "" && $array['ipf_process_closed_on'] == null) {
-                                                        $status = 'Self-assessment';
-                                                    } elseif ($array['appraisee_response_complete'] == "yes" && $array['manager_evaluation_complete'] == "" && $array['reviewer_response_complete'] == "" && $array['ipf_process_closed_on'] == null) {
-                                                        $status = 'Manager assessment in progress';
-                                                    } elseif ($array['appraisee_response_complete'] == "yes" && $array['manager_evaluation_complete'] == "yes" && $array['reviewer_response_complete'] == "" && $array['ipf_process_closed_on'] == null) {
-                                                        $status = 'Reviewer assessment in progress';
-                                                    } elseif ($array['appraisee_response_complete'] == "yes" && $array['manager_evaluation_complete'] == "yes" && $array['reviewer_response_complete'] == "yes" && $array['ipf_response'] == null) {
-                                                        $status = 'IPF released';
-                                                    } elseif ($array['ipf_response'] == 'accepted') {
-                                                        $status = 'IPF Accepted';
-                                                    } elseif ($array['ipf_response'] == 'rejected') {
-                                                        $status = 'IPF Rejected';
-                                                    } elseif (($array['appraisee_response_complete'] == "" || $array['appraisee_response_complete'] == "yes") && $array['manager_evaluation_complete'] == "" && $array['reviewer_response_complete'] == "" && $array['ipf_process_closed_on'] != null) {
-                                                        $status = 'Incomplete';
-                                                    }
-
-                                                    $badge_color = '';
-                                                    switch ($status) {
-                                                        case 'IPF Rejected':
-                                                        case 'Self-assessment':
-                                                            $badge_color = 'danger';
-                                                            break;
-                                                        case 'IPF Accepted':
-                                                        case 'IPF released':
-                                                            $badge_color = 'success';
-                                                            break;
-                                                        case 'Manager assessment in progress':
-                                                            $badge_color = 'warning';
-                                                            break;
-                                                        case 'Reviewer assessment in progress':
-                                                            $badge_color = 'primary';
-                                                            break;
-                                                        default:
-                                                            $badge_color = 'secondary';
-                                                            break;
-                                                    }
-
-                                                    echo '<span class="float-end badge bg-' . $badge_color . ' text-start">' . $status . '</span>';
-                                                    ?>
-
-                                                    <input type="hidden" name="form-type" value="appraisee_response_update">
-                                                    <input type="hidden" name="goalsheetid" Value="<?php echo $array['goalsheetid'] ?>" readonly>
-                                                    <input type="hidden" name="manager_associatenumber" Value="<?php echo $array['manager_associatenumber'] ?>" readonly>
-                                                    <input type="hidden" name="manager1_associatenumber" Value="<?php echo $array['manager1_associatenumber'] ?>" readonly>
-                                                    <input type="hidden" name="appraisee_associatenumber" Value="<?php echo $array['appraisee_associatenumber'] ?>" readonly>
-                                                    <table class="table">
-                                                        <tr>
-                                                            <td>
-                                                                <label for="appraisee_associate_number" class="form-label">Appraisee:</label>
-                                                                &nbsp;
-                                                                <?php echo $appraisee_name ?> (
-                                                                <?php echo $array['appraisee_associatenumber'] ?>)
-                                                            </td>
-                                                            <td>
-                                                                <label for="role" class="form-label">Role:</label>
-                                                                &nbsp;
-                                                                <?php echo $array['role'] ?>
-                                                            </td>
-                                                        </tr>
-                                                        <tr>
-                                                            <td>
-                                                                <?php if (!empty($manager1_name)) : ?>
-                                                                    <label for="manager1_associate_number" class="form-label">Immediate Manager:</label>
-                                                                    &nbsp;
-                                                                    <?php echo $manager1_name ?> (
-                                                                    <?php echo $array['manager1_associatenumber'] ?>)<br>
-                                                                <?php endif; ?>
-
-                                                                <label for="manager_associate_number" class="form-label">Manager:</label>
-                                                                &nbsp;
-                                                                <?php echo $manager_name ?> (
-                                                                <?php echo $array['manager_associatenumber'] ?>)
-                                                            </td>
-                                                            <td>
-                                                                <label for="appraisal_type" class="form-label">Appraisal Type:</label>
-                                                                <?php $effectiveStartDate = isset($array['effective_start_date']) ? date("d/m/Y", strtotime($array['effective_start_date'])) : null;
-                                                                $effectiveEndDate = isset($array['effective_end_date']) ? date("d/m/Y", strtotime($array['effective_end_date'])) : null; ?>
-                                                                <?php echo ($effectiveStartDate ? $effectiveStartDate : '') . ($effectiveStartDate && $effectiveEndDate ? ' - ' : '') . ($effectiveEndDate ? $effectiveEndDate : ''); ?>
-                                                                <?php echo $array['appraisaltype'] ?>&nbsp;
-                                                                <?php echo $array['appraisalyear'] ?>
-                                                            </td>
-                                                        </tr>
-
-                                                        <tr>
-                                                            <td>
-                                                                <label for="reviewer_associate_number" class="form-label">Reviewer:</label>
-                                                                &nbsp;
-                                                                <?php echo $reviewer_name ?> (
-                                                                <?php echo $array['reviewer_associatenumber'] ?>)
-                                                            </td>
-                                                            <td>
-                                                                <label for="appraisal_year" class="form-label">IPF:</label>
-                                                                <?php echo ($array['reviewer_response_complete'] == "yes") ? $array['ipf'] : "" ?>
-                                                            </td>
-                                                            </td>
-                                                        </tr>
-                                                    </table>
-                                                    <h2>Goals</h2>
-                                                    <p>Scoping & planning (Operational efficiency, Individual contribution, Gearing up for future,
-                                                        Student centricity, Audits & Compliance)</p>
-                                                    <?php echo ($array['reviewer_response_complete'] == "yes") ? "<p>Rating Scale: 5- Very Satisfied, 4- Satisfied, 3- Neutral, 2- Unsatisfied, 1- Very Unsatisfied</p>" : "" ?>
-                                                    <p class="small text-muted"><strong>Weight</strong> (1&ndash;5) shows how important each goal or attribute is: items with a higher weight count more towards your IPF. IPF = &Sigma;(rating &times; weight) &divide; &Sigma;(weight).</p>
-                                                    <div class="float-end mb-3"><?php include 'feedforward_widget.php'; ?>
-                                                        <?php echo feedforwardButton($array['goalsheetid']); ?></div>
-                                                    <table class="table table-bordered resizable-table">
-                                                        <thead>
-                                                            <tr>
-                                                                <th scope="col" id="cw">Parameter</th>
-                                                                <th scope="col" id="cw">Expectation</th>
-                                                                <th scope="col" title="How much this item counts in the IPF">Weight</th>
-                                                                <th scope="col">Appraisee Response</th>
-                                                                <th scope="col">Rating Obtained</th>
-                                                                <th scope="col">Manager Remarks</th>
-                                                            </tr>
-                                                        </thead>
-                                                        <tbody>
-                                                            <tr>
-                                                                <td id="parameter_1">
-                                                                    <?php echo $array['parameter_1'] ?>
-                                                                </td>
-                                                                <td>
-                                                                    <?php echo $array['expectation_1'] ?>
-                                                                </td>
-                                                                <td class="text-center"><?php echo ipf_slot_used($array, 1) ? ipf_weight($array['max_rating_1']) : '' ?></td>
-                                                                <td><textarea name="appraisee_response_1" id="appraisee_response_1"><?php echo $array['appraisee_response_1'] ?></textarea>
-                                                                </td>
-                                                                <td>
-                                                                    <?php echo ($array['reviewer_response_complete'] == "yes") ? $array['rating_obtained_1'] : "" ?>
-                                                                </td>
-                                                                <td>
-                                                                    <?php echo ($array['reviewer_response_complete'] == "yes") ? $array['manager_remarks_1'] : "" ?>
-                                                                </td>
-                                                            </tr>
-                                                            <tr>
-                                                                <td id="parameter_2">
-                                                                    <?php echo $array['parameter_2'] ?>
-                                                                </td>
-                                                                <td>
-                                                                    <?php echo $array['expectation_2'] ?>
-                                                                </td>
-                                                                <td class="text-center"><?php echo ipf_slot_used($array, 2) ? ipf_weight($array['max_rating_2']) : '' ?></td>
-                                                                <td><textarea name="appraisee_response_2" id="appraisee_response_2"><?php echo $array['appraisee_response_2'] ?></textarea>
-                                                                </td>
-                                                                <td>
-                                                                    <?php echo ($array['reviewer_response_complete'] == "yes") ? $array['rating_obtained_2'] : "" ?>
-                                                                </td>
-                                                                <td>
-                                                                    <?php echo ($array['reviewer_response_complete'] == "yes") ? $array['manager_remarks_2'] : "" ?>
-                                                                </td>
-                                                            </tr>
-                                                            <tr>
-                                                                <td id="parameter_3">
-                                                                    <?php echo $array['parameter_3'] ?>
-                                                                </td>
-                                                                <td>
-                                                                    <?php echo $array['expectation_3'] ?>
-                                                                </td>
-                                                                <td class="text-center"><?php echo ipf_slot_used($array, 3) ? ipf_weight($array['max_rating_3']) : '' ?></td>
-                                                                <td><textarea name="appraisee_response_3" id="appraisee_response_3"><?php echo $array['appraisee_response_3'] ?></textarea>
-                                                                </td>
-                                                                <td>
-                                                                    <?php echo ($array['reviewer_response_complete'] == "yes") ? $array['rating_obtained_3'] : "" ?>
-                                                                </td>
-                                                                <td>
-                                                                    <?php echo ($array['reviewer_response_complete'] == "yes") ? $array['manager_remarks_3'] : "" ?>
-                                                                </td>
-                                                            </tr>
-                                                            <tr>
-                                                                <td id="parameter_4">
-                                                                    <?php echo $array['parameter_4'] ?>
-                                                                </td>
-                                                                <td>
-                                                                    <?php echo $array['expectation_4'] ?>
-                                                                </td>
-                                                                <td class="text-center"><?php echo ipf_slot_used($array, 4) ? ipf_weight($array['max_rating_4']) : '' ?></td>
-                                                                <td><textarea name="appraisee_response_4" id="appraisee_response_4"><?php echo $array['appraisee_response_4'] ?></textarea>
-                                                                </td>
-                                                                <td>
-                                                                    <?php echo ($array['reviewer_response_complete'] == "yes") ? $array['rating_obtained_4'] : "" ?>
-                                                                </td>
-                                                                <td>
-                                                                    <?php echo ($array['reviewer_response_complete'] == "yes") ? $array['manager_remarks_4'] : "" ?>
-                                                                </td>
-                                                            </tr>
-                                                            <tr>
-                                                                <td id="parameter_5">
-                                                                    <?php echo $array['parameter_5'] ?>
-                                                                </td>
-                                                                <td>
-                                                                    <?php echo $array['expectation_5'] ?>
-                                                                </td>
-                                                                <td class="text-center"><?php echo ipf_slot_used($array, 5) ? ipf_weight($array['max_rating_5']) : '' ?></td>
-                                                                <td><textarea name="appraisee_response_5" id="appraisee_response_5"><?php echo $array['appraisee_response_5'] ?></textarea>
-                                                                </td>
-                                                                <td>
-                                                                    <?php echo ($array['reviewer_response_complete'] == "yes") ? $array['rating_obtained_5'] : "" ?>
-                                                                </td>
-                                                                <td>
-                                                                    <?php echo ($array['reviewer_response_complete'] == "yes") ? $array['manager_remarks_5'] : "" ?>
-                                                                </td>
-                                                            </tr>
-                                                            <tr>
-                                                                <td id="parameter_6">
-                                                                    <?php echo $array['parameter_6'] ?>
-                                                                </td>
-                                                                <td>
-                                                                    <?php echo $array['expectation_6'] ?>
-                                                                </td>
-                                                                <td class="text-center"><?php echo ipf_slot_used($array, 6) ? ipf_weight($array['max_rating_6']) : '' ?></td>
-                                                                <td><textarea name="appraisee_response_6" id="appraisee_response_6"><?php echo $array['appraisee_response_6'] ?></textarea>
-                                                                </td>
-                                                                <td>
-                                                                    <?php echo ($array['reviewer_response_complete'] == "yes") ? $array['rating_obtained_6'] : "" ?>
-                                                                </td>
-                                                                <td>
-                                                                    <?php echo ($array['reviewer_response_complete'] == "yes") ? $array['manager_remarks_6'] : "" ?>
-                                                                </td>
-                                                            </tr>
-                                                            <tr>
-                                                                <td id="parameter_7">
-                                                                    <?php echo $array['parameter_7'] ?>
-                                                                </td>
-                                                                <td>
-                                                                    <?php echo $array['expectation_7'] ?>
-                                                                </td>
-                                                                <td class="text-center"><?php echo ipf_slot_used($array, 7) ? ipf_weight($array['max_rating_7']) : '' ?></td>
-                                                                <td><textarea name="appraisee_response_7" id="appraisee_response_7"><?php echo $array['appraisee_response_7'] ?></textarea>
-                                                                </td>
-                                                                <td>
-                                                                    <?php echo ($array['reviewer_response_complete'] == "yes") ? $array['rating_obtained_7'] : "" ?>
-                                                                </td>
-                                                                <td>
-                                                                    <?php echo ($array['reviewer_response_complete'] == "yes") ? $array['manager_remarks_7'] : "" ?>
-                                                                </td>
-                                                            </tr>
-                                                            <tr>
-                                                                <td id="parameter_8">
-                                                                    <?php echo $array['parameter_8'] ?>
-                                                                </td>
-                                                                <td>
-                                                                    <?php echo $array['expectation_8'] ?>
-                                                                </td>
-                                                                <td class="text-center"><?php echo ipf_slot_used($array, 8) ? ipf_weight($array['max_rating_8']) : '' ?></td>
-                                                                <td><textarea name="appraisee_response_8" id="appraisee_response_8"><?php echo $array['appraisee_response_8'] ?></textarea>
-                                                                </td>
-                                                                <td>
-                                                                    <?php echo ($array['reviewer_response_complete'] == "yes") ? $array['rating_obtained_8'] : "" ?>
-                                                                </td>
-                                                                <td>
-                                                                    <?php echo ($array['reviewer_response_complete'] == "yes") ? $array['manager_remarks_8'] : "" ?>
-                                                                </td>
-                                                            </tr>
-                                                            <tr>
-                                                                <td id="parameter_9">
-                                                                    <?php echo $array['parameter_9'] ?>
-                                                                </td>
-                                                                <td>
-                                                                    <?php echo $array['expectation_9'] ?>
-                                                                </td>
-                                                                <td class="text-center"><?php echo ipf_slot_used($array, 9) ? ipf_weight($array['max_rating_9']) : '' ?></td>
-                                                                <td><textarea name="appraisee_response_9" id="appraisee_response_9"><?php echo $array['appraisee_response_9'] ?></textarea>
-                                                                </td>
-                                                                <td>
-                                                                    <?php echo ($array['reviewer_response_complete'] == "yes") ? $array['rating_obtained_9'] : "" ?>
-                                                                </td>
-                                                                <td>
-                                                                    <?php echo ($array['reviewer_response_complete'] == "yes") ? $array['manager_remarks_9'] : "" ?>
-                                                                </td>
-                                                            </tr>
-                                                            <tr>
-                                                                <td id="parameter_10">
-                                                                    <?php echo $array['parameter_10'] ?>
-                                                                </td>
-                                                                <td>
-                                                                    <?php echo $array['expectation_10'] ?>
-                                                                </td>
-                                                                <td class="text-center"><?php echo ipf_slot_used($array, 10) ? ipf_weight($array['max_rating_10']) : '' ?></td>
-                                                                <td><textarea name="appraisee_response_10" id="appraisee_response_10"><?php echo $array['appraisee_response_10'] ?></textarea>
-                                                                </td>
-                                                                <td>
-                                                                    <?php echo ($array['reviewer_response_complete'] == "yes") ? $array['rating_obtained_10'] : "" ?>
-                                                                </td>
-                                                                <td>
-                                                                    <?php echo ($array['reviewer_response_complete'] == "yes") ? $array['manager_remarks_10'] : "" ?>
-                                                                </td>
-                                                            </tr>
-                                                        </tbody>
-                                                    </table>
-
-                                                    <p>*SLA - Service level agreement, KPI - Key performance indicator</p>
-                                                    <h2>Attributes</h2>
-                                                    <p>Attributes are competencies essential for performing a role.</p>
-                                                    <table class="table table-bordered resizable-table">
-                                                        <thead>
-                                                            <tr>
-                                                                <th scope="col" id="cw">Parameter</th>
-                                                                <th scope="col" id="cw1">Expectation</th>
-                                                                <th scope="col" title="How much this item counts in the IPF">Weight</th>
-                                                                <th scope="col">Appraisee Response</th>
-                                                                <th scope="col">Rating Obtained</th>
-                                                                <th scope="col">Manager Remarks</th>
-                                                            </tr>
-                                                        </thead>
-                                                        <tbody>
-                                                            <tr>
-                                                                <td id="parameter_11">
-                                                                    <?php echo $array['parameter_11'] ?>
-                                                                </td>
-                                                                <td>
-                                                                    <?php echo $array['expectation_11'] ?>
-                                                                </td>
-                                                                <td class="text-center"><?php echo ipf_slot_used($array, 11) ? ipf_weight($array['max_rating_11']) : '' ?></td>
-                                                                <td><textarea name="appraisee_response_11" id="appraisee_response_11"><?php echo $array['appraisee_response_11'] ?></textarea>
-                                                                </td>
-                                                                <td>
-                                                                    <?php echo ($array['reviewer_response_complete'] == "yes") ? $array['rating_obtained_11'] : "" ?>
-                                                                </td>
-                                                                <td>
-                                                                    <?php echo ($array['reviewer_response_complete'] == "yes") ? $array['manager_remarks_11'] : "" ?>
-                                                                </td>
-                                                            </tr>
-                                                            <tr>
-                                                                <td id="parameter_12">
-                                                                    <?php echo $array['parameter_12'] ?>
-                                                                </td>
-                                                                <td>
-                                                                    <?php echo $array['expectation_12'] ?>
-                                                                </td>
-                                                                <td class="text-center"><?php echo ipf_slot_used($array, 12) ? ipf_weight($array['max_rating_12']) : '' ?></td>
-                                                                <td><textarea name="appraisee_response_12" id="appraisee_response_12"><?php echo $array['appraisee_response_12'] ?></textarea>
-                                                                </td>
-                                                                <td>
-                                                                    <?php echo ($array['reviewer_response_complete'] == "yes") ? $array['rating_obtained_12'] : "" ?>
-                                                                </td>
-                                                                <td>
-                                                                    <?php echo ($array['reviewer_response_complete'] == "yes") ? $array['manager_remarks_12'] : "" ?>
-                                                                </td>
-                                                            </tr>
-                                                            <tr>
-                                                                <td id="parameter_13">
-                                                                    <?php echo $array['parameter_13'] ?>
-                                                                </td>
-                                                                <td>
-                                                                    <?php echo $array['expectation_13'] ?>
-                                                                </td>
-                                                                <td class="text-center"><?php echo ipf_slot_used($array, 13) ? ipf_weight($array['max_rating_13']) : '' ?></td>
-                                                                <td><textarea name="appraisee_response_13" id="appraisee_response_13"><?php echo $array['appraisee_response_13'] ?></textarea>
-                                                                </td>
-                                                                <td>
-                                                                    <?php echo ($array['reviewer_response_complete'] == "yes") ? $array['rating_obtained_13'] : "" ?>
-                                                                </td>
-                                                                <td>
-                                                                    <?php echo ($array['reviewer_response_complete'] == "yes") ? $array['manager_remarks_13'] : "" ?>
-                                                                </td>
-                                                            </tr>
-                                                            <tr>
-                                                                <td id="parameter_14">
-                                                                    <?php echo $array['parameter_14'] ?>
-                                                                </td>
-                                                                <td>
-                                                                    <?php echo $array['expectation_14'] ?>
-                                                                </td>
-                                                                <td class="text-center"><?php echo ipf_slot_used($array, 14) ? ipf_weight($array['max_rating_14']) : '' ?></td>
-                                                                <td><textarea name="appraisee_response_14" id="appraisee_response_14"><?php echo $array['appraisee_response_14'] ?></textarea>
-                                                                </td>
-                                                                <td>
-                                                                    <?php echo ($array['reviewer_response_complete'] == "yes") ? $array['rating_obtained_14'] : "" ?>
-                                                                </td>
-                                                                <td>
-                                                                    <?php echo ($array['reviewer_response_complete'] == "yes") ? $array['manager_remarks_14'] : "" ?>
-                                                                </td>
-                                                            </tr>
-                                                            <tr>
-                                                                <td id="parameter_15">
-                                                                    <?php echo $array['parameter_15'] ?>
-                                                                </td>
-                                                                <td>
-                                                                    <?php echo $array['expectation_15'] ?>
-                                                                </td>
-                                                                <td class="text-center"><?php echo ipf_slot_used($array, 15) ? ipf_weight($array['max_rating_15']) : '' ?></td>
-                                                                <td><textarea name="appraisee_response_15" id="appraisee_response_15"><?php echo $array['appraisee_response_15'] ?></textarea>
-                                                                </td>
-                                                                <td>
-                                                                    <?php echo ($array['reviewer_response_complete'] == "yes") ? $array['rating_obtained_15'] : "" ?>
-                                                                </td>
-                                                                <td>
-                                                                    <?php echo ($array['reviewer_response_complete'] == "yes") ? $array['manager_remarks_15'] : "" ?>
-                                                                </td>
-                                                            </tr>
-                                                            <tr>
-                                                                <td id="parameter_16">
-                                                                    <?php echo $array['parameter_16'] ?>
-                                                                </td>
-                                                                <td>
-                                                                    <?php echo $array['expectation_16'] ?>
-                                                                </td>
-                                                                <td class="text-center"><?php echo ipf_slot_used($array, 16) ? ipf_weight($array['max_rating_16']) : '' ?></td>
-                                                                <td><textarea name="appraisee_response_16" id="appraisee_response_16"><?php echo $array['appraisee_response_16'] ?></textarea>
-                                                                </td>
-                                                                <td>
-                                                                    <?php echo ($array['reviewer_response_complete'] == "yes") ? $array['rating_obtained_16'] : "" ?>
-                                                                </td>
-                                                                <td>
-                                                                    <?php echo ($array['reviewer_response_complete'] == "yes") ? $array['manager_remarks_16'] : "" ?>
-                                                                </td>
-                                                            </tr>
-                                                            <tr>
-                                                                <td id="parameter_17">
-                                                                    <?php echo $array['parameter_17'] ?>
-                                                                </td>
-                                                                <td>
-                                                                    <?php echo $array['expectation_17'] ?>
-                                                                </td>
-                                                                <td class="text-center"><?php echo ipf_slot_used($array, 17) ? ipf_weight($array['max_rating_17']) : '' ?></td>
-                                                                <td><textarea name="appraisee_response_17" id="appraisee_response_17"><?php echo $array['appraisee_response_17'] ?></textarea>
-                                                                </td>
-                                                                <td>
-                                                                    <?php echo ($array['reviewer_response_complete'] == "yes") ? $array['rating_obtained_17'] : "" ?>
-                                                                </td>
-                                                                <td>
-                                                                    <?php echo ($array['reviewer_response_complete'] == "yes") ? $array['manager_remarks_17'] : "" ?>
-                                                                </td>
-                                                            </tr>
-                                                            <tr>
-                                                                <td id="parameter_18">
-                                                                    <?php echo $array['parameter_18'] ?>
-                                                                </td>
-                                                                <td>
-                                                                    <?php echo $array['expectation_18'] ?>
-                                                                </td>
-                                                                <td class="text-center"><?php echo ipf_slot_used($array, 18) ? ipf_weight($array['max_rating_18']) : '' ?></td>
-                                                                <td><textarea name="appraisee_response_18" id="appraisee_response_18"><?php echo $array['appraisee_response_18'] ?></textarea>
-                                                                </td>
-                                                                <td>
-                                                                    <?php echo ($array['reviewer_response_complete'] == "yes") ? $array['rating_obtained_18'] : "" ?>
-                                                                </td>
-                                                                <td>
-                                                                    <?php echo ($array['reviewer_response_complete'] == "yes") ? $array['manager_remarks_18'] : "" ?>
-                                                                </td>
-                                                            </tr>
-                                                            <tr>
-                                                                <td id="parameter_19">
-                                                                    <?php echo $array['parameter_19'] ?>
-                                                                </td>
-                                                                <td>
-                                                                    <?php echo $array['expectation_19'] ?>
-                                                                </td>
-                                                                <td class="text-center"><?php echo ipf_slot_used($array, 19) ? ipf_weight($array['max_rating_19']) : '' ?></td>
-                                                                <td><textarea name="appraisee_response_19" id="appraisee_response_19"><?php echo $array['appraisee_response_19'] ?></textarea>
-                                                                </td>
-                                                                <td>
-                                                                    <?php echo ($array['reviewer_response_complete'] == "yes") ? $array['rating_obtained_19'] : "" ?>
-                                                                </td>
-                                                                <td>
-                                                                    <?php echo ($array['reviewer_response_complete'] == "yes") ? $array['manager_remarks_19'] : "" ?>
-                                                                </td>
-                                                            </tr>
-                                                            <tr>
-                                                                <td id="parameter_20">
-                                                                    <?php echo $array['parameter_20'] ?>
-                                                                </td>
-                                                                <td>
-                                                                    <?php echo $array['expectation_20'] ?>
-                                                                </td>
-                                                                <td class="text-center"><?php echo ipf_slot_used($array, 20) ? ipf_weight($array['max_rating_20']) : '' ?></td>
-                                                                <td><textarea name="appraisee_response_20" id="appraisee_response_20"><?php echo $array['appraisee_response_20'] ?></textarea>
-                                                                </td>
-                                                                <td>
-                                                                    <?php echo ($array['reviewer_response_complete'] == "yes") ? $array['rating_obtained_20'] : "" ?>
-                                                                </td>
-                                                                <td>
-                                                                    <?php echo ($array['reviewer_response_complete'] == "yes") ? $array['manager_remarks_20'] : "" ?>
-                                                                </td>
-                                                            </tr>
-                                                        </tbody>
-                                                    </table>
-                                                    <button type="submit" id="submit1" class="btn btn-success">Save</button>
-                                                    <?php
-                                                    // Get the effective end date from your array
-                                                    $effectiveEndDate = $array['effective_end_date'];
-
-                                                    // Calculate the current date
-                                                    $currentDate = date('Y-m-d');
-
-                                                    // Calculate the date 30 days before the effective end date
-                                                    $enableDate = date('Y-m-d', strtotime($effectiveEndDate . ' -30 days'));
-
-                                                    // Output the values for debugging
-                                                    // echo "Effective End Date: " . $effectiveEndDate . "<br>";
-                                                    // echo "Current Date: " . $currentDate . "<br>";
-                                                    // echo "Enable Date: " . $enableDate . "<br>";
-                                                    ?>
-
-                                                    <!-- Your HTML content here -->
-
-                                                    <button type="submit" id="submit2" class="btn btn-primary">Submit</button>
-                                                    <br><br>
-                                                    <?php if ("<?php echo $currentDate; ?>" < "<?php echo $enableDate; ?>") { ?>
-                                                        <p>Goal Sheet Submission Opens Soon! To know more details <a href="#" data-bs-toggle="modal" data-bs-target="#popup">click here</a></p>
-                                                        <!-- Popup -->
-                                                        <div class="modal fade" id="popup" tabindex="-1" aria-labelledby="popupLabel" aria-hidden="true">
-                                                            <div class="modal-dialog modal-dialog-centered">
-                                                                <div class="modal-content">
-                                                                    <!-- Header -->
-                                                                    <div class="modal-header">
-                                                                        <h5 class="modal-title" id="popupLabel">Goal Sheet Submission Opens Soon!</h5>
-                                                                        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
-                                                                    </div>
-                                                                    <!-- Body -->
-                                                                    <div class="modal-body">
-                                                                        <p>You can submit your goal sheets starting <b>
-                                                                                <?php echo date("F j, Y", strtotime($enableDate)) ?>
-                                                                            </b>.</p>
-                                                                        <p>To ensure a complete and timely submission, we encourage you to proactively
-                                                                            maintain and update your goal sheet regularly. Don't let your hard work go
-                                                                            unnoticed!</p>
-
-                                                                    </div>
-                                                                    <!-- Footer -->
-                                                                    <div class="modal-footer">
-                                                                        <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Close</button>
-                                                                    </div>
-                                                                </div>
-                                                            </div>
-                                                        </div>
-                                                    <?php } ?>
-                                                    <hr>
-                                                    <div class="card">
-                                                        <div class="card-header">
-                                                            Goal Sheet Status
-                                                        </div>
-                                                        <ul class="list-group list-group-flush">
-                                                            <li class="list-group-item">
-                                                                <div class="row">
-                                                                    <div class="col-6">Created On:</div>
-                                                                    <div class="col-6">
-                                                                        <?php echo ($array['goalsheet_created_on'] !== null) ? date('d/m/y h:i:s a', strtotime($array['goalsheet_created_on'])) . ' by ' . $array['goalsheet_created_by'] : '' ?>
-                                                                    </div>
-                                                                </div>
-                                                            </li>
-                                                            <li class="list-group-item">
-                                                                <div class="row">
-                                                                    <div class="col-6">Submitted On:</div>
-                                                                    <div class="col-6">
-                                                                        <?php echo ($array['goalsheet_submitted_on'] !== null) ? date('d/m/y h:i:s a', strtotime($array['goalsheet_submitted_on'])) . ' by ' . $array['goalsheet_submitted_by'] : '' ?>
-                                                                    </div>
-                                                                </div>
-                                                            </li>
-                                                            <li class="list-group-item">
-                                                                <div class="row">
-                                                                    <div class="col-6">Evaluated On:</div>
-                                                                    <div class="col-6">
-                                                                        <?php echo ($array['goalsheet_evaluated1_on'] !== null) ? date('d/m/y h:i:s a', strtotime($array['goalsheet_evaluated1_on'])) . ' by ' . $array['goalsheet_evaluated1_by'] : '' ?>
-                                                                        <?php echo ($array['goalsheet_evaluated_on'] !== null) ? date('d/m/y h:i:s a', strtotime($array['goalsheet_evaluated_on'])) . ' by ' . $array['goalsheet_evaluated_by'] : '' ?>
-                                                                    </div>
-                                                                </div>
-                                                            </li>
-                                                            <li class="list-group-item">
-                                                                <div class="row">
-                                                                    <div class="col-6">Process Closed On:</div>
-                                                                    <div class="col-6">
-                                                                        <?php echo ($array['goalsheet_reviewed_on'] !== null) ? date('d/m/y h:i:s a', strtotime($array['goalsheet_reviewed_on'])) . ' by ' . $array['goalsheet_reviewed_by'] : '' ?>
-                                                                        <?php echo ($array['ipf_process_closed_on'] !== null) ? date('d/m/y h:i:s a', strtotime($array['ipf_process_closed_on'])) . ' by ' . $array['ipf_process_closed_by'] : '' ?>
-                                                                    </div>
-                                                                </div>
-                                                            </li>
-                                                        </ul>
-                                                    </div>
-                                                    <br><br>
-                                                </fieldset>
-                                            </form>
-                                        <?php } ?>
-                                    <?php } ?>
-                                    <?php if ($array['appraisee_associatenumber'] != $associatenumber && ($role != 'Admin' || $filterstatus != 'Active')) { ?>
-                                        <p>Oops! It looks like you're trying to access a goal sheet that doesn't belong to you.</p>
-                                    <?php } ?>
-                                <?php
-                                } else if ($goalsheetid == null) {
-                                ?>
-                                    <p>Please enter the Goal sheet ID.</p>
-                                <?php
-                                } else { ?>
-                                    <p>We could not find any records matching the entered Goal sheet ID.</p>
-                                <?php } ?>
+                                    <?php gt_render_status_card($array); ?>
+                                <?php endif; ?>
                             </div>
                         </div>
                     </div>
-                </div><!-- End Reports -->
+                </div>
             </div>
         </section>
+    </main>
 
-    </main><!-- End #main -->
-    <!-- Bootstrap Modal for Submission Progress -->
-    <div class="modal fade" id="submissionModal" tabindex="-1" aria-labelledby="submissionModalLabel" aria-hidden="true">
+    <!-- Submission progress -->
+    <div class="modal fade" id="submissionModal" tabindex="-1" aria-hidden="true">
         <div class="modal-dialog modal-dialog-centered">
             <div class="modal-content">
-                <div class="modal-body">
-                    <div class="text-center">
-                        <div class="spinner-border text-primary" role="status">
-                            <span class="visually-hidden">Loading...</span>
-                        </div>
-                        <p class="mt-3" id="loadingMessage">Submission in progress. Please do not close or reload this page.</p>
-                    </div>
+                <div class="modal-body text-center">
+                    <div class="spinner-border text-primary" role="status"><span class="visually-hidden">Loading...</span></div>
+                    <p class="mt-3">Submission in progress. Please do not close or reload this page.</p>
                 </div>
             </div>
         </div>
     </div>
     <a href="#" class="back-to-top d-flex align-items-center justify-content-center"><i class="bi bi-arrow-up-short"></i></a>
-    <!-- Bootstrap JS -->
 
-    <script src="https://code.jquery.com/jquery-3.5.1.slim.min.js"></script>
-    <script src="https://cdn.jsdelivr.net/npm/@popperjs/core@2.9.3/dist/umd/popper"></script>
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/bootstrap/5.1.0/js/bootstrap.min.js"></script>
-    <!-- Template Main JS File -->
+    <script src="https://code.jquery.com/jquery-3.7.1.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.2.3/dist/js/bootstrap.bundle.min.js" integrity="sha384-kenU1KFdBIe4zVF0s0G1M5b4hcpxyD9F7jL+jjXkk+Q2h455rYXK/7HAuoJl+0I4" crossorigin="anonymous"></script>
     <script src="../assets_new/js/main.js"></script>
-
-    <!-- Add this script in your HTML file -->
     <script>
-        document.addEventListener('DOMContentLoaded', function() {
-            // Get the submit button element
-            var submitButton = document.getElementById('submit2');
-
-            // Check if the current date is on or after 30 days before the effective end date
-            if ("<?php echo $currentDate; ?>" >= "<?php echo $enableDate; ?>") {
-                // Enable the submit button
-                submitButton.disabled = false;
-            } else {
-                // Disable the submit button
-                submitButton.disabled = true;
-            }
-        });
-    </script>
-    <script>
-        document.addEventListener('DOMContentLoaded', function() {
-            let isResizing = false;
-            let currentTh = null;
-            let startX = 0;
-            let startWidth = 0;
-
-            document.addEventListener('mousemove', function(e) {
-                if (!isResizing) return;
-
-                const mouseX = e.clientX;
-                const movementX = mouseX - startX;
-                const newWidth = startWidth + movementX;
-
-                currentTh.style.width = newWidth + 'px';
-                requestAnimationFrame(() => {
-                    updateTableWidth();
-                });
-            });
-
-            document.addEventListener('mouseup', function() {
-                isResizing = false;
-                currentTh = null;
-            });
-
-            const headers = document.querySelectorAll('.resizable-table th');
-
-            headers.forEach(th => {
-                th.addEventListener('mousedown', function(e) {
-                    isResizing = true;
-                    currentTh = th;
-                    startX = e.clientX;
-                    startWidth = currentTh.offsetWidth;
-                });
-            });
-
-            function updateTableWidth() {
-                const table = document.querySelector('.resizable-table');
-                const thArray = Array.from(table.querySelectorAll('th'));
-                const colWidths = thArray.map(th => th.offsetWidth);
-                thArray.forEach((th, index) => {
-                    th.style.width = colWidths[index] + 'px';
-                });
-            }
-        });
-    </script>
-    <script>
-        document.getElementById('searchForm').addEventListener('submit', function() {
-            // Display loading indicator in the button
-            document.getElementById('btnText').style.display = 'none';
-            document.getElementById('loadingIndicator').style.display = 'inline-block';
-            document.getElementById('searchBtn').setAttribute('disabled', 'disabled');
-
-            // You may want to use AJAX to submit the form and fetch results from the server.
-            // For demonstration purposes, I'll simulate a delay using setTimeout.
-            setTimeout(function() {
-                // Hide loading indicator and restore button text after a delay (replace this with your actual logic)
-                document.getElementById('btnText').style.display = 'inline-block';
-                document.getElementById('loadingIndicator').style.display = 'none';
-                document.getElementById('searchBtn').removeAttribute('disabled');
-            }, 2000); // 2000 milliseconds (2 seconds) delay, replace with your actual AJAX call
-        });
-    </script>
-    <script>
-        // Get all textarea elements in the form
-        const textareas = document.querySelectorAll('form textarea');
-
-        // Loop through each textarea element and add the "form-control" class
-        textareas.forEach(textarea => {
-            textarea.classList.add('form-control');
+        document.getElementById('searchForm').addEventListener('submit', () => {
+            const b = document.getElementById('searchBtn');
+            b.disabled = true; b.textContent = 'Loading...';
         });
 
-        // Get all select elements in the form
-        const selects = document.querySelectorAll('form select');
-
-        // Loop through each select element and add the "form-select" class
-        selects.forEach(select => {
-            select.classList.add('form-select');
-        });
-    </script>
-    <script>
-        $(document).ready(function() {
-            $('input[required], select[required], textarea[required]').each(function() {
-                $(this).closest('.form-group').find('label').append(' <span style="color: red">*</span>');
-            });
-        });
-    </script>
-    <script>
-        const scriptURL = 'payment-api.php';
-
-        // Add an event listener to the submit button with id "submit_gen_otp_associate"
-        document.getElementById("submit3").addEventListener("click", function(event) {
-            event.preventDefault(); // prevent default form submission
-
-            if (confirm('Are you sure you want to request the unlock of the Goalsheet?')) {
-                fetch(scriptURL, {
-                        method: 'POST',
-                        body: new FormData(document.forms['unlock_request'])
-                    })
-                    .then(response => response.text())
-                    .then(result => {
-                        if (result == 'success') {
-                            alert("The unlock request has been successfully submitted.")
-                            location.reload()
-                        } else {
-                            alert("Failed to send unlock request. Please try again later or contact support.")
-                        }
-                    })
-            } else {
+        // Unlock request (unchanged)
+        const unlockBtn = document.getElementById('submit3');
+        if (unlockBtn) unlockBtn.addEventListener('click', function(event) {
+            event.preventDefault();
+            if (!confirm('Are you sure you want to request the unlock of the Goalsheet?')) {
                 alert("Goalsheet unlock request cancelled.");
-                return false;
+                return;
             }
-        })
-    </script>
-    <script>
-        document.addEventListener('DOMContentLoaded', function() {
-            for (let i = 1; i <= 20; i++) {
-                const parameterCell = document.getElementById('parameter_' + i);
-                const remarksTextarea = document.getElementById('appraisee_response_' + i);
-
-                // Proceed only if elements exist
-                if (parameterCell && remarksTextarea) {
-                    const parameterValue = parameterCell.textContent.trim();
-
-                    // Disable fields if parameter cell is empty
-                    if (!parameterValue) {
-                        remarksTextarea.disabled = true;
-                    }
-                }
-            }
-        });
-    </script>
-    <script>
-        // Create modal instance
-        const submissionModal = new bootstrap.Modal(document.getElementById("submissionModal"), {
-            backdrop: 'static',
-            keyboard: false
+            fetch('payment-api.php', { method: 'POST', body: new FormData(document.forms['unlock_request']) })
+                .then(r => r.text())
+                .then(result => {
+                    if (result == 'success') { alert("The unlock request has been successfully submitted."); location.reload(); }
+                    else alert("Failed to send unlock request. Please try again later or contact support.");
+                });
         });
 
-        // Prevent Escape key from closing modal
-        document.addEventListener('keydown', function(event) {
-            if (event.key === 'Escape' && document.getElementById('submissionModal').classList.contains('show')) {
-                event.preventDefault();
-            }
-        });
-        // Get the form and submit button elements
-        var form = document.getElementById('a_response');
-        var submit1Button = document.getElementById('submit1');
-        var submit2Button = document.getElementById('submit2');
-
-        // Handle Save button
-        submit1Button.addEventListener('click', function() {
-            form.action = 'aresponse_save.php';
-            form.submit(); // optional if you're not using <button type="submit">
-        });
-
-        // Handle Submit button with confirmation
-        submit2Button.addEventListener('click', function(e) {
-            e.preventDefault(); // prevent default form submission
-
-            var confirmSubmit = confirm("Are you sure you want to submit the Goalsheet?\n\nPlease note:\n- Once submitted, you will not be able to modify it again.\n- If you wish to save your data without submitting, click 'Save'.\n\nClick 'OK' to submit or 'Cancel' to go back.");
-
-            if (confirmSubmit) {
-                // Disable the submit button
-                submit2Button.disabled = true;
-                submit2Button.innerHTML = '<span class="spinner-border spinner-border-sm" role="status" aria-hidden="true"></span> Submitting...';
-
-                // Show the submission progress modal
-                submissionModal.show();
-
-                // Set form action and submit
-                form.action = 'aresponse_submit.php';
-                form.submit(); // manually submit if user confirms
-            }
+        // Final submit (same handler as before)
+        const form = document.getElementById('a_response');
+        if (form) form.addEventListener('submit', function(e) {
+            e.preventDefault();
+            const typing = [...document.querySelectorAll('.gt-composer textarea')].some(t => t.value.trim() !== '');
+            const msg = (typing ? 'You have a comment that is typed but not posted. It will NOT be saved.\n\n' : '') +
+                "Are you sure you want to submit the Goalsheet?\n\nPlease note:\n- Once submitted, you will not be able to add or change comments.\n- Comments from your managers after this point will be visible when the IPF is released.\n\nClick 'OK' to submit or 'Cancel' to go back.";
+            if (!confirm(msg)) return;
+            const btn = document.getElementById('submit2');
+            btn.disabled = true;
+            btn.innerHTML = '<span class="spinner-border spinner-border-sm" role="status" aria-hidden="true"></span> Submitting...';
+            new bootstrap.Modal(document.getElementById('submissionModal'), { backdrop: 'static', keyboard: false }).show();
+            form.action = 'aresponse_submit.php';
+            form.submit();
         });
     </script>
 </body>

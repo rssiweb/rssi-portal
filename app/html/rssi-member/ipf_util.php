@@ -1,5 +1,4 @@
 <?php
-
 /**
  * Shared IPF logic for the manager evaluation pages
  * (manager_response.php, mresponse_save.php, mresponse_submit.php, m1response_submit.php).
@@ -112,19 +111,20 @@ if (!function_exists('ipf_weight')) {
     function ipf_save($con, $goalsheetid, array $post, array $ratings, $ipf, array $extraSet = [])
     {
         $params = [];
-        $p = function ($v) use (&$params) {
-            $params[] = $v;
-            return '$' . count($params);
-        };
+        $p = function ($v) use (&$params) { $params[] = $v; return '$' . count($params); };
         $set = [];
         foreach ($extraSet as $col => $val) $set[] = "$col = " . $p($val);
         for ($i = 1; $i <= 20; $i++) {
-            $set[] = "manager_remarks_$i = " . $p($post["manager_remarks_$i"] ?? null) . "::text";
+            // Only when the form sends remark boxes (the old table layout). The conversation layout keeps
+            // comments in appraisee_response_N, so old remarks are left untouched here.
+            if (array_key_exists("manager_remarks_$i", $post)) {
+                $set[] = "manager_remarks_$i = " . $p($post["manager_remarks_$i"]) . "::text";
+            }
             $set[] = "rating_obtained_$i = " . $p($ratings[$i]) . "::integer";
         }
         $set[] = "ipf = " . $p($ipf) . "::numeric";
         $sql = "UPDATE appraisee_response SET " . implode(', ', $set) . " WHERE goalsheetid = " . $p($goalsheetid)
-            . " AND ipf_process_closed_on IS NULL AND COALESCE(manager_evaluation_complete, '') <> 'yes'";
+             . " AND ipf_process_closed_on IS NULL AND COALESCE(manager_evaluation_complete, '') <> 'yes'";
         $res = pg_query_params($con, $sql, $params);
         if ($res === false) {
             error_log('[ipf_save] ' . pg_last_error($con));
@@ -137,14 +137,8 @@ if (!function_exists('ipf_weight')) {
     function ipf_people($con, $sheet)
     {
         $out = [];
-        foreach (
-            [
-                'appraisee' => 'appraisee_associatenumber',
-                'manager1' => 'manager1_associatenumber',
-                'manager' => 'manager_associatenumber',
-                'reviewer' => 'reviewer_associatenumber'
-            ] as $k => $col
-        ) {
+        foreach (['appraisee' => 'appraisee_associatenumber', 'manager1' => 'manager1_associatenumber',
+                  'manager' => 'manager_associatenumber', 'reviewer' => 'reviewer_associatenumber'] as $k => $col) {
             $out[$k] = ['name' => '', 'email' => '', 'id' => $sheet[$col] ?? null];
             if (empty($sheet[$col])) continue;
             $r = pg_query_params($con, "SELECT fullname, email FROM rssimyaccount_members WHERE associatenumber = $1", [$sheet[$col]]);
@@ -158,10 +152,9 @@ if (!function_exists('ipf_weight')) {
     {
         $h = fn($v) => htmlspecialchars((string)$v, ENT_QUOTES, 'UTF-8');
         $back = 'manager_response.php?goalsheetid=' . urlencode((string)$goalsheetid);
-?>
+        ?>
         <!DOCTYPE html>
         <html>
-
         <head>
             <meta charset="UTF-8">
             <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -169,7 +162,6 @@ if (!function_exists('ipf_weight')) {
             <link rel="shortcut icon" href="../img/favicon.ico" type="image/x-icon" />
             <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/bootstrap/5.1.0/css/bootstrap.min.css">
         </head>
-
         <body>
             <div class="container mt-4">
                 <div class="alert alert-<?= $ok ? 'success' : 'danger' ?>" role="alert">
@@ -186,8 +178,7 @@ if (!function_exists('ipf_weight')) {
                 </script>
             <?php endif; ?>
         </body>
-
         </html>
-<?php
+        <?php
     }
 }
