@@ -218,19 +218,67 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
         // Field groups (unchanged)
         $admin_only_fields = [
-            'doj', 'basebranch', 'depb', 'engagement', 'job_type', 'position', 'class', 'role', 'supervisor', 'filterstatus',
-            'salary', 'absconding', 'shift', 'effectivedate', 'remarks', 'scode', 'photo', 'security_deposit',
-            'is_paid_membership', 'mandatory_training_pending', 'project'
+            'doj',
+            'basebranch',
+            'depb',
+            'engagement',
+            'job_type',
+            'external_organisation',
+            'position',
+            'class',
+            'role',
+            'supervisor',
+            'filterstatus',
+            'salary',
+            'absconding',
+            'shift',
+            'effectivedate',
+            'remarks',
+            'scode',
+            'photo',
+            'security_deposit',
+            'is_paid_membership',
+            'mandatory_training_pending',
+            'project'
         ];
         $user_editable_fields = [
-            'workexperience', 'eduq', 'mjorsub', 'phone', 'alt_phone', 'email', 'alt_email', 'currentaddress', 'permanentaddress',
-            'panno', 'linkedin', 'religion', 'caste', 'father_name', 'mother_name', 'blood_group', 'emergency_contact1',
-            'emergency_contact2', 'contact_person1', 'contact_person2', 'college_name', 'enrollment_number'
+            'workexperience',
+            'eduq',
+            'mjorsub',
+            'phone',
+            'alt_phone',
+            'email',
+            'alt_email',
+            'currentaddress',
+            'permanentaddress',
+            'panno',
+            'linkedin',
+            'religion',
+            'caste',
+            'father_name',
+            'mother_name',
+            'blood_group',
+            'emergency_contact1',
+            'emergency_contact2',
+            'contact_person1',
+            'contact_person2',
+            'college_name',
+            'enrollment_number'
         ];
         $fields_requiring_approval = [
-            'workexperience', 'eduq', 'mjorsub', 'phone', 'alt_phone', 'email', 'alt_email', 'panno', 'raw_photo', 'college_name', 'enrollment_number'
+            'workexperience',
+            'eduq',
+            'mjorsub',
+            'phone',
+            'alt_phone',
+            'email',
+            'alt_email',
+            'panno',
+            'raw_photo',
+            'college_name',
+            'enrollment_number'
         ];
-        $history_tracked_fields = ['engagement', 'job_type', 'position', 'class', 'shift', 'grade'];
+        $history_tracked_fields = ['engagement', 'job_type', 'external_organisation', 'position', 'class', 'shift', 'grade'];
 
         // ---- 1. Collect the posted values that really changed ----
         $changes = [];   // field => new value (null = clear)
@@ -249,6 +297,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             if ($current_value === '') $current_value = null;
             if ((string)$new_value === (string)$current_value && ($new_value === null) === ($current_value === null)) continue;
             $changes[$field] = $new_value;
+        }
+
+        // External Associate: the organisation name belongs only to that job type
+        $jobTypeAfter = array_key_exists('job_type', $changes) ? $changes['job_type'] : ($current_data['job_type'] ?? null);
+        if ($jobTypeAfter !== 'External Associate') {
+            if (array_key_exists('job_type', $changes) && !empty($current_data['external_organisation'])) {
+                $changes['external_organisation'] = null;          // job type changed away from External: clear it
+            } elseif (array_key_exists('external_organisation', $changes)) {
+                unset($changes['external_organisation']);          // not external: nothing to save
+            }
         }
 
         // ---- 2. Who may change what ----
@@ -287,6 +345,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             if ($msg = hrms_validate_field($field, $value, $ctx)) $errors[] = $msg;
         }
         $finalValues = array_merge($current_data, $changes);
+        // Checked only when the job type or organisation is being changed, so older records don't block other edits
+        if ((array_key_exists('job_type', $changes) || array_key_exists('external_organisation', $changes))
+            && ($finalValues['job_type'] ?? '') === 'External Associate'
+            && trim((string)($finalValues['external_organisation'] ?? '')) === '') {
+            $errors[] = 'External Organisation Name is required for an External Associate.';
+        }
         $errors = array_merge($errors, hrms_validate_pairs($finalValues, array_keys($changes)));
         if ($errors) {
             $hrmsAlertBack("Please correct the following and try again:\n\n- " . implode("\n- ", $errors));
@@ -299,8 +363,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         if (array_key_exists('workexperience', $changes) && !isset($_POST['workexperienceDocumentCheckbox'])) {
             $hrmsAlertBack('Please confirm that you have uploaded the supporting document for Relevant Previous Experience by checking the checkbox.');
         }
-        if (array_key_exists('caste', $changes) && $changes['caste'] !== null && strtolower($changes['caste']) !== 'general'
-            && $changes['caste'] !== 'Prefer not to disclose' && !isset($_POST['casteCertificateCheckbox'])) {
+        if (
+            array_key_exists('caste', $changes) && $changes['caste'] !== null && strtolower($changes['caste']) !== 'general'
+            && $changes['caste'] !== 'Prefer not to disclose' && !isset($_POST['casteCertificateCheckbox'])
+        ) {
             $hrmsAlertBack('If you have selected a caste other than General, please confirm that you have uploaded a valid caste certificate by checking the checkbox.');
         }
 
@@ -350,8 +416,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             if ($effectiveFrom && !preg_match('/^\d{4}-\d{2}-\d{2}$/', $effectiveFrom)) $effectiveFrom = null;
             foreach ($history_tracked_fields as $tracked_field) {
                 if (array_key_exists($tracked_field, $update_values)) {
-                    logEmploymentHistory($con, $search_id, $tracked_field, $old_values_for_history[$tracked_field] ?? null,
-                        $update_values[$tracked_field], $associatenumber, $changeReason, $effectiveFrom);
+                    logEmploymentHistory(
+                        $con,
+                        $search_id,
+                        $tracked_field,
+                        $old_values_for_history[$tracked_field] ?? null,
+                        $update_values[$tracked_field],
+                        $associatenumber,
+                        $changeReason,
+                        $effectiveFrom
+                    );
                 }
             }
         }
@@ -366,8 +440,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 continue;
             }
             // Stored escaped: the HRMS Worklist puts this value into its approval UPDATE as text
-            $ok = pg_query_params($con, "INSERT INTO hrms_workflow (associatenumber, fieldname, submitted_value, submission_timestamp, reviewer_status) VALUES ($1, $2, $3, NOW(), 'Pending')",
-                [$search_id, $field, $value === null ? '' : pg_escape_string($con, $value)]);
+            $ok = pg_query_params(
+                $con,
+                "INSERT INTO hrms_workflow (associatenumber, fieldname, submitted_value, submission_timestamp, reviewer_status) VALUES ($1, $2, $3, NOW(), 'Pending')",
+                [$search_id, $field, $value === null ? '' : pg_escape_string($con, $value)]
+            );
             if (!$ok) {
                 error_log('hrms_workflow insert failed: ' . pg_last_error($con));
                 $hrmsAlertBack('An error occurred while submitting the change request for ' . hrms_label($field) . '.');
@@ -1562,7 +1639,8 @@ echo "<script>
                                                                                             "Full-time",
                                                                                             "Part-time",
                                                                                             "Contractual",
-                                                                                            "Voluntary"
+                                                                                            "Voluntary",
+                                                                                            "External Associate"
                                                                                         ];
 
                                                                                         // Generate <option> elements dynamically
@@ -1572,6 +1650,28 @@ echo "<script>
                                                                                         }
                                                                                         ?>
                                                                                     </select>
+                                                                                </td>
+                                                                            </tr>
+                                                                            <!-- External Organisation Name -->
+                                                                            <tr id="externalOrganisationRow"
+                                                                                style="<?php echo (($array['job_type'] ?? '') === 'External Associate') ? '' : 'display:none;'; ?>">
+                                                                                <td>
+                                                                                    <label for="external_organisation">External Organisation Name:</label>
+                                                                                </td>
+                                                                                <td class="d-flex align-items-center">
+                                                                                    <span id="external_organisation_display"><?php echo hrms_e($array['external_organisation'] ?? ''); ?></span>
+
+                                                                                    <input
+                                                                                        type="text"
+                                                                                        name="external_organisation"
+                                                                                        id="external_organisation"
+                                                                                        class="form-control"
+                                                                                        minlength="2"
+                                                                                        maxlength="200"
+                                                                                        value="<?php echo hrms_e($array['external_organisation'] ?? ''); ?>"
+                                                                                        disabled
+                                                                                        style="display:none;"
+                                                                                        placeholder="Enter organisation name">
                                                                                 </td>
                                                                             </tr>
 
@@ -2284,14 +2384,21 @@ echo "<script>
 
         // Checks the browser can't express with patterns (same rules as the server)
         function hrmsCrossChecks() {
-            const v = id => { const el = document.getElementById(id); return el && !el.disabled ? el.value.trim() : null; };
-            const val = id => { const el = document.getElementById(id); return el ? el.value.trim() : ''; };
+            const v = id => {
+                const el = document.getElementById(id);
+                return el && !el.disabled ? el.value.trim() : null;
+            };
+            const val = id => {
+                const el = document.getElementById(id);
+                return el ? el.value.trim() : '';
+            };
             const errs = [];
             const phone = val('phone');
             if (v('alt_phone') && v('alt_phone') === phone) errs.push('Telephone Number (Alt) must be different from your main number.');
             if (v('alt_email') && v('alt_email').toLowerCase() === val('email').toLowerCase()) errs.push('Email Address (Alt) must be different from your main email.');
             [1, 2].forEach(i => {
-                const p = v('contact_person' + i), n = v('emergency_contact' + i);
+                const p = v('contact_person' + i),
+                    n = v('emergency_contact' + i);
                 if (p === null && n === null) return;
                 if (p && !n) errs.push('Please enter Emergency Contact Number ' + i + '.');
                 if (n && !p) errs.push('Please enter the name of Emergency Contact Person ' + i + '.');
@@ -2303,13 +2410,19 @@ echo "<script>
 
         function saveChanges() {
             const form = document.getElementById('signup');
-            if (form.dataset.saving) return;                       // ignore double clicks
+            if (form.dataset.saving) return; // ignore double clicks
             if (window.hrmsDocConfirm) window.hrmsDocConfirm.refresh();
-            if (!form.reportValidity()) return;                    // browser checks: patterns, required, email, lengths
+            if (!form.reportValidity()) return; // browser checks: patterns, required, email, lengths
             const errs = hrmsCrossChecks();
-            if (errs.length) { alert('Please correct the following:\n\n- ' + errs.join('\n- ')); return; }
+            if (errs.length) {
+                alert('Please correct the following:\n\n- ' + errs.join('\n- '));
+                return;
+            }
             form.dataset.saving = '1';
-            document.querySelectorAll('.save-icon').forEach(i => { i.style.pointerEvents = 'none'; i.innerHTML = '<span class="spinner-border spinner-border-sm"></span>'; });
+            document.querySelectorAll('.save-icon').forEach(i => {
+                i.style.pointerEvents = 'none';
+                i.innerHTML = '<span class="spinner-border spinner-border-sm"></span>';
+            });
             form.submit();
         }
     </script>
@@ -2567,21 +2680,45 @@ echo "<script>
         window.hrmsDocConfirm = (function() {
             const original = el => {
                 if (!el) return '';
-                if (el.tagName === 'SELECT') { const o = Array.from(el.options).filter(x => x.defaultSelected && !x.disabled).pop(); return o ? o.value : ''; }
+                if (el.tagName === 'SELECT') {
+                    const o = Array.from(el.options).filter(x => x.defaultSelected && !x.disabled).pop();
+                    return o ? o.value : '';
+                }
                 return el.defaultValue;
             };
-            const changed = id => { const el = document.getElementById(id); return !!el && !el.disabled && el.value.trim() !== original(el).trim(); };
+            const changed = id => {
+                const el = document.getElementById(id);
+                return !!el && !el.disabled && el.value.trim() !== original(el).trim();
+            };
             const groups = [{
-                    box: 'casteCertificateRow', inner: 'casteCertificateSection', cb: 'casteCertificateCheckbox',
-                    need: () => { const c = document.getElementById('caste'); return changed('caste') && c && !['', 'General', 'Prefer not to disclose'].includes(c.value); }
+                    box: 'casteCertificateRow',
+                    inner: 'casteCertificateSection',
+                    cb: 'casteCertificateCheckbox',
+                    need: () => {
+                        const c = document.getElementById('caste');
+                        return changed('caste') && c && !['', 'General', 'Prefer not to disclose'].includes(c.value);
+                    }
                 },
-                { box: 'upload_marksheet', inner: null, cb: 'markSheetCheckbox', need: () => changed('eduq') || changed('mjorsub') },
-                { box: 'workexperienceDocumentSection', inner: null, cb: 'workexperienceDocumentCheckbox', need: () => changed('workexperience') }
+                {
+                    box: 'upload_marksheet',
+                    inner: null,
+                    cb: 'markSheetCheckbox',
+                    need: () => changed('eduq') || changed('mjorsub')
+                },
+                {
+                    box: 'workexperienceDocumentSection',
+                    inner: null,
+                    cb: 'workexperienceDocumentCheckbox',
+                    need: () => changed('workexperience')
+                }
             ];
+
             function refresh() {
                 groups.forEach(g => {
                     const show = g.need();
-                    const box = document.getElementById(g.box), inner = g.inner && document.getElementById(g.inner), cb = document.getElementById(g.cb);
+                    const box = document.getElementById(g.box),
+                        inner = g.inner && document.getElementById(g.inner),
+                        cb = document.getElementById(g.cb);
                     if (!cb) return;
                     if (box) box.style.display = show ? (box.tagName === 'TR' ? 'table-row' : 'block') : 'none';
                     if (inner) inner.style.display = show ? 'block' : 'none';
@@ -2596,11 +2733,16 @@ echo "<script>
             document.addEventListener('DOMContentLoaded', () => {
                 ['caste', 'eduq', 'mjorsub', 'workexperience'].forEach(id => {
                     const el = document.getElementById(id);
-                    if (el) { el.addEventListener('change', refresh); el.addEventListener('input', refresh); }
+                    if (el) {
+                        el.addEventListener('change', refresh);
+                        el.addEventListener('input', refresh);
+                    }
                 });
                 refresh();
             });
-            return { refresh };
+            return {
+                refresh
+            };
         })();
     </script>
     <script>
@@ -2726,6 +2868,10 @@ echo "<script>
             },
             'job_type': {
                 label: 'Job Type',
+                color: 'bg-info text-dark'
+            },
+            'external_organisation': {
+                label: 'External Organisation',
                 color: 'bg-info text-dark'
             },
             'position': {
@@ -2877,7 +3023,8 @@ echo "<script>
             // Filter records
             const filtered = currentEmpHistoryFilter === 'all' ?
                 empHistoryRecords :
-                empHistoryRecords.filter(r => r.field_name === currentEmpHistoryFilter);
+                empHistoryRecords.filter(r => r.field_name === currentEmpHistoryFilter ||
+                    (currentEmpHistoryFilter === 'job_type' && r.field_name === 'external_organisation'));
 
             if (filtered.length === 0) {
                 container.innerHTML = `
@@ -3051,7 +3198,10 @@ echo "<script>
             }
 
             const file = input.files[0];
-            if (!file) { resetPhotoInput(); return; }   // picker cancelled
+            if (!file) {
+                resetPhotoInput();
+                return;
+            } // picker cancelled
 
             // Client-side validation
             const allowed = ['image/jpeg', 'image/jpg', 'image/png'];
@@ -3125,9 +3275,19 @@ echo "<script>
                 const modal = bootstrap.Modal.getOrCreateInstance(el);
                 let answered = false;
                 const yes = el.querySelector('#photoConfirmYes');
-                const onYes = () => { answered = true; modal.hide(); };
-                yes.addEventListener('click', onYes, { once: true });
-                el.addEventListener('hidden.bs.modal', () => { yes.removeEventListener('click', onYes); resolve(answered); }, { once: true });
+                const onYes = () => {
+                    answered = true;
+                    modal.hide();
+                };
+                yes.addEventListener('click', onYes, {
+                    once: true
+                });
+                el.addEventListener('hidden.bs.modal', () => {
+                    yes.removeEventListener('click', onYes);
+                    resolve(answered);
+                }, {
+                    once: true
+                });
                 modal.show();
             });
         }
@@ -3139,13 +3299,24 @@ echo "<script>
             btn.disabled = true;
             const fd = new FormData();
             fd.append('action', 'withdraw_raw_photo');
-            fetch('upload_profile_photo.php', { method: 'POST', body: fd })
+            fetch('upload_profile_photo.php', {
+                    method: 'POST',
+                    body: fd
+                })
                 .then(r => r.json())
                 .then(data => {
-                    if (data.success) { alert(data.message); location.reload(); }
-                    else { status.innerHTML = `<span class="text-danger"><i class="bi bi-x-circle"></i> ${escapeHtmlJs(data.message || 'Could not withdraw.')}</span>`; btn.disabled = false; }
+                    if (data.success) {
+                        alert(data.message);
+                        location.reload();
+                    } else {
+                        status.innerHTML = `<span class="text-danger"><i class="bi bi-x-circle"></i> ${escapeHtmlJs(data.message || 'Could not withdraw.')}</span>`;
+                        btn.disabled = false;
+                    }
                 })
-                .catch(() => { status.innerHTML = '<span class="text-danger"><i class="bi bi-x-circle"></i> Network error. Please try again.</span>'; btn.disabled = false; });
+                .catch(() => {
+                    status.innerHTML = '<span class="text-danger"><i class="bi bi-x-circle"></i> Network error. Please try again.</span>';
+                    btn.disabled = false;
+                });
         }
 
         async function uploadProfilePhoto() {
@@ -3192,7 +3363,10 @@ echo "<script>
                             btn.disabled = true;
                             const w = document.getElementById('withdrawPhotoBtn');
                             if (w) w.style.display = 'inline-block';
-                            if (Array.isArray(pendingFields)) pendingFields.push({ fieldname: 'raw_photo', status: 'Pending' });
+                            if (Array.isArray(pendingFields)) pendingFields.push({
+                                fieldname: 'raw_photo',
+                                status: 'Pending'
+                            });
                             status.innerHTML = '<span class="text-success"><i class="bi bi-check-circle"></i> Photo sent. Awaiting Admin approval. Sent by mistake? Click Withdraw request.</span>';
                         }, 600);
                     } else {
@@ -3226,6 +3400,32 @@ echo "<script>
                 .replace(/"/g, '&quot;')
                 .replace(/'/g, '&#039;');
         }
+    </script>
+    <script>
+        // External Associate: show and require the organisation name only for that job type.
+        // Note: the view span and the dropdown both use id="job_type", so the dropdown is found by its name.
+        document.addEventListener('DOMContentLoaded', function() {
+            const jobType = document.querySelector('select[name="job_type"]');
+            const organisationRow = document.getElementById('externalOrganisationRow');
+            const organisationInput = document.getElementById('external_organisation');
+
+            if (!jobType || !organisationRow || !organisationInput) return;
+            const savedName = organisationInput.defaultValue;
+
+            function toggleExternalOrganisation() {
+                const isExternal = jobType.value === 'External Associate';
+                organisationRow.style.display = isExternal ? '' : 'none';
+                organisationInput.required = isExternal;
+                if (!isExternal) {
+                    organisationInput.value = '';
+                } else if (organisationInput.value === '' && savedName) {
+                    organisationInput.value = savedName;     // switched back to External: restore the saved name
+                }
+            }
+
+            jobType.addEventListener('change', toggleExternalOrganisation);
+            toggleExternalOrganisation();
+        });
     </script>
 </body>
 

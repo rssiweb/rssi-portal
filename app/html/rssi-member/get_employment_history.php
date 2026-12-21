@@ -33,7 +33,7 @@ $query = "SELECT history_id, associatenumber, field_name, old_value, new_value,
                  change_reason
           FROM associate_employment_history
           WHERE associatenumber = $1
-            AND field_name IN ('engagement', 'job_type', 'position', 'grade')
+            AND field_name IN ('engagement', 'job_type', 'external_organisation', 'position', 'grade')
           ORDER BY 
               COALESCE(effective_from, changed_at::date) DESC,
               changed_at DESC
