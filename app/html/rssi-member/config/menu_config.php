@@ -177,6 +177,7 @@ class MenuConfig
                     // Holistic progress cards (holistic_util.php): teachers prepare the cards assigned to them
                     'holistic_cards.php' => ['title' => 'Holistic Cards', 'show_in_menu' => false],
                     'holistic_card_edit.php' => ['title' => 'Holistic Progress Card', 'show_in_menu' => false],
+                    'holistic_reassign.php' => ['title' => 'Reassign Holistic Cards', 'show_in_menu' => false],
                     'holistic_assign.php' => ['title' => 'Assign Holistic Cards', 'show_in_menu' => false],
                     'print-holistic.php' => ['title' => 'Print Holistic Card', 'show_in_menu' => false]
                 ]

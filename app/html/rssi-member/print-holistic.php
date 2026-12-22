@@ -18,6 +18,12 @@ $academic_year = trim($_GET['academic_year'] ?? '');
 $print         = (($_GET['print'] ?? 'False') === 'True');
 $is_search     = isset($_GET['student_id'], $_GET['exam_type'], $_GET['academic_year']);
 
+/* Print language: the page is translated in the browser with Google Translate (names, IDs and numbers are kept as they are) */
+$languages = ['en' => 'English', 'hi' => 'Hindi (हिन्दी)', 'bn' => 'Bengali (বাংলা)', 'ur' => 'Urdu (اردو)', 'mr' => 'Marathi (मराठी)',
+    'gu' => 'Gujarati (ગુજરાતી)', 'pa' => 'Punjabi (ਪੰਜਾਬੀ)', 'or' => 'Odia (ଓଡ଼ିଆ)', 'ta' => 'Tamil (தமிழ்)', 'te' => 'Telugu (తెలుగు)',
+    'kn' => 'Kannada (ಕನ್ನಡ)', 'ml' => 'Malayalam (മലയാളം)', 'as' => 'Assamese (অসমীয়া)', 'ne' => 'Nepali (नेपाली)'];
+$lang = array_key_exists($_GET['lang'] ?? '', $languages) ? $_GET['lang'] : 'en';
+
 $card = null;
 $problem = null;
 if ($is_search) {
@@ -69,30 +75,39 @@ $levelColors = [1 => '#f97316', 2 => '#eab308', 3 => '#22a06b', 4 => '#4154f1'];
         .note { border: 1px solid #d9dce5; border-radius: 4px; padding: 5px 8px; font-size: 12px; min-height: 60px; }
         .note b { display: block; font-size: 11.5px; color: #374151; margin-bottom: 2px; }
         .note div { white-space: pre-line; }
-        .sign { display: flex; justify-content: space-between; margin-top: 26px; font-size: 12px; }
-        .sign div { text-align: center; width: 30%; border-top: 1px solid #999; padding-top: 3px; }
+        .sign { display: flex; justify-content: space-between; margin-top: 70px; font-size: 12px; }
+        .sign div { text-align: center; width: 30%; border-top: 1px solid #999; padding-top: 4px; }
+        .sign small { display: block; color: #555; }
+        .sign .date { margin-top: 10px; font-size: 11px; color: #555; text-align: left; }
+        /* Google Translate: no toolbar, nothing pushed down, nothing in print */
+        .goog-te-banner-frame, .skiptranslate iframe, #goog-gt-tt, .goog-te-balloon-frame, .goog-tooltip { display: none !important; }
+        body { top: 0 !important; }
+        .goog-text-highlight { background: none !important; box-shadow: none !important; }
+        #google_translate_element { display: none; }
+        .tr-status { font-size: 12px; color: #6b7280; }
         .foot { font-size: 10.5px; color: #777; margin-top: 12px; display: flex; justify-content: space-between; }
         .legend span { font-size: 11px; margin-right: 10px; }
         .searchbar { max-width: 210mm; margin: 12px auto 0; }
-        .note, .sign, table.rt tr { break-inside: avoid; }
+        .note, .sign-wrap, table.rt tr { break-inside: avoid; }
         @media print {
             @page { size: A4; margin: 0; }
             body { background: #fff; line-height: 1.3; }
             .noprint { display: none !important; }
-            .sheet { margin: 0; box-shadow: none; width: auto; min-height: auto; padding: 7mm 10mm; }
+            .sheet { margin: 0; box-shadow: none; width: auto; min-height: auto; padding: 6mm 10mm 5mm; }
             /* compact so a normal card fits on one A4 page; very long notes continue on page 2 */
             .org p { font-size: 11px; } .org .nm { font-size: 14px; }
             .band { margin: 5px 0 6px; padding: 3px; font-size: 13.5px; }
             .det td { padding: 1px 5px; font-size: 11.5px; }
             .sec-t { margin-top: 6px; padding: 2px 7px; font-size: 12px; }
             table.rt { font-size: 11px; }
-            table.rt th, table.rt td { padding: 1.5px 5px; }
+            table.rt th, table.rt td { padding: 1px 5px; }
             table.rt th { font-size: 10px; }
             .dot { width: 9px; height: 9px; }
             .sec-note { font-size: 10.5px; padding: 1px 7px; }
             .notes { gap: 6px; margin-top: 7px; }
             .note { font-size: 11px; min-height: 0; padding: 4px 7px; }
-            .sign { margin-top: 14px; font-size: 11px; }
+            .sign { margin-top: 42px; font-size: 11px; }
+            .sign .date { margin-top: 6px; }
             .foot { margin-top: 6px; }
         }
     </style>
@@ -110,9 +125,13 @@ $levelColors = [1 => '#f97316', 2 => '#eab308', 3 => '#22a06b', 4 => '#4154f1'];
                 <select name="academic_year" class="form-select form-select-sm" style="width:auto" required>
                     <?php foreach (hc_academic_years(5) as $y): ?><option <?= $y === $academic_year ? 'selected' : '' ?>><?= hc_e($y) ?></option><?php endforeach; ?>
                 </select>
+                <select name="lang" id="printLang" class="form-select form-select-sm" style="width:auto" title="Language of the printed card (Google Translate)">
+                    <?php foreach ($languages as $code => $label): ?><option value="<?= $code ?>" <?= $code === $lang ? 'selected' : '' ?>><?= hc_e($label) ?></option><?php endforeach; ?>
+                </select>
                 <button class="btn btn-success btn-sm"><i class="bi bi-search"></i> Search</button>
                 <button type="button" class="btn btn-danger btn-sm" onclick="window.print()" <?= $card ? '' : 'disabled' ?>><i class="bi bi-printer"></i> Print</button>
             </form>
+            <div class="text-end tr-status mt-1" id="trStatus"><?= $lang !== 'en' ? 'Translating with Google Translate... check the text before printing.' : '' ?></div>
         </div>
     <?php endif; ?>
 
@@ -126,7 +145,7 @@ $levelColors = [1 => '#f97316', 2 => '#eab308', 3 => '#22a06b', 4 => '#4154f1'];
         $kbs = ($card['student_category'] ?? $card['category']) === 'LG1'; ?>
         <div class="sheet">
             <div class="d-flex justify-content-between align-items-start">
-                <div class="org">
+                <div class="org notranslate">
                     <p class="nm"><?= $kbs ? 'KALPANA BUDS SCHOOL' : 'RSSI NGO' ?></p>
                     <p>(A division of Rina Shiksha Sahayak Foundation)</p>
                     <p>NGO-DARPAN Id: WB/2021/0282726, CIN: U80101WB2020NPL237900</p>
@@ -138,9 +157,9 @@ $levelColors = [1 => '#f97316', 2 => '#eab308', 3 => '#22a06b', 4 => '#4154f1'];
             <div class="band">HOLISTIC PROGRESS CARD &middot; DEVELOPMENT PROFILE</div>
 
             <table class="table det mb-1">
-                <tr><td class="k">STUDENT ID</td><td class="v"><?= hc_e($card['student_id']) ?></td><td class="k">LEARNING GROUP/CLASS</td><td class="v"><?= hc_e(trim(($card['category'] ?? '') . '/' . ($card['class'] ?? ''), '/')) ?></td></tr>
-                <tr><td class="k">NAME OF STUDENT</td><td class="v"><?= hc_e($card['studentname']) ?></td><td class="k">DATE OF BIRTH</td><td class="v"><?= !empty($card['dateofbirth']) ? hc_e(date('d/m/Y', strtotime($card['dateofbirth']))) : '' ?></td></tr>
-                <tr><td class="k">EXAM</td><td class="v"><?= hc_e($card['exam_type'] . ' ' . $card['academic_year']) ?></td><td class="k">BRANCH</td><td class="v"><?= hc_e(trim(($card['location'] ?? '') . '-' . ($card['location_name'] ?? ''), '-')) ?></td></tr>
+                <tr><td class="k">STUDENT ID</td><td class="v notranslate"><?= hc_e($card['student_id']) ?></td><td class="k">LEARNING GROUP/CLASS</td><td class="v notranslate"><?= hc_e(trim(($card['category'] ?? '') . '/' . ($card['class'] ?? ''), '/')) ?></td></tr>
+                <tr><td class="k">NAME OF STUDENT</td><td class="v notranslate"><?= hc_e($card['studentname']) ?></td><td class="k">DATE OF BIRTH</td><td class="v notranslate"><?= !empty($card['dateofbirth']) ? hc_e(date('d/m/Y', strtotime($card['dateofbirth']))) : '' ?></td></tr>
+                <tr><td class="k">EXAM</td><td class="v"><?= hc_e($card['exam_type'] . ' ' . $card['academic_year']) ?></td><td class="k">BRANCH</td><td class="v notranslate"><?= hc_e(trim(($card['location'] ?? '') . '-' . ($card['location_name'] ?? ''), '-')) ?></td></tr>
                 <?php if ($card['height_cm'] !== null || $card['weight_kg'] !== null): ?>
                     <tr><td class="k">HEIGHT</td><td class="v"><?= $card['height_cm'] !== null ? hc_e(rtrim(rtrim($card['height_cm'], '0'), '.')) . ' cm' : '-' ?></td><td class="k">WEIGHT</td><td class="v"><?= $card['weight_kg'] !== null ? hc_e(rtrim(rtrim($card['weight_kg'], '0'), '.')) . ' kg' : '-' ?></td></tr>
                 <?php endif; ?>
@@ -172,17 +191,67 @@ $levelColors = [1 => '#f97316', 2 => '#eab308', 3 => '#22a06b', 4 => '#4154f1'];
                 <?php endforeach; ?>
             </div>
 
+            <div class="sign-wrap">
             <div class="sign">
-                <div>Class Teacher<br><small><?= hc_e($card['teacher_name'] ?: $card['teacher_id']) ?></small></div>
-                <div>Centre In-charge</div>
-                <div>Parent / Guardian</div>
+                <div>Class Teacher<small class="notranslate"><?= hc_e($card['teacher_name'] ?: $card['teacher_id']) ?></small><div class="date">Date:</div></div>
+                <div>Centre In-charge<small>&nbsp;</small><div class="date">Date:</div></div>
+                <div>Parent / Guardian<small>&nbsp;</small><div class="date">Date:</div></div>
             </div>
             <div class="foot">
                 <span>Prepared by the class teacher on <?= hc_e(date('d/m/Y', strtotime($card['submitted_on']))) ?></span>
                 <span>Generated on <?= hc_e(date('d/m/Y')) ?></span>
             </div>
+            </div>
         </div>
     <?php endif; ?>
+    <div id="google_translate_element"></div>
+    <script>
+        // Language for printing: Google Translate reads the "googtrans" cookie, so set it and reload once
+        (function() {
+            const want = <?= json_encode($lang) ?>;
+            const cur = (document.cookie.match(/(?:^|; )googtrans=([^;]*)/) || [])[1] || '';
+            const target = want === 'en' ? '' : '/en/' + want;
+            const host = location.hostname;
+            const setCookie = v => {
+                const exp = v ? '' : ';expires=Thu, 01 Jan 1970 00:00:00 GMT';
+                document.cookie = 'googtrans=' + v + ';path=/' + exp;
+                if (host.indexOf('.') > 0) document.cookie = 'googtrans=' + v + ';path=/;domain=.' + host.replace(/^www\./, '') + exp;
+            };
+            if (decodeURIComponent(cur) !== target) {
+                setCookie(target);
+                // reload once so Google Translate picks the language up (never loop if cookies are blocked)
+                let tried = '';
+                try { tried = sessionStorage.getItem('hcLangTried') || ''; } catch (e) {}
+                if ((want !== 'en' || cur) && tried !== target) {
+                    try { sessionStorage.setItem('hcLangTried', target); } catch (e) {}
+                    location.reload();
+                    return;
+                }
+            }
+            const sel = document.getElementById('printLang');
+            if (sel) sel.addEventListener('change', () => {   // switch language without searching again
+                const u = new URL(location.href); u.searchParams.set('lang', sel.value); location.href = u.toString();
+            });
+            if (want !== 'en') {
+                window.googleTranslateElementInit = function() {
+                    new google.translate.TranslateElement({ pageLanguage: 'en', includedLanguages: <?= json_encode(implode(',', array_keys($languages))) ?>, autoDisplay: false }, 'google_translate_element');
+                };
+                const sc = document.createElement('script');
+                sc.src = 'https://translate.google.com/translate_a/element.js?cb=googleTranslateElementInit';
+                sc.onerror = () => { const t = document.getElementById('trStatus'); if (t) t.textContent = 'Google Translate could not be loaded, so the card is shown in English.'; };
+                document.body.appendChild(sc);
+                // Tell the user when the translation has been applied
+                const st = document.getElementById('trStatus');
+                const obs = new MutationObserver(() => {
+                    if (document.documentElement.classList.contains('translated-ltr') || document.documentElement.classList.contains('translated-rtl')) {
+                        if (st) st.textContent = 'Translated with Google Translate. Please check the text before printing.';
+                        obs.disconnect();
+                    }
+                });
+                obs.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
+            }
+        })();
+    </script>
 </body>
 
 </html>

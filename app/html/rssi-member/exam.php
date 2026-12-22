@@ -201,6 +201,9 @@ validation();
                                                                     <p>
                                                                         <a href="print-result.php" target="_blank">Generate Report Card</a>
                                                                     </p>
+                                                                    <p>
+                                                                        <a href="print-holistic.php" target="_blank">Print Holistic Report</a>
+                                                                    </p>
                                                                 </td>
                                                             </tr>
                                                         </tbody>

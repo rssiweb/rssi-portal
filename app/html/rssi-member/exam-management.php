@@ -242,45 +242,6 @@ require_once __DIR__ . '/config/menu_config.php';
                                             </a>
                                         </div>
                                     <?php endif; ?>
-                                    <?php if (MenuConfig::canAccessPage('holistic_assign.php')): ?>
-                                        <div class="col-md-4">
-                                            <a href="holistic_assign.php" class="card-link">
-                                                <div class="card text-center">
-                                                    <div class="card-body">
-                                                        <i class="bi bi-person-hearts icon"></i>
-                                                        <h5 class="card-title mt-3">Assign Holistic Cards</h5>
-                                                        <p class="text-muted text-center small mt-2">Choose students, exam and the class teacher who prepares their holistic progress card</p>
-                                                    </div>
-                                                </div>
-                                            </a>
-                                        </div>
-                                    <?php endif; ?>
-                                    <?php if (MenuConfig::canAccessPage('holistic_cards.php')): ?>
-                                        <div class="col-md-4">
-                                            <a href="holistic_cards.php" class="card-link">
-                                                <div class="card text-center">
-                                                    <div class="card-body">
-                                                        <i class="bi bi-clipboard2-heart icon"></i>
-                                                        <h5 class="card-title mt-3">Holistic Card Tracker</h5>
-                                                        <p class="text-muted text-center small mt-2">See which holistic cards are not started, in draft or submitted, and unlock corrections</p>
-                                                    </div>
-                                                </div>
-                                            </a>
-                                        </div>
-                                    <?php endif; ?>
-                                    <?php if (MenuConfig::canAccessPage('print-holistic.php')): ?>
-                                        <div class="col-md-4">
-                                            <a href="print-holistic.php" class="card-link">
-                                                <div class="card text-center">
-                                                    <div class="card-body">
-                                                        <i class="bi bi-printer icon"></i>
-                                                        <h5 class="card-title mt-3">Print Holistic Card</h5>
-                                                        <p class="text-muted text-center small mt-2">Download the holistic progress card of a student, like the report card</p>
-                                                    </div>
-                                                </div>
-                                            </a>
-                                        </div>
-                                    <?php endif; ?>
                                 </div>
                             </div>
 

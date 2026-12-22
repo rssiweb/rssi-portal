@@ -17,7 +17,8 @@ $id = (int)($_GET['id'] ?? 0);
 $card = $id ? hc_load($con, $id) : null;
 $isAdmin = ($role === 'Admin' && $filterstatus === 'Active');
 $isTeacher = $card && (string)$card['teacher_id'] === (string)$associatenumber;
-$canView = $card && ($isTeacher || $isAdmin);
+$canView = $card && hc_can_view($card);   // the class teacher, or Admin / Offline Manager (view only)
+$canList = MenuConfig::canAccessPage('holistic_cards.php');
 $canEdit = $canView && $isTeacher && $card['status'] !== 'Submitted' && $filterstatus === 'Active';
 $template = hc_template();
 $levels = hc_levels();
@@ -70,11 +71,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && $card) {
         $v = trim(str_replace("\r\n", "\n", (string)($_POST[$k] ?? '')));
         if (mb_strlen($v) > HC_LONG_MAX) $errors[] = "$label must be at most " . HC_LONG_MAX . ' characters.';
         $long[$k] = $v === '' ? null : $v;
-        if ($action === 'submit' && $required && mb_strlen($v) < 10) $errors[] = "Please write the $label (at least a sentence).";
+        if ($action === 'submit' && $required && mb_strlen($v) < 10) {
+            $errors[] = $v === '' ? "$label: not written yet."
+                : "$label: too short. Write at least one full sentence (10 characters or more; it has " . mb_strlen($v) . ").";
+        }
     }
     if ($action === 'submit') {
-        [$done, $total] = hc_progress($ratings);
-        if ($done < $total) $errors[] = 'Please rate every item before submitting (' . ($total - $done) . ' left).';
+        foreach ($template as $sec) {
+            $missing = array_values(array_filter($sec['items'], fn($ik) => !isset($ratings[$ik]), ARRAY_FILTER_USE_KEY));
+            if ($missing) $errors[] = $sec['title'] . ': choose a rating for ' . implode(', ', $missing) . '.';
+        }
     }
 
     if ($errors) {
@@ -129,6 +135,19 @@ if ($canView) {
     [$done, $total] = hc_progress($val['ratings']);
 }
 $dis = (!empty($canEdit)) ? '' : 'disabled';
+$suggest = null;
+if (!empty($canEdit)) {
+    $hist = hc_history_suggestions($con, $card);
+    $firstName = trim(explode(' ', trim((string)($card['studentname'] ?: '')))[0] ?? '') ?: 'The child';
+    $suggest = [
+        'name'    => $firstName,
+        'items'   => array_merge(...array_values(array_map(fn($sec) => $sec['items'], $template))),
+        'phrases' => hc_item_phrases(),
+        'overall' => hc_overall_phrases(),
+        'history' => $hist['history'],
+        'last'    => $hist['last'],
+    ];
+}
 ?>
 <!doctype html>
 <html lang="en">
@@ -168,7 +187,22 @@ $dis = (!empty($canEdit)) ? '' : 'disabled';
         .btn-check:checked + .hc-lv.l4 { background: #4154f1; border-color: #4154f1; color: #fff; }
         .btn-check:disabled + .hc-lv { opacity: .55; }
         .btn-check:checked:disabled + .hc-lv { opacity: 1; }
-        .hc-sec-note { padding: .6rem 1rem .9rem; }
+        .hc-sec-note { padding: .7rem 1rem .8rem; background: #fafbff; border-top: 1px solid #eef0f5; border-radius: 0 0 14px 14px; }
+        .hc-sec-note label { color: #3a4257; }
+        .hc-field-msg { font-size: 12.5px; color: #c0392b; margin-top: 3px; min-height: 0; }
+        textarea.is-missing { border-color: #e35d5d; box-shadow: 0 0 0 .15rem rgba(227, 93, 93, .15); }
+        .hc-sugg { margin-top: .45rem; }
+        .hc-sugg-h { font-size: 12px; color: #6b7280; margin-bottom: .25rem; }
+        .hc-sugg-h span { color: #9aa1b5; margin-left: .25rem; }
+        .hc-sugg-h i { color: #e0a800; }
+        .hc-chips { display: flex; flex-wrap: wrap; gap: .3rem; }
+        .hc-chip { border: 1px dashed #c9cfe2; background: #fff; color: #3a4257; border-radius: 999px; padding: .15rem .65rem; font-size: 12.5px; text-align: left; cursor: pointer; max-width: 100%; }
+        .hc-chip:hover { border-style: solid; border-color: #4154f1; color: #4154f1; background: #f5f7ff; }
+        .hc-chip.used { opacity: .45; }
+        .hc-chip .src { font-size: 10.5px; color: #9aa1b5; margin-right: .3rem; text-transform: uppercase; letter-spacing: .03em; }
+        .hc-chip.last { border-color: #8fb3ff; }
+        #hcProblems ul { margin: .3rem 0 0; }
+        #hcProblems a { color: inherit; }
         .hc-actions { position: sticky; bottom: 0; background: #fff; border-top: 1px solid #e3e6ea; padding: .8rem 1rem; display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; z-index: 5; box-shadow: 0 -2px 8px rgba(0,0,0,.04); }
         .hc-legend span { font-size: 12px; margin-right: .6rem; white-space: nowrap; }
         .hc-legend i { font-size: 10px; }
@@ -187,9 +221,9 @@ $dis = (!empty($canEdit)) ? '' : 'disabled';
 
         <section class="section">
             <?php if (!$card): ?>
-                <div class="alert alert-warning">Holistic card not found. <a href="holistic_cards.php">Back to the list</a></div>
+                <?= hc_denied_panel('Holistic card not found', 'This card does not exist or was removed. Please open it again from your list.', $canList ? 'holistic_cards.php' : 'home.php', $canList ? 'Back to holistic cards' : 'Back to home') ?>
             <?php elseif (!$canView): ?>
-                <div class="alert alert-danger">This holistic card is assigned to another teacher. <a href="holistic_cards.php">Back to your list</a></div>
+                <?= hc_denied_panel("You don't have access to this card", 'Holistic progress cards can be opened only by the class teacher they are assigned to, and by Admin or Offline Manager. If you should be preparing this card, ask an Admin to assign it to you.', $canList ? 'holistic_cards.php' : 'home.php', $canList ? 'Back to holistic cards' : 'Back to home') ?>
             <?php else: ?>
                 <div class="card">
                     <div class="card-body pt-3">
@@ -215,7 +249,16 @@ $dis = (!empty($canEdit)) ? '' : 'disabled';
                             </div>
                         </div>
 
-                        <?php if ($flash): ?><div class="alert alert-<?= hc_e($flash[0]) ?>" style="white-space:pre-line"><?= hc_e($flash[1]) ?></div><?php endif; ?>
+                        <?php if ($flash):
+                            $lines = array_values(array_filter(explode("\n", $flash[1]))); ?>
+                            <div class="alert alert-<?= hc_e($flash[0]) ?>">
+                                <?php if ($flash[0] === 'danger' && count($lines) > 0): ?>
+                                    <strong><i class="bi bi-exclamation-triangle"></i> <?= count($lines) === 1 ? 'One thing' : count($lines) . ' things' ?> to fix before this card can be submitted:</strong>
+                                    <ul class="mb-0 mt-1"><?php foreach ($lines as $l): ?><li><?= hc_e($l) ?></li><?php endforeach; ?></ul>
+                                <?php else: ?><?= hc_e($flash[1]) ?><?php endif; ?>
+                            </div>
+                        <?php endif; ?>
+                        <div class="alert alert-danger d-none" id="hcProblems" role="alert" tabindex="-1"></div>
                         <?php if ($card['status'] === 'Submitted'): ?>
                             <div class="alert alert-success d-flex flex-wrap align-items-center gap-2">
                                 <i class="bi bi-lock"></i> Submitted on <?= hc_e(date('d M Y, g:i A', strtotime($card['submitted_on']))) ?>. The card is locked<?= $isAdmin ? '' : '; ask an Admin to unlock it if something needs correcting' ?>.
@@ -224,7 +267,7 @@ $dis = (!empty($canEdit)) ? '' : 'disabled';
                                 <?php endif; ?>
                             </div>
                         <?php elseif (!$canEdit): ?>
-                            <div class="alert alert-info"><i class="bi bi-eye"></i> View only: this card is prepared by <?= hc_e($card['teacher_name'] ?: $card['teacher_id']) ?>.</div>
+                            <div class="alert alert-info"><i class="bi bi-eye"></i> View only: this card is prepared by <?= hc_e($card['teacher_name'] ?: $card['teacher_id']) ?><?= $card['status'] === 'Draft' ? ' and is still a draft' : ($card['status'] === 'Assigned' ? ' and has not been started yet' : '') ?>.</div>
                         <?php endif; ?>
 
                         <div class="hc-legend mb-2 text-muted">
@@ -263,8 +306,10 @@ $dis = (!empty($canEdit)) ? '' : 'disabled';
                                         </div>
                                     <?php endforeach; ?>
                                     <div class="hc-sec-note">
-                                        <input type="text" class="form-control form-control-sm" name="section_note[<?= hc_e($sk) ?>]" maxlength="<?= HC_NOTE_MAX ?>"
-                                            value="<?= hc_e($val['notes'][$sk] ?? '') ?>" placeholder="Short note on <?= hc_e(strtolower($sec['title'])) ?> (optional)" <?= $dis ?>>
+                                        <label class="form-label small fw-semibold mb-1" for="note_<?= hc_e($sk) ?>"><i class="bi bi-pencil"></i> Teacher's note on <?= hc_e(strtolower($sec['title'])) ?> <span class="text-muted fw-normal">(optional, printed under this section)</span></label>
+                                        <textarea class="form-control hc-note" id="note_<?= hc_e($sk) ?>" name="section_note[<?= hc_e($sk) ?>]" rows="2" maxlength="<?= HC_NOTE_MAX ?>"
+                                            placeholder="e.g. what you observed in <?= hc_e(strtolower($sec['title'])) ?> this term" <?= $dis ?>><?= hc_e($val['notes'][$sk] ?? '') ?></textarea>
+                                        <div class="form-text text-end"><span class="hc-count">0</span>/<?= HC_NOTE_MAX ?></div>
                                     </div>
                                 </div>
                             <?php endforeach; ?>
@@ -275,7 +320,14 @@ $dis = (!empty($canEdit)) ? '' : 'disabled';
                                     <?php foreach ($longNotes as $k => [$label, $required, $ph]): ?>
                                         <div class="col-md-6">
                                             <label class="form-label" for="<?= $k ?>"><?= hc_e($label) ?><?= $required ? '<span class="text-danger">*</span>' : ' <span class="text-muted small">(optional)</span>' ?></label>
-                                            <textarea class="form-control" id="<?= $k ?>" name="<?= $k ?>" rows="4" maxlength="<?= HC_LONG_MAX ?>" placeholder="<?= hc_e($ph) ?>" <?= $required ? 'data-required="1"' : '' ?> <?= $dis ?>><?= hc_e($val[$k]) ?></textarea>
+                                            <textarea class="form-control" id="<?= $k ?>" name="<?= $k ?>" rows="4" maxlength="<?= HC_LONG_MAX ?>" placeholder="<?= hc_e($ph) ?>" <?= $required ? 'data-required="1"' : '' ?> data-label="<?= hc_e($label) ?>" <?= $dis ?>><?= hc_e($val[$k]) ?></textarea>
+                                            <div class="hc-field-msg" data-for="<?= $k ?>"></div>
+                                            <?php if ($canEdit): ?>
+                                                <div class="hc-sugg" data-note="<?= $k ?>">
+                                                    <div class="hc-sugg-h"><i class="bi bi-lightbulb"></i> Suggested lines <span>click to add, then edit as needed</span></div>
+                                                    <div class="hc-chips"></div>
+                                                </div>
+                                            <?php endif; ?>
                                         </div>
                                     <?php endforeach; ?>
                                 </div>
@@ -328,21 +380,54 @@ $dis = (!empty($canEdit)) ? '' : 'disabled';
                 });
                 form.addEventListener('input', () => { dirty = true; document.getElementById('dirtyNote').textContent = 'Unsaved changes'; });
 
+                // Exactly what is missing, on the page (not a pop-up), with links to each place
+                function problems() {
+                    const list = [];
+                    form.querySelectorAll('.hc-sec[data-sec]').forEach(sec => {
+                        const title = sec.querySelector('h6').textContent;
+                        const miss = Array.from(sec.querySelectorAll('.hc-item')).filter(it => !it.querySelector('input:checked'));
+                        miss.forEach(it => it.classList.add('missing'));
+                        if (miss.length) list.push({ el: miss[0], text: title + ': choose a rating for ' + miss.map(it => '"' + it.querySelector('.lbl').textContent + '"').join(', ') });
+                    });
+                    form.querySelectorAll('textarea[data-required]').forEach(t => {
+                        const v = t.value.trim(), msg = form.querySelector('.hc-field-msg[data-for="' + t.id + '"]');
+                        let m = '';
+                        if (!v) m = 'Not written yet.';
+                        else if (v.length < 10) m = 'Too short: write at least one full sentence (10 characters or more; it has ' + v.length + ').';
+                        t.classList.toggle('is-missing', !!m);
+                        if (msg) msg.textContent = m;
+                        if (m) list.push({ el: t, text: t.dataset.label + ': ' + m.charAt(0).toLowerCase() + m.slice(1) });
+                    });
+                    return list;
+                }
+                function showProblems(list) {
+                    const box = document.getElementById('hcProblems');
+                    if (!list.length) { box.classList.add('d-none'); return; }
+                    box.innerHTML = '<strong><i class="bi bi-exclamation-triangle"></i> ' + (list.length === 1 ? 'One thing' : list.length + ' things') +
+                        ' to fix before this card can be submitted:</strong><ul></ul><div class="small mt-1">Click an item to go to it. You can still use <b>Save draft</b> and finish later.</div>';
+                    const ul = box.querySelector('ul');
+                    list.forEach(p => {
+                        const li = document.createElement('li'), a = document.createElement('a');
+                        a.href = '#'; a.textContent = p.text;
+                        a.addEventListener('click', ev => { ev.preventDefault(); p.el.scrollIntoView({ behavior: 'smooth', block: 'center' }); if (p.el.focus) setTimeout(() => p.el.focus({ preventScroll: true }), 300); });
+                        li.appendChild(a); ul.appendChild(li);
+                    });
+                    box.classList.remove('d-none');
+                    box.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                }
+                form.querySelectorAll('textarea[data-required]').forEach(t => t.addEventListener('input', () => {
+                    if (t.classList.contains('is-missing') && t.value.trim().length >= 10) {
+                        t.classList.remove('is-missing');
+                        const msg = form.querySelector('.hc-field-msg[data-for="' + t.id + '"]'); if (msg) msg.textContent = '';
+                    }
+                }));
+
                 form.addEventListener('submit', e => {
                     const btn = e.submitter;
                     if (btn && btn.value === 'submit') {
-                        const missing = items().filter(it => !it.querySelector('input:checked'));
-                        missing.forEach(it => it.classList.add('missing'));
-                        const notes = Array.from(form.querySelectorAll('textarea[data-required]')).filter(t => t.value.trim().length < 10);
-                        if (missing.length || notes.length) {
-                            e.preventDefault();
-                            const msg = [];
-                            if (missing.length) msg.push(missing.length + ' item(s) are not rated yet (highlighted).');
-                            if (notes.length) msg.push('Please write: ' + notes.map(t => form.querySelector('label[for="' + t.id + '"]').textContent.replace('*', '').trim()).join(', ') + '.');
-                            alert('Before submitting:\n\n' + msg.join('\n'));
-                            (missing[0] || notes[0]).scrollIntoView({ behavior: 'smooth', block: 'center' });
-                            return;
-                        }
+                        const list = problems();
+                        if (list.length) { e.preventDefault(); showProblems(list); return; }
+                        showProblems([]);
                         if (!confirm('Submit this holistic card? After submitting it is locked; an Admin can unlock it if a correction is needed.')) { e.preventDefault(); return; }
                     }
                     sending = true;
@@ -352,6 +437,75 @@ $dis = (!empty($canEdit)) ? '' : 'disabled';
                     if (btn) btn.innerHTML = '<span class="spinner-border spinner-border-sm"></span> Saving...';
                 });
                 window.addEventListener('beforeunload', e => { if (dirty && !sending) { e.preventDefault(); e.returnValue = ''; } });
+
+                // Character counters on the section notes
+                form.querySelectorAll('.hc-note').forEach(t => {
+                    const c = t.closest('.hc-sec-note').querySelector('.hc-count');   // the rephrase helper wraps the box, so look up from the section
+                    const upd = () => { if (c) c.textContent = t.value.length; };
+                    t.addEventListener('input', upd); upd();
+                });
+
+                // Suggested lines: from the ratings, from this teacher's earlier cards, and the student's last card
+                const S = <?= json_encode($suggest, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_UNESCAPED_UNICODE) ?>;
+                if (S) {
+                    const fill = t => t.replace(/\{name\}/g, S.name);
+                    const rated = () => {
+                        const r = {};
+                        form.querySelectorAll('.hc-item').forEach(it => { const c = it.querySelector('input:checked'); if (c) r[it.dataset.item] = parseInt(c.value, 10); });
+                        return r;
+                    };
+                    function lines(note) {
+                        const r = rated(), out = [];
+                        const add = (text, src, cls) => { if (text && !out.some(o => o.text === text)) out.push({ text, src, cls }); };
+                        if (S.last && S.last[note]) add(S.last[note], 'Last card · ' + S.last.label, 'last');
+                        const keys = Object.keys(r);
+                        const avg = keys.length ? keys.reduce((a, k) => a + r[k], 0) / keys.length : 0;
+                        if (note === 'overall_remarks') {
+                            const band = avg >= 3.3 ? 'high' : (avg >= 2.3 ? 'mid' : (avg > 0 ? 'low' : null));
+                            if (band) S.overall[band].forEach(t => add(fill(t), 'From ratings'));
+                            S.overall.any.forEach(t => add(fill(t), 'Common'));
+                        }
+                        if (note === 'strengths') keys.filter(k => r[k] >= 3).sort((a, b) => r[b] - r[a]).slice(0, 6).forEach(k => add(fill(S.phrases[k][0]), 'From ratings'));
+                        if (note === 'areas_to_improve') keys.filter(k => r[k] <= 2).sort((a, b) => r[a] - r[b]).slice(0, 6).forEach(k => add(fill(S.phrases[k][1]), 'From ratings'));
+                        if (note === 'parent_suggestions') keys.filter(k => r[k] <= 2).sort((a, b) => r[a] - r[b]).slice(0, 5).forEach(k => add(fill(S.phrases[k][2]), 'From ratings'));
+                        (S.history[note] || []).forEach(t => add(fill(t), 'You used before'));
+                        return out.slice(0, 10);
+                    }
+                    function render() {
+                        form.querySelectorAll('.hc-sugg').forEach(box => {
+                            const note = box.dataset.note, ta = document.getElementById(note), wrap = box.querySelector('.hc-chips');
+                            const list = lines(note);
+                            wrap.innerHTML = '';
+                            if (!list.length) {
+                                wrap.innerHTML = '<span class="small text-muted">' + (note === 'strengths' || note === 'areas_to_improve' || note === 'parent_suggestions' ? 'Rate the items above to get suggestions here.' : 'No suggestions yet.') + '</span>';
+                                return;
+                            }
+                            list.forEach(o => {
+                                const b = document.createElement('button');
+                                b.type = 'button'; b.className = 'hc-chip' + (o.cls ? ' ' + o.cls : '') + (ta.value.includes(o.text) ? ' used' : '');
+                                b.title = o.text;
+                                b.innerHTML = '<span class="src"></span>';
+                                b.querySelector('.src').textContent = o.src;
+                                b.appendChild(document.createTextNode(o.text.length > 110 ? o.text.slice(0, 107) + '...' : o.text));
+                                b.addEventListener('click', () => {
+                                    if (ta.value.includes(o.text)) return;
+                                    const cur = ta.value.replace(/\s+$/, '');
+                                    ta.value = cur ? cur + (/[.!?।]$/.test(cur) ? ' ' : '. ') + o.text : o.text;
+                                    ta.dispatchEvent(new Event('input', { bubbles: true }));
+                                    b.classList.add('used');
+                                    ta.focus();
+                                });
+                                wrap.appendChild(b);
+                            });
+                        });
+                    }
+                    form.addEventListener('change', e => { if (e.target.matches('.hc-item input')) render(); });
+                    form.querySelectorAll('.hc-sugg').forEach(box => document.getElementById(box.dataset.note).addEventListener('input', () => {
+                        const ta = document.getElementById(box.dataset.note);
+                        box.querySelectorAll('.hc-chip').forEach(c => c.classList.toggle('used', ta.value.includes(c.title)));
+                    }));
+                    render();
+                }
                 document.querySelectorAll('.hc-go').forEach(a => a.addEventListener('click', e => {
                     if (dirty && !confirm('You have unsaved changes on this card. Leave without saving?')) e.preventDefault();
                     else dirty = false;

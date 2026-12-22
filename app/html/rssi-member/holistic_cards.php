@@ -13,7 +13,9 @@ require_once __DIR__ . '/holistic_util.php';
 require_once __DIR__ . '/config/menu_config.php';
 
 $isAdmin = ($role === 'Admin' && $filterstatus === 'Active');
-$seeAll = $isAdmin || $role === 'Offline Manager';   // same as exam_allotment.php: these roles see every teacher's cards
+$seeAll = hc_sees_all();   // Admin and Offline Manager see every teacher's cards (read only), as on exam_allotment.php
+$canReassign = MenuConfig::canAccessPage('holistic_reassign.php');
+$canBulk = $isAdmin || $canReassign;
 $canPrint = MenuConfig::canAccessPage('print-holistic.php');
 $canAssign = MenuConfig::canAccessPage('holistic_assign.php');
 $filterKeys = ['student_id', 'exam_type', 'academic_year', 'class', 'location', 'teacher_id', 'status', 'is_user'];
@@ -247,12 +249,17 @@ $qs = fn(array $over) => 'holistic_cards.php?' . http_build_query(array_filter(a
                         </div>
                     <?php endif; ?>
 
-                    <?php if ($isAdmin && $rows): ?>
+                    <?php if ($canBulk && $rows): ?>
                         <form method="post" action="<?= hc_e($qs([])) ?>" id="bulkForm" class="d-flex flex-wrap align-items-center gap-2 mb-2 p-2 rounded border bg-light">
                             <span class="small" id="bulkCount">None selected</span>
-                            <button type="submit" name="action" value="unlock" class="btn btn-sm btn-outline-warning bulk-btn" disabled><i class="bi bi-unlock"></i> Unlock selected</button>
-                            <button type="submit" name="action" value="lock" class="btn btn-sm btn-outline-success bulk-btn" disabled><i class="bi bi-lock"></i> Lock selected</button>
-                            <span class="small text-muted ms-auto">Unlock: submitted cards go back to draft for the teacher. Lock: complete cards are submitted on the teacher's behalf.</span>
+                            <?php if ($isAdmin): ?>
+                                <button type="submit" name="action" value="unlock" class="btn btn-sm btn-outline-warning bulk-btn" disabled title="Submitted cards go back to draft for the teacher"><i class="bi bi-unlock"></i> Unlock selected</button>
+                                <button type="submit" name="action" value="lock" class="btn btn-sm btn-outline-success bulk-btn" disabled title="Complete cards are submitted on the teacher's behalf"><i class="bi bi-lock"></i> Lock selected</button>
+                            <?php endif; ?>
+                            <?php if ($canReassign): ?>
+                                <button type="button" class="btn btn-sm btn-outline-primary bulk-btn" id="bulkReassign" disabled title="Give the selected cards to another class teacher"><i class="bi bi-arrow-left-right"></i> Reassign selected</button>
+                            <?php endif; ?>
+                            <span class="small text-muted ms-auto">Select cards in the list, then choose an action.</span>
                         </form>
                     <?php endif; ?>
                     <?php if ($searched): ?>
@@ -260,7 +267,7 @@ $qs = fn(array $over) => 'holistic_cards.php?' . http_build_query(array_filter(a
                         <table class="table table-hover align-middle">
                             <thead class="table-light">
                                 <tr>
-                                    <?php if ($isAdmin): ?><th style="width:32px"><input type="checkbox" class="form-check-input" id="select_all" title="Select all"></th><?php endif; ?>
+                                    <?php if ($canBulk): ?><th style="width:32px"><input type="checkbox" class="form-check-input" id="select_all" title="Select all"></th><?php endif; ?>
                                     <th>Student</th><th>Class</th><th>Exam</th>
                                     <?php if ($seeAll): ?><th>Class teacher</th><?php endif; ?>
                                     <th>Progress</th><th>Status</th><th>Last update</th><th></th>
@@ -274,7 +281,7 @@ $qs = fn(array $over) => 'holistic_cards.php?' . http_build_query(array_filter(a
                                     [$done, $total] = hc_progress(json_decode($row['ratings'] ?: '{}', true) ?: []);
                                     $mine = (string)$row['teacher_id'] === (string)$associatenumber; ?>
                                     <tr>
-                                        <?php if ($isAdmin): ?><td><input type="checkbox" class="form-check-input row-check" value="<?= (int)$row['id'] ?>" data-status="<?= hc_e($row['status']) ?>" aria-label="Select <?= hc_e($row['studentname'] ?: $row['student_id']) ?>"></td><?php endif; ?>
+                                        <?php if ($canBulk): ?><td><input type="checkbox" class="form-check-input row-check" value="<?= (int)$row['id'] ?>" data-status="<?= hc_e($row['status']) ?>" data-name="<?= hc_e($row['studentname'] ?: $row['student_id']) ?>" aria-label="Select <?= hc_e($row['studentname'] ?: $row['student_id']) ?>"></td><?php endif; ?>
                                         <td><strong><?= hc_e($row['studentname'] ?: $row['student_id']) ?></strong><div class="small text-muted"><?= hc_e($row['student_id']) ?><?= $row['location_name'] ? ' · ' . hc_e($row['location_name']) : '' ?></div></td>
                                         <td><?= hc_e($row['class']) ?><div class="small text-muted"><?= hc_e($row['category']) ?></div></td>
                                         <td><?= hc_e($row['exam_type']) ?><div class="small text-muted"><?= hc_e($row['academic_year']) ?></div></td>
@@ -291,6 +298,9 @@ $qs = fn(array $over) => 'holistic_cards.php?' . http_build_query(array_filter(a
                                             </a>
                                             <?php if ($row['status'] === 'Submitted' && $canPrint): ?>
                                                 <a href="print-holistic.php?<?= hc_e(http_build_query(['student_id' => $row['student_id'], 'exam_type' => $row['exam_type'], 'academic_year' => $row['academic_year']])) ?>" target="_blank" class="btn btn-sm btn-outline-secondary" title="Print"><i class="bi bi-printer"></i></a>
+                                            <?php endif; ?>
+                                            <?php if ($canReassign && $row['status'] !== 'Submitted'): ?>
+                                                <button type="button" class="btn btn-sm btn-outline-primary row-reassign" data-id="<?= (int)$row['id'] ?>" data-name="<?= hc_e($row['studentname'] ?: $row['student_id']) ?>" title="Reassign to another class teacher"><i class="bi bi-arrow-left-right"></i></button>
                                             <?php endif; ?>
                                             <?php if ($isAdmin && $row['status'] === 'Submitted'): ?>
                                                 <form method="post" action="<?= hc_e($qs([])) ?>" class="d-inline" onsubmit="return confirm('Unlock this card so the class teacher can edit it again?');">
@@ -313,10 +323,42 @@ $qs = fn(array $over) => 'holistic_cards.php?' . http_build_query(array_filter(a
     <a href="#" class="back-to-top d-flex align-items-center justify-content-center"><i class="bi bi-arrow-up-short"></i></a>
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.2.3/dist/js/bootstrap.bundle.min.js" integrity="sha384-kenU1KFdBIe4zVF0s0G1M5b4hcpxyD9F7jL+jjXkk+Q2h455rYXK/7HAuoJl+0I4" crossorigin="anonymous"></script>
     <script src="../assets_new/js/main.js"></script>
-    <?php if ($seeAll): ?>
+    <?php if ($canReassign): ?>
+        <!-- Reassign to another class teacher (holistic_reassign.php) -->
+        <div class="modal fade" id="reassignModal" tabindex="-1" aria-labelledby="reassignTitle" aria-hidden="true">
+            <div class="modal-dialog modal-dialog-centered">
+                <div class="modal-content">
+                    <form method="post" action="holistic_reassign.php" id="reassignForm">
+                        <input type="hidden" name="back" value="<?= hc_e($qs([])) ?>">
+                        <div id="reassignIds"></div>
+                        <div class="modal-header">
+                            <h5 class="modal-title" id="reassignTitle">Reassign cards</h5>
+                            <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                        </div>
+                        <div class="modal-body">
+                            <p class="mb-2" id="reassignSummary"></p>
+                            <ul class="small text-muted mb-3" id="reassignList" style="max-height:160px;overflow:auto"></ul>
+                            <label class="form-label" for="reassign_teacher">New class teacher</label>
+                            <select class="form-select" id="reassign_teacher" name="teacher_id" required></select>
+                            <div class="form-text">Drafts move with everything already filled in. Submitted cards are not moved; unlock them first.</div>
+                        </div>
+                        <div class="modal-footer">
+                            <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+                            <button type="submit" class="btn btn-primary" id="reassignBtn"><i class="bi bi-arrow-left-right"></i> Reassign</button>
+                        </div>
+                    </form>
+                </div>
+            </div>
+        </div>
+    <?php endif; ?>
+    <?php if ($seeAll || $canReassign): ?>
         <script src="https://code.jquery.com/jquery-3.7.1.min.js"></script>
         <script src="https://cdn.jsdelivr.net/npm/select2@4.0.13/dist/js/select2.min.js"></script>
         <script>
+            $('#reassign_teacher').select2({
+                ajax: { url: 'fetch_associates.php', dataType: 'json', delay: 250, data: p => ({ q: p.term, isActive: true }), processResults: d => ({ results: d.results }), cache: true },
+                minimumInputLength: 2, placeholder: 'Search the class teacher', width: '100%', dropdownParent: $('#reassignModal')
+            });
             $('#teacher_id').select2({
                 ajax: { url: 'fetch_associates.php', dataType: 'json', delay: 250, data: p => ({ q: p.term, isActive: true }), processResults: d => ({ results: d.results }), cache: true },
                 minimumInputLength: 2, placeholder: 'Select associate', allowClear: true, width: '100%'
@@ -330,19 +372,22 @@ $qs = fn(array $over) => 'holistic_cards.php?' . http_build_query(array_filter(a
             const sync = () => { et.required = !cb.checked; sid.required = cb.checked; };
             cb.addEventListener('change', sync); sync();
         })();
-        <?php if ($isAdmin): ?>
-        // Bulk lock / unlock
+        <?php if ($canBulk): ?>
+        // Bulk lock / unlock (Admin) and reassign (Access Panel)
         (function() {
             const form = document.getElementById('bulkForm');
             if (!form) return;
             const boxes = () => Array.from(document.querySelectorAll('.row-check'));
             const all = document.getElementById('select_all');
+            const btn = v => form.querySelector('[value="' + v + '"]');
             function sync() {
                 const sel = boxes().filter(b => b.checked);
                 const sub = sel.filter(b => b.dataset.status === 'Submitted').length;
                 document.getElementById('bulkCount').textContent = sel.length ? sel.length + ' selected (' + sub + ' submitted, ' + (sel.length - sub) + ' not submitted)' : 'None selected';
-                form.querySelector('[value="unlock"]').disabled = !sub;
-                form.querySelector('[value="lock"]').disabled = !(sel.length - sub);
+                if (btn('unlock')) btn('unlock').disabled = !sub;
+                if (btn('lock')) btn('lock').disabled = !(sel.length - sub);
+                const ra = document.getElementById('bulkReassign');
+                if (ra) ra.disabled = !(sel.length - sub);
                 all.checked = sel.length > 0 && sel.length === boxes().length;
                 all.indeterminate = sel.length > 0 && sel.length < boxes().length;
             }
@@ -360,6 +405,27 @@ $qs = fn(array $over) => 'holistic_cards.php?' . http_build_query(array_filter(a
                 const a = document.createElement('input'); a.type = 'hidden'; a.name = 'action'; a.value = action; form.appendChild(a);
             });
             sync();
+
+            // Reassign: selected cards (bulk) or one row
+            const modalEl = document.getElementById('reassignModal');
+            function openReassign(cards) {
+                if (!modalEl || !cards.length) return;
+                document.getElementById('reassignIds').innerHTML = cards.map(c => '<input type="hidden" name="ids[]" value="' + parseInt(c.id, 10) + '">').join('');
+                document.getElementById('reassignTitle').textContent = 'Reassign ' + cards.length + ' card' + (cards.length === 1 ? '' : 's');
+                document.getElementById('reassignSummary').textContent = 'These cards will move to the class teacher you choose:';
+                const ul = document.getElementById('reassignList');
+                ul.innerHTML = '';
+                cards.forEach(c => { const li = document.createElement('li'); li.textContent = c.name; ul.appendChild(li); });
+                bootstrap.Modal.getOrCreateInstance(modalEl).show();
+            }
+            const ra = document.getElementById('bulkReassign');
+            if (ra) ra.addEventListener('click', () => openReassign(boxes().filter(b => b.checked && b.dataset.status !== 'Submitted').map(b => ({ id: b.value, name: b.dataset.name }))));
+            document.querySelectorAll('.row-reassign').forEach(b => b.addEventListener('click', () => openReassign([{ id: b.dataset.id, name: b.dataset.name }])));
+            const rf = document.getElementById('reassignForm');
+            if (rf) rf.addEventListener('submit', e => {
+                if (!document.getElementById('reassign_teacher').value) { e.preventDefault(); alert('Please choose the new class teacher.'); return; }
+                const b = document.getElementById('reassignBtn'); b.disabled = true; b.innerHTML = '<span class="spinner-border spinner-border-sm"></span> Reassigning...';
+            });
         })();
         <?php endif; ?>
     </script>

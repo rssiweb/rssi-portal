@@ -41,3 +41,12 @@ INSERT INTO page_roles (page_id, role_id, has_access)
 SELECT p.id, r.id, true FROM pages p, roles r
 WHERE p.page_name IN ('holistic_assign.php', 'print-holistic.php') AND r.role_name = 'Admin'
 ON CONFLICT (page_id, role_id) DO UPDATE SET has_access = true;
+
+-- Reassigning cards to another class teacher (holistic_cards.php > Reassign): Admin by default.
+-- Offline Manager can print (they can already view every card, read only).
+INSERT INTO pages (page_name) VALUES ('holistic_reassign.php') ON CONFLICT (page_name) DO NOTHING;
+INSERT INTO page_roles (page_id, role_id, has_access)
+SELECT p.id, r.id, true FROM pages p, roles r
+WHERE (p.page_name = 'holistic_reassign.php' AND r.role_name = 'Admin')
+   OR (p.page_name = 'print-holistic.php' AND r.role_name = 'Offline Manager')
+ON CONFLICT (page_id, role_id) DO UPDATE SET has_access = true;
