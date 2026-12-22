@@ -155,7 +155,7 @@ class MenuConfig
                 'section' => 'Academic',
                 'sidebar_id' => 'acadamis',
                 'pages' => [
-                    'exam.php' => ['title' => 'Examination', 'show_in_menu' => true]
+                    'exam.php' => ['title' => 'Examination', 'show_in_menu' => true],
                 ]
             ],
 
@@ -173,7 +173,12 @@ class MenuConfig
                     'exam_summary_report.php' => ['title' => 'Exam Summary Report', 'show_in_menu' => false],
                     'reexam.php' => ['title' => 'Re-exam', 'show_in_menu' => false],
                     'reexam_record.php' => ['title' => 'Re-exam Records', 'show_in_menu' => false],
-                    'performance_report.php' => ['title' => 'Performance Report', 'show_in_menu' => false]
+                    'performance_report.php' => ['title' => 'Performance Report', 'show_in_menu' => false],
+                    // Holistic progress cards (holistic_util.php): teachers prepare the cards assigned to them
+                    'holistic_cards.php' => ['title' => 'Holistic Cards', 'show_in_menu' => false],
+                    'holistic_card_edit.php' => ['title' => 'Holistic Progress Card', 'show_in_menu' => false],
+                    'holistic_assign.php' => ['title' => 'Assign Holistic Cards', 'show_in_menu' => false],
+                    'print-holistic.php' => ['title' => 'Print Holistic Card', 'show_in_menu' => false]
                 ]
             ],
 

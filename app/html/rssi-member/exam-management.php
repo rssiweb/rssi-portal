@@ -9,6 +9,7 @@ if (!isLoggedIn("aid")) {
     exit;
 }
 validation();
+require_once __DIR__ . '/config/menu_config.php';
 ?>
 <!DOCTYPE html>
 <html lang="en">
@@ -93,106 +94,193 @@ validation();
 
                             <div class="container mt-5">
                                 <div class="row">
-                                    <div class="col-md-4">
-                                        <a href="exam_create.php" class="card-link">
-                                            <div class="card text-center">
-                                                <div class="card-body">
-                                                    <i class="bi bi-plus-circle-dotted icon"></i>
-                                                    <h5 class="card-title mt-3">Create Exam</h5>
-                                                    <p class="text-muted text-center small mt-2">Set up new examinations with schedules and details</p>
+                                    <?php if (MenuConfig::canAccessPage('exam_create.php')): ?>
+                                        <div class="col-md-4">
+                                            <a href="exam_create.php" class="card-link">
+                                                <div class="card text-center">
+                                                    <div class="card-body">
+                                                        <i class="bi bi-plus-circle-dotted icon"></i>
+                                                        <h5 class="card-title mt-3">Create Exam</h5>
+                                                        <p class="text-muted text-center small mt-2">Set up new examinations with schedules and details</p>
+                                                    </div>
                                                 </div>
-                                            </div>
-                                        </a>
-                                    </div>
-                                    <div class="col-md-4">
-                                        <a href="exam_allotment.php" class="card-link">
-                                            <div class="card text-center">
-                                                <div class="card-body">
-                                                    <i class="bi bi-person-check icon"></i>
-                                                    <h5 class="card-title mt-3">Exam Allotment</h5>
-                                                    <p class="text-muted text-center small mt-2">Assign invigilators and manage exam responsibilities</p>
+                                            </a>
+                                        </div>
+                                    <?php endif; ?>
+                                    <?php if (MenuConfig::canAccessPage('exam_allotment.php')): ?>
+                                        <div class="col-md-4">
+                                            <a href="exam_allotment.php" class="card-link">
+                                                <div class="card text-center">
+                                                    <div class="card-body">
+                                                        <i class="bi bi-person-check icon"></i>
+                                                        <h5 class="card-title mt-3">Exam Allotment</h5>
+                                                        <p class="text-muted text-center small mt-2">Assign invigilators and manage exam responsibilities</p>
+                                                    </div>
                                                 </div>
-                                            </div>
-                                        </a>
-                                    </div>
-                                    <div class="col-md-4">
-                                        <a href="exam_summary_report.php" class="card-link">
-                                            <div class="card text-center">
-                                                <div class="card-body">
-                                                    <i class="bi bi-file-text icon"></i>
-                                                    <h5 class="card-title mt-3">Exam Summary Report</h5>
-                                                    <p class="text-muted text-center small mt-2">Comprehensive overview of all examination activities</p>
+                                            </a>
+                                        </div>
+                                    <?php endif; ?>
+                                    <?php if (MenuConfig::canAccessPage('holistic_assign.php')): ?>
+                                        <div class="col-md-4">
+                                            <a href="holistic_assign.php" class="card-link">
+                                                <div class="card text-center">
+                                                    <div class="card-body">
+                                                        <i class="bi bi-journal-check icon"></i>
+                                                        <h5 class="card-title mt-3">Holistic Card Assignment</h5>
+                                                        <p class="text-muted text-center small mt-2">
+                                                            Assign Holistic Progress Cards to teachers and manage responsibilities
+                                                        </p>
+                                                    </div>
                                                 </div>
-                                            </div>
-                                        </a>
-                                    </div>
-                                    <div class="col-md-4">
-                                        <a href="progress_curve.php" class="card-link">
-                                            <div class="card text-center">
-                                                <div class="card-body">
-                                                    <i class="bi bi-graph-up icon"></i>
-                                                    <h5 class="card-title mt-3">Students' Progress Curve</h5>
-                                                    <p class="text-muted text-center small mt-2">Track and analyze student performance trends</p>
+                                            </a>
+                                        </div>
+                                    <?php endif; ?>
+                                    <?php if (MenuConfig::canAccessPage('holistic_cards.php')): ?>
+                                        <div class="col-md-4">
+                                            <a href="holistic_cards.php" class="card-link">
+                                                <div class="card text-center">
+                                                    <div class="card-body">
+                                                        <i class="bi bi-clipboard2-data icon"></i>
+                                                        <h5 class="card-title mt-3">Prepare Holistic Cards</h5>
+                                                        <p class="text-muted text-center small mt-2">
+                                                            Create and manage Holistic Progress Cards for students
+                                                        </p>
+                                                    </div>
                                                 </div>
-                                            </div>
-                                        </a>
-                                    </div>
-                                    <div class="col-md-4">
-                                        <a href="performance_report.php" class="card-link">
-                                            <div class="card text-center">
-                                                <div class="card-body">
-                                                    <i class="bi bi-file-earmark-bar-graph icon"></i>
-                                                    <h5 class="card-title mt-3">Performance Report</h5>
-                                                    <p class="text-muted text-center small mt-2">Analyze term-wise exam performance and class results</p>
+                                            </a>
+                                        </div>
+                                    <?php endif; ?>
+                                    <?php if (MenuConfig::canAccessPage('exam_summary_report.php')): ?>
+                                        <div class="col-md-4">
+                                            <a href="exam_summary_report.php" class="card-link">
+                                                <div class="card text-center">
+                                                    <div class="card-body">
+                                                        <i class="bi bi-file-text icon"></i>
+                                                        <h5 class="card-title mt-3">Exam Summary Report</h5>
+                                                        <p class="text-muted text-center small mt-2">Comprehensive overview of all examination activities</p>
+                                                    </div>
                                                 </div>
-                                            </div>
-                                        </a>
-                                    </div>
-                                    <div class="col-md-4">
-                                        <a href="reexam.php" class="card-link">
-                                            <div class="card text-center">
-                                                <div class="card-body">
-                                                    <i class="bi bi-arrow-repeat icon"></i>
-                                                    <h5 class="card-title mt-3">Re-examination Form</h5>
-                                                    <p class="text-muted text-center small mt-2">Process applications for supplementary examinations</p>
+                                            </a>
+                                        </div>
+                                    <?php endif; ?>
+                                    <?php if (MenuConfig::canAccessPage('progress_curve.php')): ?>
+                                        <div class="col-md-4">
+                                            <a href="progress_curve.php" class="card-link">
+                                                <div class="card text-center">
+                                                    <div class="card-body">
+                                                        <i class="bi bi-graph-up icon"></i>
+                                                        <h5 class="card-title mt-3">Students' Progress Curve</h5>
+                                                        <p class="text-muted text-center small mt-2">Track and analyze student performance trends</p>
+                                                    </div>
                                                 </div>
-                                            </div>
-                                        </a>
-                                    </div>
+                                            </a>
+                                        </div>
+                                    <?php endif; ?>
+                                    <?php if (MenuConfig::canAccessPage('performance_report.php')): ?>
+                                        <div class="col-md-4">
+                                            <a href="performance_report.php" class="card-link">
+                                                <div class="card text-center">
+                                                    <div class="card-body">
+                                                        <i class="bi bi-file-earmark-bar-graph icon"></i>
+                                                        <h5 class="card-title mt-3">Performance Report</h5>
+                                                        <p class="text-muted text-center small mt-2">Analyze term-wise exam performance and class results</p>
+                                                    </div>
+                                                </div>
+                                            </a>
+                                        </div>
+                                    <?php endif; ?>
+                                    <?php if (MenuConfig::canAccessPage('reexam.php')): ?>
+                                        <div class="col-md-4">
+                                            <a href="reexam.php" class="card-link">
+                                                <div class="card text-center">
+                                                    <div class="card-body">
+                                                        <i class="bi bi-arrow-repeat icon"></i>
+                                                        <h5 class="card-title mt-3">Re-examination Form</h5>
+                                                        <p class="text-muted text-center small mt-2">Process applications for supplementary examinations</p>
+                                                    </div>
+                                                </div>
+                                            </a>
+                                        </div>
+                                    <?php endif; ?>
 
-                                    <div class="col-md-4">
-                                        <a href="reexam_record.php" class="card-link">
-                                            <div class="card text-center">
-                                                <div class="card-body">
-                                                    <i class="bi bi-archive icon"></i>
-                                                    <h5 class="card-title mt-3">Re-examination Records</h5>
-                                                    <p class="text-muted text-center small mt-2">View history and status of all re-examinations</p>
+                                    <?php if (MenuConfig::canAccessPage('reexam_record.php')): ?>
+                                        <div class="col-md-4">
+                                            <a href="reexam_record.php" class="card-link">
+                                                <div class="card text-center">
+                                                    <div class="card-body">
+                                                        <i class="bi bi-archive icon"></i>
+                                                        <h5 class="card-title mt-3">Re-examination Records</h5>
+                                                        <p class="text-muted text-center small mt-2">View history and status of all re-examinations</p>
+                                                    </div>
                                                 </div>
-                                            </div>
-                                        </a>
-                                    </div>
-                                    <div class="col-md-4">
-                                        <a href="append-students.php" class="card-link">
-                                            <div class="card text-center">
-                                                <div class="card-body">
-                                                    <i class="bi bi-person-plus icon"></i>
-                                                    <h5 class="card-title mt-3">Add Students (Post Exam Creation)</h5>
-                                                    <p class="text-muted text-center small mt-2">Enroll additional students after exam setup</p>
+                                            </a>
+                                        </div>
+                                    <?php endif; ?>
+                                    <?php if (MenuConfig::canAccessPage('append-students.php')): ?>
+                                        <div class="col-md-4">
+                                            <a href="append-students.php" class="card-link">
+                                                <div class="card text-center">
+                                                    <div class="card-body">
+                                                        <i class="bi bi-person-plus icon"></i>
+                                                        <h5 class="card-title mt-3">Add Students (Post Exam Creation)</h5>
+                                                        <p class="text-muted text-center small mt-2">Enroll additional students after exam setup</p>
+                                                    </div>
                                                 </div>
-                                            </div>
-                                        </a>
-                                    </div>
-                                    <div class="col-md-4">
-                                        <a href="result-scheduler.php" class="card-link">
-                                            <div class="card text-center">
-                                                <div class="card-body">
-                                                    <i class="bi bi-calendar-event icon"></i>
-                                                    <h5 class="card-title mt-3">Result Scheduler</h5>
-                                                    <p class="text-muted text-center small mt-2">Plan and automate result declaration timelines</p>
+                                            </a>
+                                        </div>
+                                    <?php endif; ?>
+                                    <?php if (MenuConfig::canAccessPage('result-scheduler.php')): ?>
+                                        <div class="col-md-4">
+                                            <a href="result-scheduler.php" class="card-link">
+                                                <div class="card text-center">
+                                                    <div class="card-body">
+                                                        <i class="bi bi-calendar-event icon"></i>
+                                                        <h5 class="card-title mt-3">Result Scheduler</h5>
+                                                        <p class="text-muted text-center small mt-2">Plan and automate result declaration timelines</p>
+                                                    </div>
                                                 </div>
-                                            </div>
-                                        </a>
-                                    </div>
+                                            </a>
+                                        </div>
+                                    <?php endif; ?>
+                                    <?php if (MenuConfig::canAccessPage('holistic_assign.php')): ?>
+                                        <div class="col-md-4">
+                                            <a href="holistic_assign.php" class="card-link">
+                                                <div class="card text-center">
+                                                    <div class="card-body">
+                                                        <i class="bi bi-person-hearts icon"></i>
+                                                        <h5 class="card-title mt-3">Assign Holistic Cards</h5>
+                                                        <p class="text-muted text-center small mt-2">Choose students, exam and the class teacher who prepares their holistic progress card</p>
+                                                    </div>
+                                                </div>
+                                            </a>
+                                        </div>
+                                    <?php endif; ?>
+                                    <?php if (MenuConfig::canAccessPage('holistic_cards.php')): ?>
+                                        <div class="col-md-4">
+                                            <a href="holistic_cards.php" class="card-link">
+                                                <div class="card text-center">
+                                                    <div class="card-body">
+                                                        <i class="bi bi-clipboard2-heart icon"></i>
+                                                        <h5 class="card-title mt-3">Holistic Card Tracker</h5>
+                                                        <p class="text-muted text-center small mt-2">See which holistic cards are not started, in draft or submitted, and unlock corrections</p>
+                                                    </div>
+                                                </div>
+                                            </a>
+                                        </div>
+                                    <?php endif; ?>
+                                    <?php if (MenuConfig::canAccessPage('print-holistic.php')): ?>
+                                        <div class="col-md-4">
+                                            <a href="print-holistic.php" class="card-link">
+                                                <div class="card text-center">
+                                                    <div class="card-body">
+                                                        <i class="bi bi-printer icon"></i>
+                                                        <h5 class="card-title mt-3">Print Holistic Card</h5>
+                                                        <p class="text-muted text-center small mt-2">Download the holistic progress card of a student, like the report card</p>
+                                                    </div>
+                                                </div>
+                                            </a>
+                                        </div>
+                                    <?php endif; ?>
                                 </div>
                             </div>
 

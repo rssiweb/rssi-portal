@@ -26,6 +26,22 @@ function pt_me()
     ];
 }
 
+/**
+ * May this user see the tasks of this source?
+ * - 'assigned' => true sources list only tasks addressed to the user (their team, their tickets, their cards...):
+ *   normal page access is enough.
+ * - Every other source is a shared queue (anyone with the right access may act on it). Those need the user's
+ *   role to be given the page explicitly in the Access Panel. A page that is not restricted there (open to
+ *   everyone) shows its queue to Admin only, so it doesn't land in every associate's bell.
+ */
+function pt_page_allowed(array $src, array $me)
+{
+    if (!empty($src['assigned'])) return MenuConfig::canAccessPage($src['page']);
+    $d = MenuConfig::debugPageAccess($src['page']);
+    if (!empty($d['has_role_access']) && !empty($d['exists_in_db']) && empty($d['is_public'])) return true;
+    return !empty($d['is_public']) && $me['is_admin'];
+}
+
 function pt_last_opened()
 {
     global $con;
@@ -55,7 +71,7 @@ function pt_collect($withItems = true)
 
     foreach (pt_sources() as $key => $src) {
         try {
-            if (!MenuConfig::canAccessPage($src['page'])) continue;
+            if (!pt_page_allowed($src, $me)) continue;
             if (isset($src['allow']) && !($src['allow'])($me)) continue;
             // Sources worked out in PHP (no single SQL query): 'rows' => fn($me) => [[id, title, subtitle, created_at, when?], ...]
             if (isset($src['rows'])) {

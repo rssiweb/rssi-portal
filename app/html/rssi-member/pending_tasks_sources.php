@@ -10,7 +10,11 @@
  * Copy one entry and change:
  *   'label'   Group title shown in the list, e.g. 'Leave requests'.
  *   'icon'    Bootstrap icon name (https://icons.getbootstrap.com), e.g. 'bi-calendar-check'.
- *   'page'    The page where the task is done. Only users who can open this page (Access Panel rules) get the task.
+ *   'page'    The page the click opens, where the action is done. Who can see the task depends on access to THIS page
+ *             (no access = not part of their KRA), so it must be the same page as in 'open'.
+ *   'assigned' => true   when every row is addressed to the logged-in user (their team, their ticket, their card).
+ *             Leave it out for shared queues (e.g. profile changes, posts to review): then only roles that are given
+ *             the page in the Access Panel see the tasks; a page open to everyone shows its queue to Admin only.
  *   'allow'   Optional extra rule: fn($me) => true/false. $me = ['id','role','position','is_admin','is_supervisor'].
  *   'sql'     Query returning ONE ROW PER PENDING TASK with these columns:
  *               id          unique id of the request (text)
@@ -37,7 +41,8 @@ function pt_sources()
         'my_attendance' => [
             'label' => 'Your attendance needs attention',
             'icon'  => 'bi-calendar-x',
-            'page'  => 'home.php',
+            'page'  => 'exception-portal.php',   // where most of these are fixed
+            'assigned' => true,
             'pin'   => true,
             'rows'  => function ($me) {
                 global $con;
@@ -65,6 +70,7 @@ function pt_sources()
             'label' => 'Leave requests',
             'icon'  => 'bi-calendar2-check',
             'page'  => 'leave_approval.php',
+            'assigned' => true,
             'allow' => fn($me) => $me['is_admin'] || $me['is_supervisor'],
             'sql'   => "SELECT l.leaveid AS id, m.fullname || ' (' || l.applicantid || ')' AS title,
                             l.typeofleave || ', ' || TO_CHAR(l.fromdate, 'DD Mon') || CASE WHEN l.todate <> l.fromdate THEN ' - ' || TO_CHAR(l.todate, 'DD Mon') ELSE '' END
@@ -140,6 +146,7 @@ function pt_sources()
             'label' => 'Tickets assigned to you',
             'icon'  => 'bi-life-preserver',
             'page'  => 'ticket-dashboard.php',
+            'assigned' => true,
             'sql'   => "SELECT t.ticket_id AS id, t.short_description AS title,
                             COALESCE(t.severity, '') || ' - ' || COALESCE(s.status, 'Open') || ' - raised by ' || COALESCE(rb.fullname, t.raised_by) AS subtitle,
                             COALESCE(a.timestamp, t.timestamp) AS created_at
@@ -156,6 +163,7 @@ function pt_sources()
             'label' => 'Goal sheets',
             'icon'  => 'bi-bullseye',
             'page'  => 'my_appraisal.php',
+            'assigned' => true,
             'sql'   => "SELECT g.goalsheetid AS id, COALESCE(m.fullname, g.appraisee_associatenumber) || ' - ' || g.appraisaltype || ' ' || g.appraisalyear AS title,
                             x.todo AS subtitle, x.since AS created_at, x.page
                         FROM appraisee_response g
@@ -246,7 +254,7 @@ function pt_sources()
         'student_registration' => [
             'label' => 'Student registration pending',
             'icon'  => 'bi-person-plus',
-            'page'  => 'process-hub.php',
+            'page'  => 'admission_admin.php',
             'sql'   => "SELECT s.student_id AS id, COALESCE(s.studentname, s.student_id) || ' (' || s.student_id || ')' AS title,
                             'Registration incomplete' || COALESCE(' - ' || NULLIF(s.preferredbranch, ''), '') AS subtitle,
                             NULLIF(s.doa::text, '')::timestamp AS created_at
@@ -259,7 +267,7 @@ function pt_sources()
         'onboarding' => [
             'label' => 'Onboarding pending',
             'icon'  => 'bi-box-arrow-in-right',
-            'page'  => 'process-hub.php',
+            'page'  => 'onboarding.php',
             'sql'   => "SELECT o.onboarding_associate_id AS id, COALESCE(m.fullname, o.onboarding_associate_id) || ' (' || o.onboarding_associate_id || ')' AS title,
                             'Onboarding not completed' AS subtitle, NULLIF(o.onboard_initiated_on::text, '')::timestamp AS created_at
                         FROM onboarding o LEFT JOIN rssimyaccount_members m ON m.associatenumber = o.onboarding_associate_id
@@ -269,7 +277,7 @@ function pt_sources()
         'exit' => [
             'label' => 'Exit process pending',
             'icon'  => 'bi-box-arrow-right',
-            'page'  => 'process-hub.php',
+            'page'  => 'exit.php',
             'sql'   => "SELECT x.exit_associate_id AS id, COALESCE(m.fullname, x.exit_associate_id) || ' (' || x.exit_associate_id || ')' AS title,
                             'Exit not completed' AS subtitle, NULLIF(x.exit_initiated_on::text, '')::timestamp AS created_at
                         FROM associate_exit x LEFT JOIN rssimyaccount_members m ON m.associatenumber = x.exit_associate_id
@@ -301,6 +309,7 @@ function pt_sources()
             'label' => 'Facility hygiene approvals',
             'icon'  => 'bi-droplet-half',
             'page'  => 'facility-hygiene-monitoring.php',
+            'assigned' => true,
             'allow' => fn($me) => $me['position'] === 'Assistant Teacher' || $me['role'] === 'Offline Manager' || $me['is_admin'],
             // sql may also be a function of $me when the rule depends on role or position
             'sql'   => function ($me) {
@@ -318,6 +327,20 @@ function pt_sources()
                         WHERE " . ($steps ? implode(' OR ', $steps) : 'false');
             },
             'open'  => fn($r) => ['url' => 'facility-hygiene-monitoring.php?tab=' . $r['tab']],
+        ],
+
+        /* ---------------- Holistic progress cards I have to prepare (class teacher) ---------------- */
+        'holistic' => [
+            'label' => 'Holistic cards to prepare',
+            'icon'  => 'bi-clipboard2-heart',
+            'page'  => 'holistic_card_edit.php',
+            'assigned' => true,
+            'sql'   => "SELECT hc.id::text AS id, COALESCE(s.studentname, hc.student_id) || ' (' || hc.student_id || ')' AS title,
+                            hc.exam_type || ' ' || hc.academic_year || COALESCE(' · ' || hc.class, '') || ' · ' || CASE hc.status WHEN 'Draft' THEN 'draft saved' ELSE 'not started' END AS subtitle,
+                            COALESCE(hc.unlocked_on, hc.assigned_on) AS created_at
+                        FROM holistic_cards hc LEFT JOIN rssimyprofile_student s ON s.student_id = hc.student_id
+                        WHERE hc.teacher_id = $1 AND hc.status <> 'Submitted'",
+            'open'  => fn($r) => ['url' => 'holistic_card_edit.php?id=' . (int)$r['id']],
         ],
     ];
 }
