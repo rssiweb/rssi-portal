@@ -129,6 +129,28 @@ if ($hasFilter) {
     $resultArr = pg_fetch_all($result) ?: [];
 }
 
+// Reminders (goalsheet_remind.php, controlled in the Access Panel)
+require_once __DIR__ . '/config/menu_config.php';
+$canRemind = MenuConfig::canAccessPage('goalsheet_remind.php') && $filterstatus === 'Active';
+/** Who the goal sheet is waiting for (same rules as goalsheet_remind.php): [role label, associate number, what] or null */
+$waitingOn = function (array $g) {
+    if (!empty($g['ipf_process_closed_on'])) return null;
+    $yes = fn($v) => ($v ?? '') === 'yes';
+    if (!$yes($g['appraisee_response_complete'])) return ['Appraisee', $g['appraisee_associatenumber'], $g['aname'], 'self-assessment'];
+    if (!empty($g['manager1_associatenumber']) && !$yes($g['manager1_evaluation_complete'])) return ['Immediate Manager', $g['manager1_associatenumber'], $g['mname1'], 'evaluation'];
+    if (!$yes($g['manager_evaluation_complete'])) return ['Manager', $g['manager_associatenumber'], $g['mname'], 'evaluation'];
+    if (!$yes($g['reviewer_response_complete'])) return ['Reviewer', $g['reviewer_associatenumber'], $g['rname'], 'review'];
+    if (empty($g['ipf_response'])) return ['Appraisee', $g['appraisee_associatenumber'], $g['aname'], 'IPF response'];
+    return null;
+};
+$lastReminder = [];
+if ($canRemind && !empty($resultArr)) {
+    $lr = @pg_query_params($con, "SELECT DISTINCT ON (goalsheetid) goalsheetid, channel, sent_on FROM goalsheet_reminders
+        WHERE goalsheetid = ANY($1::text[]) ORDER BY goalsheetid, sent_on DESC",
+        ['{' . implode(',', array_map(fn($v) => '"' . str_replace(['\\', '"'], '', (string)$v) . '"', array_column($resultArr, 'goalsheetid'))) . '}']);
+    if ($lr) while ($l = pg_fetch_assoc($lr)) $lastReminder[$l['goalsheetid']] = $l;
+}
+
 // Appraisee feedback on the appraisal discussion: Admin only
 $showFeedback = ($role == 'Admin');
 $fbMap = [];
@@ -313,10 +335,17 @@ $person = fn($name, $id) => $id ? $h(trim(($name ?? '') . ' (' . $id . ')')) : '
                             <?php endif; ?>
 
                             <!-- ================= RESULTS ================= -->
+                            <?php if ($canRemind && $resultArr): ?>
+                                <div class="d-flex flex-wrap align-items-center gap-2 mb-2 p-2 rounded border bg-light" id="remindBar">
+                                    <span class="small" id="remindCount">Select goal sheets to remind the person they are waiting for.</span>
+                                    <button type="button" class="btn btn-sm btn-primary ms-auto" id="remindSelected" disabled><i class="bi bi-bell"></i> Remind selected</button>
+                                </div>
+                            <?php endif; ?>
                             <div class="table-responsive">
                                 <table class="table" id="table-id">
                                     <thead>
                                         <tr>
+                                            <?php if ($canRemind): ?><th scope="col" style="width:30px"><input type="checkbox" class="form-check-input" id="remindAll" title="Select all pending"></th><?php endif; ?>
                                             <th scope="col">Goal sheet ID</th>
                                             <th scope="col">Appraisee</th>
                                             <th scope="col">Manager1</th>
@@ -331,6 +360,7 @@ $person = fn($name, $id) => $id ? $h(trim(($name ?? '') . ' (' . $id . ')')) : '
                                             <th scope="col">Appraisee responded on</th>
                                             <th scope="col">Closed on</th>
                                             <?php if ($showFeedback): ?><th scope="col">Discussion feedback</th><?php endif; ?>
+                                            <?php if ($canRemind): ?><th scope="col">Waiting on / Reminder</th><?php endif; ?>
                                         </tr>
                                     </thead>
                                     <tbody>
@@ -350,6 +380,9 @@ $person = fn($name, $id) => $id ? $h(trim(($name ?? '') . ' (' . $id . ')')) : '
                                                 }
                                             ?>
                                                 <tr>
+                                                    <?php if ($canRemind): $wo = $waitingOn($array); ?>
+                                                        <td><?php if ($wo): ?><input type="checkbox" class="form-check-input remind-check" value="<?= $h($array['goalsheetid']) ?>" aria-label="Select goal sheet <?= $h($array['goalsheetid']) ?>"><?php endif; ?></td>
+                                                    <?php endif; ?>
                                                     <td>
                                                         <?php if ($roleBasedLink != ''): ?>
                                                             <a href="<?= $h($roleBasedLink) ?>"><?= $h($array['goalsheetid']) ?></a>
@@ -402,6 +435,20 @@ $person = fn($name, $id) => $id ? $h(trim(($name ?? '') . ' (' . $id . ')')) : '
                                                                 </button>
                                                             <?php elseif ($array['status'] === 'IPF released'): ?>
                                                                 <span class="text-muted small">Awaiting</span>
+                                                            <?php endif; ?>
+                                                        </td>
+                                                    <?php endif; ?>
+                                                    <?php if ($canRemind): ?>
+                                                        <td style="min-width:170px">
+                                                            <?php if ($wo): ?>
+                                                                <div class="small"><strong><?= $h($wo[0]) ?></strong> &middot; <?= $h($wo[3]) ?></div>
+                                                                <div class="small text-muted"><?= $h(trim(($wo[2] ?? '') . ' (' . $wo[1] . ')')) ?></div>
+                                                                <button type="button" class="btn btn-sm btn-outline-primary mt-1 remind-one" data-id="<?= $h($array['goalsheetid']) ?>"><i class="bi bi-bell"></i> Remind</button>
+                                                                <?php if (isset($lastReminder[$array['goalsheetid']])): $lrm = $lastReminder[$array['goalsheetid']]; ?>
+                                                                    <div class="small text-muted mt-1" title="Last reminder"><i class="bi bi-clock-history"></i> <?= $h(ucfirst($lrm['channel'])) ?>, <?= $h(date('d M, g:i A', strtotime($lrm['sent_on']))) ?></div>
+                                                                <?php endif; ?>
+                                                            <?php else: ?>
+                                                                <span class="small text-muted">Nothing pending</span>
                                                             <?php endif; ?>
                                                         </td>
                                                     <?php endif; ?>
@@ -478,7 +525,143 @@ $person = fn($name, $id) => $id ? $h(trim(($name ?? '') . ' (' . $id . ')')) : '
     <?php endif; ?>
 
     <!-- Vendor JS Files -->
+    <?php if ($canRemind): ?>
+        <!-- Reminder preview (goalsheet_remind.php) -->
+        <div class="modal fade" id="remindModal" tabindex="-1" aria-labelledby="remindTitle" aria-hidden="true">
+            <div class="modal-dialog modal-lg modal-dialog-scrollable">
+                <div class="modal-content">
+                    <div class="modal-header">
+                        <div>
+                            <h5 class="modal-title" id="remindTitle">Send reminder</h5>
+                            <div class="small text-muted">Check the message, then send it by email, or open it in WhatsApp.</div>
+                        </div>
+                        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                    </div>
+                    <div class="modal-body">
+                        <label for="remindNote" class="form-label small fw-semibold">Personal note <span class="fw-normal text-muted">(optional, added to every message)</span></label>
+                        <div class="d-flex gap-2 mb-3">
+                            <textarea class="form-control no-refiner" id="remindNote" rows="2" maxlength="1000" placeholder="e.g. The appraisal cycle closes on 31 March. Please complete it this week."></textarea>
+                            <button type="button" class="btn btn-outline-secondary btn-sm align-self-start text-nowrap" id="remindRefresh"><i class="bi bi-arrow-repeat"></i> Update preview</button>
+                        </div>
+                        <div id="remindResult"></div>
+                        <div id="remindBody"><div class="text-center text-muted py-4"><span class="spinner-border spinner-border-sm"></span> Preparing preview...</div></div>
+                    </div>
+                    <div class="modal-footer">
+                        <span class="small text-muted me-auto" id="remindFoot"></span>
+                        <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Close</button>
+                        <button type="button" class="btn btn-primary" id="remindSend" disabled><i class="bi bi-envelope"></i> Send email</button>
+                    </div>
+                </div>
+            </div>
+        </div>
+        <style>
+            .rm-item { border: 1px solid #e6e9f2; border-radius: 10px; padding: .7rem .85rem; margin-bottom: .6rem; }
+            .rm-item .to { font-weight: 600; color: #18214d; }
+            .rm-item .meta { font-size: 12.5px; color: #6b7280; }
+            .rm-item pre { white-space: pre-wrap; font-family: inherit; font-size: 13px; background: #f8f9fc; border-radius: 8px; padding: .55rem .7rem; margin: .5rem 0 0; max-height: 200px; overflow: auto; }
+            .rm-item .subj { font-size: 13px; margin-top: .35rem; }
+        </style>
+    <?php endif; ?>
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.2.3/dist/js/bootstrap.bundle.min.js" integrity="sha384-kenU1KFdBIe4zVF0s0G1M5b4hcpxyD9F7jL+jjXkk+Q2h455rYXK/7HAuoJl+0I4" crossorigin="anonymous"></script>
+    <?php if ($canRemind): ?>
+        <script>
+            (function() {
+                const modalEl = document.getElementById('remindModal');
+                if (!modalEl) return;
+                const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+                let ids = [], items = [];
+                const post = data => {
+                    const fd = new FormData();
+                    Object.entries(data).forEach(([k, v]) => Array.isArray(v) ? v.forEach(x => fd.append(k + '[]', x)) : fd.append(k, v));
+                    return fetch('goalsheet_remind.php', { method: 'POST', body: fd, headers: { 'X-Requested-With': 'fetch' } })
+                        .then(r => r.json()).catch(() => ({ success: false, message: 'Could not reach the server.' }));
+                };
+                const checks = () => Array.from(document.querySelectorAll('.remind-check'));
+                function syncBar() {
+                    const sel = checks().filter(c => c.checked).length;
+                    const btn = document.getElementById('remindSelected');
+                    if (btn) btn.disabled = !sel;
+                    const c = document.getElementById('remindCount');
+                    if (c) c.textContent = sel ? sel + ' goal sheet(s) selected' : 'Select goal sheets to remind the person they are waiting for.';
+                    const all = document.getElementById('remindAll');
+                    if (all) { all.checked = sel > 0 && sel === checks().length; all.indeterminate = sel > 0 && sel < checks().length; }
+                }
+                document.addEventListener('change', e => {
+                    if (e.target.id === 'remindAll') checks().forEach(c => c.checked = e.target.checked);
+                    if (e.target.id === 'remindAll' || e.target.classList.contains('remind-check')) syncBar();
+                });
+                document.addEventListener('click', e => {
+                    const one = e.target.closest('.remind-one');
+                    if (one) open([one.dataset.id]);
+                    if (e.target.closest('#remindSelected')) open(checks().filter(c => c.checked).map(c => c.value));
+                });
+
+                function open(list) {
+                    ids = list;
+                    document.getElementById('remindNote').value = '';
+                    document.getElementById('remindResult').innerHTML = '';
+                    bootstrap.Modal.getOrCreateInstance(modalEl).show();
+                    preview();
+                }
+                function preview() {
+                    const body = document.getElementById('remindBody'), send = document.getElementById('remindSend');
+                    body.innerHTML = '<div class="text-center text-muted py-4"><span class="spinner-border spinner-border-sm"></span> Preparing preview...</div>';
+                    send.disabled = true;
+                    post({ action: 'preview', ids, note: document.getElementById('remindNote').value }).then(d => {
+                        if (!d.success) { body.innerHTML = '<div class="alert alert-danger">' + esc(d.message || 'Could not prepare the preview.') + '</div>'; return; }
+                        items = d.items || [];
+                        let html = '';
+                        if (d.skipped && d.skipped.length) {
+                            html += '<div class="alert alert-warning small"><strong>Not included:</strong><ul class="mb-0">' + d.skipped.map(s => '<li>' + esc(s.goalsheetid) + ': ' + esc(s.reason) + '</li>').join('') + '</ul></div>';
+                        }
+                        items.forEach((it, i) => {
+                            html += '<div class="rm-item">' +
+                                '<div class="d-flex flex-wrap justify-content-between gap-2 align-items-start">' +
+                                '<div><div class="to">' + esc(it.to_name) + ' <span class="badge bg-light text-dark border">' + esc(it.role) + '</span></div>' +
+                                '<div class="meta">Goal sheet ' + esc(it.goalsheetid) + ' &middot; ' + (it.email ? esc(it.email) : '<span class="text-danger">no email</span>') + ' &middot; ' + (it.phone ? esc(it.phone) : '<span class="text-danger">no phone</span>') + '</div>' +
+                                (it.last ? '<div class="meta"><i class="bi bi-clock-history"></i> Last reminder: ' + esc(it.last) + '</div>' : '') + '</div>' +
+                                '<div class="d-flex gap-2">' + (it.wa_url ? '<a class="btn btn-sm btn-success wa-btn" target="_blank" rel="noopener" data-i="' + i + '" href="' + esc(it.wa_url) + '"><i class="bi bi-whatsapp"></i> WhatsApp</a>' : '<span class="small text-muted">No WhatsApp number</span>') + '</div></div>' +
+                                '<div class="subj"><span class="text-muted">Email subject:</span> ' + esc(it.subject) + '</div>' +
+                                '<pre>' + esc(it.text) + '</pre></div>';
+                        });
+                        if (!items.length) html += '<div class="text-muted text-center py-3">There is nothing to remind for the selected goal sheet(s).</div>';
+                        body.innerHTML = html;
+                        const withEmail = items.filter(it => it.email).length;
+                        send.disabled = !withEmail;
+                        send.innerHTML = '<i class="bi bi-envelope"></i> Send email' + (withEmail > 1 ? ' to ' + withEmail : '');
+                        document.getElementById('remindTitle').textContent = items.length === 1 ? 'Remind ' + items[0].to_name : 'Remind ' + items.length + ' people';
+                        document.getElementById('remindFoot').textContent = items.length > withEmail ? (items.length - withEmail) + ' without an email address: use WhatsApp for them.' : '';
+                    });
+                }
+                document.getElementById('remindRefresh').addEventListener('click', preview);
+                // WhatsApp opens in a new tab with the message ready; we only record that a reminder was sent
+                document.getElementById('remindBody').addEventListener('click', e => {
+                    const a = e.target.closest('.wa-btn');
+                    if (!a) return;
+                    const it = items[parseInt(a.dataset.i, 10)];
+                    post({ action: 'log_whatsapp', ids: [it.goalsheetid], note: document.getElementById('remindNote').value });
+                    a.classList.replace('btn-success', 'btn-outline-success');
+                    a.innerHTML = '<i class="bi bi-check2"></i> Opened in WhatsApp';
+                });
+                document.getElementById('remindSend').addEventListener('click', () => {
+                    const send = document.getElementById('remindSend'), withEmail = items.filter(it => it.email).length;
+                    if (!confirm('Send ' + withEmail + ' reminder email(s) now?')) return;
+                    send.disabled = true;
+                    send.innerHTML = '<span class="spinner-border spinner-border-sm"></span> Sending...';
+                    post({ action: 'send_email', ids: items.map(it => it.goalsheetid), note: document.getElementById('remindNote').value }).then(d => {
+                        const res = document.getElementById('remindResult');
+                        res.innerHTML = '<div class="alert ' + (d.success ? (d.failed && d.failed.length ? 'alert-warning' : 'alert-success') : 'alert-danger') + '">' +
+                            '<strong>' + esc(d.message || '') + '</strong>' +
+                            (d.failed && d.failed.length ? '<ul class="mb-0 mt-1 small">' + d.failed.map(f => '<li>' + esc(f) + '</li>').join('') + '</ul>' : '') + '</div>';
+                        send.innerHTML = '<i class="bi bi-check2-all"></i> Sent';
+                        res.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+                    });
+                });
+                modalEl.addEventListener('hidden.bs.modal', () => { if (document.getElementById('remindSend').innerHTML.includes('Sent')) location.reload(); });
+                syncBar();
+            })();
+        </script>
+    <?php endif; ?>
 
     <!-- Template Main JS File -->
     <script src="../assets_new/js/main.js"></script>
@@ -528,6 +711,7 @@ $person = fn($name, $id) => $id ? $h(trim(($name ?? '') . ' (' . $id . ')')) : '
 
             <?php if (!empty($resultArr)) : ?>
                 $('#table-id').DataTable({
+                    <?php if ($canRemind): ?>columnDefs: [{ orderable: false, targets: 0 }],<?php endif; ?>
                     order: [] // keep server order
                 });
             <?php endif; ?>
