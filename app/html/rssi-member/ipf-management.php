@@ -152,6 +152,14 @@ if ($canRemind && !empty($resultArr)) {
     if ($lr) while ($l = pg_fetch_assoc($lr)) $lastReminder[$l['goalsheetid']] = $l;
 }
 
+// PDF copies requested by appraisees (goalsheet_copy_approval.php, controlled in the Access Panel)
+$canCopies = MenuConfig::canAccessPage('goalsheet_copy_approval.php');
+$copyMap = [];
+if ($canCopies && !empty($resultArr)) {
+    require_once __DIR__ . '/goalsheet_copy_util.php';
+    $copyMap = gc_latest($con, array_column($resultArr, 'goalsheetid'));
+}
+
 // Appraisee feedback on the appraisal discussion: Admin only
 $showFeedback = ($role == 'Admin');
 $fbMap = [];
@@ -340,7 +348,8 @@ $person = fn($name, $id) => $id ? $h(trim(($name ?? '') . ' (' . $id . ')')) : '
                                 <div class="d-flex flex-wrap align-items-center gap-2 mb-2 p-2 rounded border bg-light" id="remindBar">
                                     <span class="small" id="remindCount">Select goal sheets to remind the person they are waiting for.</span>
                                     <?php if ($canReminderSettings): ?><a href="goalsheet_reminder_settings.php" class="btn btn-sm btn-outline-secondary ms-auto" title="Business days before the end date each step is due"><i class="bi bi-gear"></i> Reminder settings</a><?php endif; ?>
-                                    <button type="button" class="btn btn-sm btn-primary <?= $canReminderSettings ? '' : 'ms-auto' ?>" id="remindSelected" disabled><i class="bi bi-bell"></i> Remind selected</button>
+                                    <?php if ($canCopies): ?><a href="goalsheet_copy_approval.php" class="btn btn-sm btn-outline-secondary <?= $canReminderSettings ? '' : 'ms-auto' ?>" title="Approve copy requests or download any goal sheet as PDF"><i class="bi bi-file-earmark-pdf"></i> Goal sheet copies</a><?php endif; ?>
+                                    <button type="button" class="btn btn-sm btn-primary <?= ($canReminderSettings || $canCopies) ? '' : 'ms-auto' ?>" id="remindSelected" disabled><i class="bi bi-bell"></i> Remind selected</button>
                                 </div>
                             <?php endif; ?>
                             <div class="table-responsive">
@@ -363,6 +372,7 @@ $person = fn($name, $id) => $id ? $h(trim(($name ?? '') . ' (' . $id . ')')) : '
                                             <th scope="col">Closed on</th>
                                             <?php if ($showFeedback): ?><th scope="col">Discussion feedback</th><?php endif; ?>
                                             <?php if ($canRemind): ?><th scope="col">Waiting on / Reminder</th><?php endif; ?>
+                                            <?php if ($canCopies): ?><th scope="col">PDF copy request</th><?php endif; ?>
                                         </tr>
                                     </thead>
                                     <tbody>
@@ -451,6 +461,27 @@ $person = fn($name, $id) => $id ? $h(trim(($name ?? '') . ' (' . $id . ')')) : '
                                                                 <?php endif; ?>
                                                             <?php else: ?>
                                                                 <span class="small text-muted">Nothing pending</span>
+                                                            <?php endif; ?>
+                                                        </td>
+                                                    <?php endif; ?>
+                                                    <?php if ($canCopies): $cp = $copyMap[$array['goalsheetid']] ?? null; ?>
+                                                        <td class="small" style="min-width:120px">
+                                                            <?php if (!$cp): ?>
+                                                                <span class="text-muted">-</span>
+                                                            <?php else: ?>
+                                                                <?php if ($cp['status'] === 'Pending'): ?>
+                                                                    <a href="goalsheet_copy_approval.php?id=<?= (int)$cp['id'] ?>" class="badge bg-warning text-dark text-decoration-none">Requested</a>
+                                                                    <div class="text-muted"><?= $h(date('d/m/Y', strtotime($cp['requested_on']))) ?></div>
+                                                                <?php elseif ($cp['status'] === 'Rejected'): ?>
+                                                                    <span class="badge bg-danger">Rejected</span>
+                                                                    <div class="text-muted"><?= $h(date('d/m/Y', strtotime($cp['decided_on']))) ?></div>
+                                                                <?php else: ?>
+                                                                    <span class="badge bg-success">Emailed</span>
+                                                                    <div class="text-muted"><?= $h(date('d/m/Y', strtotime($cp['decided_on']))) ?></div>
+                                                                <?php endif; ?>
+                                                                <?php if (!empty($cp['last_pdf_id'])): ?>
+                                                                    <a href="goalsheet_copy_download.php?id=<?= (int)$cp['last_pdf_id'] ?>" class="d-inline-block mt-1" title="The copy that was emailed to the appraisee"><i class="bi bi-envelope-paper"></i> Emailed copy</a>
+                                                                <?php endif; ?>
                                                             <?php endif; ?>
                                                         </td>
                                                     <?php endif; ?>

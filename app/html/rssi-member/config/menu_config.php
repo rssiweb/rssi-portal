@@ -343,6 +343,7 @@ class MenuConfig
                     'appraisee_response.php' => ['title' => 'Appraisee Response', 'show_in_menu' => false],
                     'reviewer_response.php' => ['title' => 'Reviewer Response', 'show_in_menu' => false],
                     'create_goalsheet.php' => ['title' => 'Create Goal Sheet', 'show_in_menu' => false],
+                    'goalsheet_copy_approval.php' => ['title' => 'Goal Sheet Copy Requests', 'show_in_menu' => false],
                     'goalsheet_reminder_settings.php' => ['title' => 'Goal Sheet Reminder Settings', 'show_in_menu' => false]
                 ]
             ],

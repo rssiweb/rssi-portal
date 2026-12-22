@@ -52,7 +52,7 @@ function template_file($file, $hash)
     return $string;
 }
 
-function sendEmail($template, $data, $emails, $bcc = true, $cc = '')
+function sendEmail($template, $data, $emails, $bcc = true, $cc = '', $attachments = [])
 {
     $mail = new PHPMailer(true);
 
@@ -106,6 +106,11 @@ function sendEmail($template, $data, $emails, $bcc = true, $cc = '')
                     $mail->addCC($ccEmail);
                 }
             }
+        }
+
+        // Optional attachments: ['file name.pdf' => file contents]
+        foreach ((array)$attachments as $attName => $attData) {
+            $mail->addStringAttachment($attData, $attName);
         }
 
         // Email content setup

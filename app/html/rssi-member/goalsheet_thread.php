@@ -669,7 +669,7 @@ if (!function_exists('gt_parse')) {
             .gt-metric-v { font-size: 1.15rem; font-weight: 600; }
             .gt-metric select { min-width: 100px; }
             /* Chat-style thread: own comments on the right, everyone else on the left */
-            .gt-thread { background: #f4f6fa; border-radius: 10px; padding: .75rem; }
+            .gt-thread { background: #f4f6fa; border-radius: 10px; padding: .75rem; max-height: 420px; overflow-y: auto; overscroll-behavior: contain; }
             .gt-thread:has(.gt-empty) { background: transparent; padding: 0; }
             .gt-day { text-align: center; margin: .25rem 0 .6rem; }
             .gt-day span { background: #e3e8f0; color: #5f6b7a; font-size: .72rem; padding: .1rem .65rem; border-radius: 10px; }
@@ -682,9 +682,12 @@ if (!function_exists('gt_parse')) {
             .gt-comment .gt-c-head { font-size: .8rem; font-weight: 700; margin-bottom: .05rem; }
             .gt-comment .gt-c-head .gt-role { font-weight: 400; margin-left: .3rem; }
             .gt-comment .gt-c-text { white-space: pre-wrap; word-break: break-word; font-size: .92rem; }
-            .gt-comment .gt-c-meta { text-align: right; font-size: .68rem; color: #8a929a; margin-top: .1rem; }
-            .gt-comment .gt-c-actions { text-align: right; }
-            .gt-comment .gt-c-actions a { margin: 0 0 0 .6rem; }
+            .gt-comment .gt-c-foot { display: flex; justify-content: flex-end; align-items: baseline; gap: .6rem; flex-wrap: wrap; margin-top: .1rem; }
+            .gt-comment .gt-c-meta { font-size: .68rem; color: #8a929a; }
+            .gt-comment .gt-c-actions { font-size: .72rem; }
+            .gt-comment .gt-c-actions:empty { display: none; }
+            .gt-comment .gt-c-actions a { margin: 0 0 0 .5rem; font-size: .72rem; }
+            .gt-comment .gt-c-actions .gt-left { font-size: .68rem; }
             .gt-role { font-size: .7rem; border: 1px solid #ced4da; border-radius: 10px; padding: 0 .4rem; color: #495057; }
             .gt-c-actions a { font-size: .78rem; margin-right: .6rem; }
             .gt-empty { color: #adb5bd; font-size: .9rem; padding: .4rem 0 .8rem; }
@@ -777,6 +780,10 @@ if (!function_exists('gt_parse')) {
                 function render(slot) {
                     const box = document.querySelector(`.gt-thread[data-slot="${slot}"]`);
                     if (!box) return;
+                    // stay at the newest comment unless the reader has scrolled up to read older ones
+                    const first = !box.dataset.shown;
+                    const atBottom = first || box.dataset.stick === '1' || box.scrollHeight - box.scrollTop - box.clientHeight < 40;
+                    const keepTop = box.scrollTop;
                     box.innerHTML = '';
                     const list = SLOTS[slot] || [];
                     if (!list.length) box.appendChild(el('div', { class: 'gt-empty', text: CFG.canComment ? 'No comments yet. Start the conversation below.' : 'No comments.' }));
@@ -801,11 +808,13 @@ if (!function_exists('gt_parse')) {
                                 el('span', { class: 'gt-role', text: c.roleLabel })
                             ]),
                             el('div', { class: 'gt-c-text', text: c.text }),
-                            el('div', { class: 'gt-c-meta', text: meta }),
-                            actions
+                            el('div', { class: 'gt-c-foot' }, [actions, el('span', { class: 'gt-c-meta', text: meta })])
                         ]);
                         box.appendChild(el('div', { class: 'gt-comment ' + (mine ? 'mine' : 'theirs'), id: `gt-c-${c.id}` }, mine ? [bubble] : [avatar(c), bubble]));
                     });
+                    box.dataset.shown = '1';
+                    box.dataset.stick = '';
+                    box.scrollTop = atBottom ? box.scrollHeight : keepTop;
                     tick();
                 }
 
@@ -892,6 +901,8 @@ if (!function_exists('gt_parse')) {
                         if (!t) return ta.focus();
                         const done = busy(send, 'Posting...');
                         ta.readOnly = true;
+                        const th = document.querySelector(`.gt-thread[data-slot="${slot}"]`);
+                        if (th) th.dataset.stick = '1';   // show your new comment
                         try { await call('add', { slot, text: t }); ta.value = ''; counter.textContent = `0/${CFG.maxLen}`; }
                         catch (err) { alert(err.message); }
                         finally { done(); ta.readOnly = false; }

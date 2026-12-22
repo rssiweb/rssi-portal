@@ -285,6 +285,21 @@ function pt_sources()
             'open'  => fn($r) => ['url' => 'exit.php?associate-number=' . rawurlencode($r['id'])],
         ],
 
+        /* ---------------- Goal sheet PDF copies requested by appraisees (goalsheet_copy_approval.php) ---------------- */
+        'goalsheet_copy' => [
+            'label' => 'Goal sheet copy requests',
+            'icon'  => 'bi-file-earmark-pdf',
+            'page'  => 'goalsheet_copy_approval.php',
+            'sql'   => "SELECT r.id::text AS id, COALESCE(m.fullname, r.requested_by) || ' (' || r.requested_by || ')' AS title,
+                            'Goal sheet ' || r.goalsheetid || COALESCE(' · ' || g.appraisaltype || ' ' || g.appraisalyear, '') AS subtitle,
+                            r.requested_on AS created_at
+                        FROM goalsheet_copy_requests r
+                        LEFT JOIN rssimyaccount_members m ON m.associatenumber = r.requested_by
+                        LEFT JOIN appraisee_response g ON g.goalsheetid = r.goalsheetid
+                        WHERE r.status = 'Pending'",
+            'open'  => fn($r) => ['url' => 'goalsheet_copy_approval.php?id=' . (int)$r['id']],
+        ],
+
         /* ---------------- Documents to verify: Admin (Archive Approval), one item per document ---------------- */
         'archive' => [
             'label' => 'Documents to verify',

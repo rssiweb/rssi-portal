@@ -1,0 +1,26 @@
+Goal sheet copy requested - {{appraisee_name}} - Goal Sheet ID: {{goalsheetid}}
+{{appraisee_name}} ({{appraisee_id}}) has requested a PDF copy of goal sheet {{goalsheetid}}. Review it here: {{link}}
+<!DOCTYPE html>
+<html>
+
+<head>
+    <title>Goal Sheet Copy Request</title>
+</head>
+
+<body style="font-family: Arial, Helvetica, sans-serif; color: #222; line-height: 1.5;">
+    <p>Dear HR Team,</p>
+    <p>A PDF copy of the following goal sheet has been requested and is awaiting approval:</p>
+    <table style="border-collapse: collapse; margin: 6px 0 10px;">
+        <tr><td style="padding:3px 16px 3px 0;color:#555;">Request #:</td><td><b>{{request_id}}</b></td></tr>
+        <tr><td style="padding:3px 16px 3px 0;color:#555;">Goal Sheet ID:</td><td><b>{{goalsheetid}}</b></td></tr>
+        <tr><td style="padding:3px 16px 3px 0;color:#555;">Appraisee:</td><td>{{appraisee_name}} ({{appraisee_id}})</td></tr>
+        <tr><td style="padding:3px 16px 3px 0;color:#555;">Appraisal:</td><td>{{appraisal}}</td></tr>
+        <tr><td style="padding:3px 16px 3px 0;color:#555;">Purpose:</td><td>{{purpose}}</td></tr>
+    </table>
+    <p><a href="{{link}}" style="display:inline-block;background:#4154f1;color:#fff;text-decoration:none;padding:9px 18px;border-radius:6px;">Review the request</a></p>
+    <p>Once approved in the portal, the PDF copy is emailed to the appraisee.</p>
+    <p>Regards,<br>RSSI Portal</p>
+    <p style="color:#777;font-size:12px;">This is a system generated email.</p>
+</body>
+
+</html>

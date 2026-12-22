@@ -32,6 +32,9 @@ if (!$result) {
     echo "An error occurred.\n";
     exit;
 }
+// PDF copy requests (goalsheet_copy_request.php -> goalsheet_copy_approval.php)
+require_once __DIR__ . '/goalsheet_copy_util.php';
+$copyState = gc_latest($con, array_column($resultArr ?: [], 'goalsheetid'));
 
 //For manager
 
@@ -389,6 +392,27 @@ function displayTDs($array)
                                                                         <span class="noticea">
                                                                             <a href="appraisee_response.php?goalsheetid=<?php echo $array['goalsheetid'] ?>" class="edit-link" title="Access Goal Sheet">Access Goal Sheet</a>
                                                                         </span>
+                                                                        <?php
+                                                                        // PDF copy of the goal sheet: request after the IPF is released, Admin / HR approves, the copy is emailed
+                                                                        if ($array['appraisee_associatenumber'] === $associatenumber && $array['reviewer_response_complete'] === 'yes'):
+                                                                            $cp = $copyState[$array['goalsheetid']] ?? null;
+                                                                            $gid = htmlspecialchars($array['goalsheetid'], ENT_QUOTES, 'UTF-8'); ?>
+                                                                            <div class="mt-2 small">
+                                                                                <?php if ($cp && $cp['status'] === 'Pending'): ?>
+                                                                                    <span class="badge bg-warning text-dark"><i class="bi bi-hourglass-split"></i> PDF copy requested</span>
+                                                                                    <div class="text-muted">on <?= date('d/m/Y', strtotime($cp['requested_on'])) ?>, awaiting approval</div>
+                                                                                <?php else: ?>
+                                                                                    <?php if ($cp && $cp['status'] === 'Approved'): ?>
+                                                                                        <div class="text-success"><i class="bi bi-envelope-check"></i> Copy emailed on <?= date('d/m/Y', strtotime($cp['decided_on'])) ?></div>
+                                                                                    <?php elseif ($cp && $cp['status'] === 'Rejected'): ?>
+                                                                                        <div class="text-danger" title="<?= htmlspecialchars((string)$cp['remarks'], ENT_QUOTES, 'UTF-8') ?>"><i class="bi bi-x-circle"></i> Last request not approved</div>
+                                                                                    <?php endif; ?>
+                                                                                    <?php if (!ipf_feedback_pending($con, $array, $associatenumber) && $filterstatus === 'Active'): ?>
+                                                                                        <a href="#" role="button" class="gc-request" data-id="<?= $gid ?>"><i class="bi bi-file-earmark-pdf"></i> <?= $cp ? 'Request another copy' : 'Request PDF copy' ?></a>
+                                                                                    <?php endif; ?>
+                                                                                <?php endif; ?>
+                                                                            </div>
+                                                                        <?php endif; ?>
                                                                     </td>
                                                                 </tr>
                                                             <?php } ?>
@@ -615,6 +639,71 @@ function displayTDs($array)
 
     <!-- Template Main JS File -->
     <script src="../assets_new/js/main.js"></script>
+
+    <!-- Request a PDF copy of the goal sheet (goalsheet_copy_request.php) -->
+    <div class="modal fade" id="gcReqModal" tabindex="-1" aria-labelledby="gcReqTitle" aria-hidden="true">
+        <div class="modal-dialog modal-dialog-centered">
+            <div class="modal-content">
+                <div class="modal-header">
+                    <h5 class="modal-title" id="gcReqTitle">Request a PDF copy</h5>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                </div>
+                <div class="modal-body">
+                    <p class="small mb-2">Your request for a PDF copy of goal sheet <strong id="gcReqId"></strong> will be sent to HR for approval. Once approved, the copy is emailed to you.</p>
+                    <label for="gcPurpose" class="form-label small fw-semibold">Purpose <span class="fw-normal text-muted">(optional)</span></label>
+                    <input type="text" class="form-control" id="gcPurpose" maxlength="200" placeholder="e.g. To share with my college supervisor">
+                    <div class="alert alert-danger small mt-3 mb-0 d-none" id="gcReqErr"></div>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+                    <button type="button" class="btn btn-primary" id="gcReqSend"><i class="bi bi-send"></i> Send request</button>
+                </div>
+            </div>
+        </div>
+    </div>
+    <script>
+        (function() {
+            const m = document.getElementById('gcReqModal');
+            if (!m) return;
+            let gid = '';
+            document.addEventListener('click', e => {
+                const a = e.target.closest('.gc-request');
+                if (!a) return;
+                e.preventDefault();
+                gid = a.dataset.id;
+                document.getElementById('gcReqId').textContent = gid;
+                document.getElementById('gcPurpose').value = '';
+                document.getElementById('gcReqErr').classList.add('d-none');
+                const b = document.getElementById('gcReqSend');
+                b.disabled = false;
+                b.innerHTML = '<i class="bi bi-send"></i> Send request';
+                bootstrap.Modal.getOrCreateInstance(m).show();
+            });
+            document.getElementById('gcReqSend').addEventListener('click', () => {
+                const b = document.getElementById('gcReqSend'), err = document.getElementById('gcReqErr');
+                b.disabled = true;
+                b.innerHTML = '<span class="spinner-border spinner-border-sm"></span> Sending...';
+                const fd = new FormData();
+                fd.append('goalsheetid', gid);
+                fd.append('purpose', document.getElementById('gcPurpose').value);
+                fetch('goalsheet_copy_request.php', { method: 'POST', body: fd, headers: { 'X-Requested-With': 'fetch' } })
+                    .then(r => r.text().then(t => { try { return JSON.parse(t); } catch (e) { return { success: false, message: 'The request could not be sent (server error ' + r.status + '). Please try again later or contact HR.' }; } }))
+                    .catch(() => ({ success: false, message: 'Could not reach the server. Please check your connection and try again.' }))
+                    .then(d => {
+                        if (d.success) {
+                            m.querySelector('.modal-body').innerHTML = '<div class="alert alert-success mb-0"><i class="bi bi-check2-circle"></i> ' + d.message.replace(/</g, '&lt;') + '</div>';
+                            b.classList.add('d-none');
+                            m.addEventListener('hidden.bs.modal', () => location.reload(), { once: true });
+                        } else {
+                            err.textContent = d.message || 'The request could not be sent.';
+                            err.classList.remove('d-none');
+                            b.disabled = false;
+                            b.innerHTML = '<i class="bi bi-send"></i> Send request';
+                        }
+                    });
+            });
+        })();
+    </script>
 
 
 </body>
