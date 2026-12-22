@@ -68,87 +68,65 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         } else {
             $_SESSION['error_message'] = "Error submitting cleaning record: " . pg_last_error($con);
         }
-    } elseif (isset($_POST['approve_action'])) {
-        // Process approval/rejection (unchanged)
-        $cleaning_id = pg_escape_string($con, $_POST['cleaning_id']);
-        $comments = pg_escape_string($con, $_POST['comments']);
-        $action = pg_escape_string($con, $_POST['approve_action']);
-        $approval_level = pg_escape_string($con, $_POST['approval_level']);
+    } elseif (isset($_POST['approve_action']) || isset($_POST['bulk_action'])) {
+        // Approve / reject one record (modal) or several at once (bulk bar). Same rules for both.
+        $bulk = isset($_POST['bulk_action']);
+        $action = $bulk ? $_POST['bulk_action'] : $_POST['approve_action'];
+        $approval_level = $_POST['approval_level'] ?? '';
+        $comments = trim((string)($_POST['comments'] ?? ''));
+        $ids = $bulk ? (array)($_POST['cleaning_ids'] ?? []) : [$_POST['cleaning_id'] ?? 0];
+        $ids = array_values(array_unique(array_filter(array_map('intval', $ids), fn($i) => $i > 0)));
 
-        $status = ($action == 'approve') ? 'APPROVED' : 'REJECTED';
-
-        $update_fields = [];
-        $next_status = '';
-
-        if ($approval_level == 'level1') {
-            // Only Assistant Teachers can approve at level 1
-            if ($user_position != 'Assistant Teacher') {
-                $_SESSION['error_message'] = "You don't have permission to perform this action";
-                header("Location: " . $_SERVER['REQUEST_URI']);
-                exit;
-            }
-            $update_fields = [
-                "level1_approver = '$user_id'",
-                "level1_approval_date = NOW()",
-                "level1_approval_status = '$status'",
-                "level1_comments = '$comments'"
-            ];
-            $next_status = ($status == 'APPROVED') ? 'LEVEL1_APPROVED' : 'REJECTED';
-        } elseif ($approval_level == 'level2') {
-            // Only Offline Managers can approve at level 2
-            if ($user_role != 'Offline Manager') {
-                $_SESSION['error_message'] = "You don't have permission to perform this action";
-                header("Location: " . $_SERVER['REQUEST_URI']);
-                exit;
-            }
-            $update_fields = [
-                "level2_approver = '$user_id'",
-                "level2_approval_date = NOW()",
-                "level2_approval_status = '$status'",
-                "level2_comments = '$comments'"
-            ];
-            $next_status = ($status == 'APPROVED') ? 'LEVEL2_APPROVED' : 'REJECTED';
-        } elseif ($approval_level == 'level3') {
-            // Only Admins can approve at level 3
-            if ($user_role != 'Admin') {
-                $_SESSION['error_message'] = "You don't have permission to perform this action";
-                header("Location: " . $_SERVER['REQUEST_URI']);
-                exit;
-            }
-            $update_fields = [
-                "level3_approver = '$user_id'",
-                "level3_approval_date = NOW()",
-                "level3_approval_status = '$status'",
-                "level3_comments = '$comments'"
-            ];
-            $next_status = ($status == 'APPROVED') ? 'FINAL_APPROVED' : 'REJECTED';
-        }
-
-        $update_fields[] = "current_status = '$next_status'";
-        $update_str = implode(', ', $update_fields);
-
-        // Add condition based on current status
-        $condition = '';
-        if ($approval_level == 'level1') {
-            $condition = "current_status = 'SUBMITTED'";
-        } elseif ($approval_level == 'level2') {
-            $condition = "current_status = 'LEVEL1_APPROVED'";
-        } elseif ($approval_level == 'level3') {
-            $condition = "current_status = 'LEVEL2_APPROVED'";
-        }
-
-        $query = "UPDATE washroom_cleaning SET $update_str WHERE id = $cleaning_id AND $condition";
-
-        $result = pg_query($con, $query);
-
-        if ($result && pg_affected_rows($result) > 0) {
-            $_SESSION['success_message'] = "Approval processed successfully!";
+        if (!in_array($action, ['approve', 'reject'], true) || !$ids) {
+            $_SESSION['error_message'] = "Please choose Approve or Reject and at least one record.";
+        } elseif (!hygieneCanApprove($approval_level, $user_role, $user_position)) {
+            $_SESSION['error_message'] = "You don't have permission to perform this action";
+        } elseif ($action === 'reject' && $comments === '') {
+            $_SESSION['error_message'] = "Please add a comment explaining the rejection.";
         } else {
-            $_SESSION['error_message'] = "Error processing approval: " . pg_last_error($con);
+            $status = ($action === 'approve') ? 'APPROVED' : 'REJECTED';
+            if ($comments === '') $comments = 'Approved';
+            $done = 0;
+            foreach ($ids as $id) {
+                if (hygieneApprove($con, $id, $approval_level, $status, $comments, $user_id)) $done++;
+            }
+            $skipped = count($ids) - $done;
+            if ($done > 0) {
+                $_SESSION['success_message'] = ($status === 'APPROVED' ? 'Approved' : 'Rejected') . " $done record" . ($done === 1 ? '' : 's') . '.'
+                    . ($skipped ? " $skipped skipped (already processed by someone else)." : '');
+            } else {
+                $_SESSION['error_message'] = "Nothing was updated. The selected records may already have been processed.";
+            }
         }
         header("Location: " . $_SERVER['REQUEST_URI']);
         exit;
     }
+}
+
+/** Who may act at each approval level */
+function hygieneCanApprove($level, $role, $position)
+{
+    return ($level === 'level1' && $position === 'Assistant Teacher')
+        || ($level === 'level2' && $role === 'Offline Manager')
+        || ($level === 'level3' && $role === 'Admin');
+}
+
+/** Approve or reject one cleaning record at a level. Only changes it if it is still waiting at that level. */
+function hygieneApprove($con, $id, $level, $status, $comments, $user_id)
+{
+    $steps = [
+        'level1' => ['level1', 'SUBMITTED', 'LEVEL1_APPROVED'],
+        'level2' => ['level2', 'LEVEL1_APPROVED', 'LEVEL2_APPROVED'],
+        'level3' => ['level3', 'LEVEL2_APPROVED', 'FINAL_APPROVED'],
+    ];
+    if (!isset($steps[$level])) return false;
+    [$p, $from, $to] = $steps[$level];
+    $next = ($status === 'APPROVED') ? $to : 'REJECTED';
+    $r = pg_query_params($con, "UPDATE washroom_cleaning
+            SET {$p}_approver = $1, {$p}_approval_date = NOW(), {$p}_approval_status = $2, {$p}_comments = $3, current_status = $4
+            WHERE id = $5 AND current_status = $6 AND {$p}_approver IS NULL",
+        [$user_id, $status, $comments, $next, (int)$id, $from]);
+    return $r && pg_affected_rows($r) === 1;
 }
 
 // Function to generate academic year condition for SQL
@@ -624,7 +602,7 @@ $selected_academic_year = isset($_GET['academic_year']) ? $_GET['academic_year']
         <div class="modal fade" id="approvalModal" tabindex="-1" aria-labelledby="approvalModalLabel" aria-hidden="true">
             <div class="modal-dialog">
                 <div class="modal-content">
-                    <form method="POST" action="<?= $_SERVER['REQUEST_URI'] ?>">
+                    <form method="POST" action="<?= htmlspecialchars($_SERVER['REQUEST_URI']) ?>">
                         <input type="hidden" id="cleaning_id" name="cleaning_id">
                         <input type="hidden" id="approval_level" name="approval_level">
                         <div class="modal-header">
@@ -653,6 +631,88 @@ $selected_academic_year = isset($_GET['academic_year']) ? $_GET['academic_year']
                 </div>
             </div>
         </div>
+
+        <!-- Bulk Approval Modal -->
+        <div class="modal fade" id="bulkModal" tabindex="-1" aria-labelledby="bulkModalLabel" aria-hidden="true">
+            <div class="modal-dialog">
+                <div class="modal-content">
+                    <form method="POST" action="<?= htmlspecialchars($_SERVER['REQUEST_URI']) ?>" id="bulkForm">
+                        <input type="hidden" name="bulk_action" id="bulk_action">
+                        <input type="hidden" name="approval_level" id="bulk_level">
+                        <div id="bulkIds"></div>
+                        <div class="modal-header">
+                            <h5 class="modal-title" id="bulkModalLabel">Approve selected</h5>
+                            <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                        </div>
+                        <div class="modal-body">
+                            <p id="bulkSummary" class="mb-2"></p>
+                            <ul id="bulkList" class="small text-muted mb-3" style="max-height:180px;overflow:auto"></ul>
+                            <label for="bulk_comments" class="form-label" id="bulkCommentLabel">Comments</label>
+                            <textarea class="form-control" id="bulk_comments" name="comments" rows="2"></textarea>
+                            <div class="form-text" id="bulkCommentHelp"></div>
+                        </div>
+                        <div class="modal-footer">
+                            <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
+                            <button type="submit" class="btn" id="bulkSubmit"></button>
+                        </div>
+                    </form>
+                </div>
+            </div>
+        </div>
+        <style>
+            .bulk-bar { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem; background: #f6f8fc; border: 1px solid #e3e8f2; border-radius: 10px; padding: .55rem .8rem; margin-bottom: .9rem; position: sticky; top: 64px; z-index: 5; }
+            .cleaning-card.selected { outline: 2px solid #4154f1; outline-offset: -1px; background: #f7f8ff; }
+            .bulk-cb { cursor: pointer; width: 1.15em; height: 1.15em; }
+        </style>
+        <script>
+            // Bulk approve / reject: one bar per approval tab
+            document.addEventListener('DOMContentLoaded', () => {
+                document.querySelectorAll('.bulk-bar').forEach(bar => {
+                    const pane = bar.closest('.tab-pane') || document;
+                    const level = bar.dataset.level;
+                    const boxes = () => Array.from(pane.querySelectorAll('.bulk-cb[data-level="' + level + '"]'));
+                    const all = bar.querySelector('.bulk-all'), count = bar.querySelector('.bulk-count');
+                    const sync = () => {
+                        const sel = boxes().filter(b => b.checked);
+                        boxes().forEach(b => b.closest('.cleaning-card').classList.toggle('selected', b.checked));
+                        count.textContent = sel.length ? sel.length + ' selected' : 'None selected';
+                        bar.querySelectorAll('.bulk-btn').forEach(btn => btn.disabled = !sel.length);
+                        all.checked = sel.length > 0 && sel.length === boxes().length;
+                        all.indeterminate = sel.length > 0 && sel.length < boxes().length;
+                    };
+                    all.addEventListener('change', () => { boxes().forEach(b => b.checked = all.checked); sync(); });
+                    pane.addEventListener('change', e => { if (e.target.classList.contains('bulk-cb')) sync(); });
+                    bar.querySelectorAll('.bulk-btn').forEach(btn => btn.addEventListener('click', () => {
+                        const sel = boxes().filter(b => b.checked);
+                        if (!sel.length) return;
+                        const approve = btn.dataset.action === 'approve';
+                        document.getElementById('bulk_action').value = btn.dataset.action;
+                        document.getElementById('bulk_level').value = level;
+                        document.getElementById('bulkIds').innerHTML = sel.map(b => '<input type="hidden" name="cleaning_ids[]" value="' + parseInt(b.value, 10) + '">').join('');
+                        document.getElementById('bulkModalLabel').textContent = (approve ? 'Approve ' : 'Reject ') + sel.length + ' record' + (sel.length === 1 ? '' : 's');
+                        document.getElementById('bulkSummary').textContent = (approve ? 'These records will move to the next approval level:' : 'These records will be rejected and the workflow ends for them:');
+                        const list = document.getElementById('bulkList');
+                        list.innerHTML = '';
+                        sel.forEach(b => { const li = document.createElement('li'); li.textContent = b.getAttribute('aria-label').replace(/^Select /, ''); list.appendChild(li); });
+                        const c = document.getElementById('bulk_comments');
+                        c.value = approve ? 'Approved' : '';
+                        c.required = !approve;
+                        document.getElementById('bulkCommentLabel').textContent = approve ? 'Comments (optional)' : 'Reason for rejection';
+                        document.getElementById('bulkCommentHelp').textContent = 'The same comment is saved on every selected record.';
+                        const sb = document.getElementById('bulkSubmit');
+                        sb.className = 'btn ' + (approve ? 'btn-success' : 'btn-danger');
+                        sb.innerHTML = approve ? '<i class="bi bi-check2-all"></i> Approve ' + sel.length : '<i class="bi bi-x-circle"></i> Reject ' + sel.length;
+                        bootstrap.Modal.getOrCreateInstance(document.getElementById('bulkModal')).show();
+                    }));
+                    sync();
+                });
+                document.getElementById('bulkForm')?.addEventListener('submit', e => {
+                    const sb = document.getElementById('bulkSubmit');
+                    sb.disabled = true;
+                    sb.innerHTML = '<span class="spinner-border spinner-border-sm"></span> Saving...';
+                });
+            });
+        </script>
 
         <!-- Help Modal -->
         <div class="modal fade" id="helpModal" tabindex="-1" aria-labelledby="helpModalLabel" aria-hidden="true">
@@ -885,6 +945,19 @@ function displayCleaningRecords($records, $approval_level)
         return;
     }
 
+    // Bulk approve / reject bar (only for the person who can act at this level)
+    if ($approval_level) {
+        $lv = htmlspecialchars($approval_level);
+        echo '<div class="bulk-bar" data-level="' . $lv . '">';
+        echo '<div class="form-check mb-0"><input class="form-check-input bulk-all" type="checkbox" id="bulkAll_' . $lv . '">';
+        echo '<label class="form-check-label" for="bulkAll_' . $lv . '">Select all (' . pg_num_rows($records) . ')</label></div>';
+        echo '<span class="bulk-count text-muted small">None selected</span>';
+        echo '<div class="ms-auto d-flex gap-2">';
+        echo '<button type="button" class="btn btn-sm btn-outline-danger bulk-btn" data-action="reject" disabled><i class="bi bi-x-circle"></i> Reject selected</button>';
+        echo '<button type="button" class="btn btn-sm btn-success bulk-btn" data-action="approve" disabled><i class="bi bi-check2-all"></i> Approve selected</button>';
+        echo '</div></div>';
+    }
+
     while ($row = pg_fetch_assoc($records)) {
         $status_class = '';
         $status_text = '';
@@ -915,10 +988,16 @@ function displayCleaningRecords($records, $approval_level)
         echo '<div class="card mb-3 cleaning-card">';
         echo '<div class="card-body">';
         echo '<div class="d-flex justify-content-between align-items-start">';
+        echo '<div class="d-flex gap-2 align-items-start">';
+        if ($approval_level) {
+            echo '<input class="form-check-input bulk-cb mt-1" type="checkbox" value="' . (int)$row['id'] . '" data-level="' . htmlspecialchars($approval_level) . '"'
+                . ' aria-label="Select ' . htmlspecialchars($row['washroom_location']) . ' ' . date('d M Y', strtotime($row['cleaning_date'])) . '">';
+        }
         echo '<div>';
         echo '<h5 class="card-title">' . htmlspecialchars($row['washroom_location']) . '</h5>';
         echo '<p class="card-text mb-1"><small class="text-muted">Cleaned by: ' . htmlspecialchars($row['cleaner_name']) . '</small></p>';
         echo '<p class="card-text mb-1"><small class="text-muted">Date: ' . date('d M Y', strtotime($row['cleaning_date'])) . '</small></p>';
+        echo '</div>';
         echo '</div>';
         echo '<span class="badge ' . $status_class . '">' . $status_text . '</span>';
         echo '</div>';
