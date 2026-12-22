@@ -57,6 +57,28 @@ function pt_collect($withItems = true)
         try {
             if (!MenuConfig::canAccessPage($src['page'])) continue;
             if (isset($src['allow']) && !($src['allow'])($me)) continue;
+            // Sources worked out in PHP (no single SQL query): 'rows' => fn($me) => [[id, title, subtitle, created_at, when?], ...]
+            if (isset($src['rows'])) {
+                $list = ($src['rows'])($me);
+                if (!$list) continue;
+                $lo = $lastOpened ? strtotime($lastOpened) : null;
+                $isNew = fn($r) => $lo === null || (!empty($r['created_at']) && strtotime($r['created_at']) > $lo);
+                $group = ['label' => $src['label'], 'icon' => $src['icon'], 'count' => count($list),
+                    'new' => count(array_filter($list, $isNew)), 'pin' => !empty($src['pin']),
+                    'latest' => max(array_map(fn($r) => empty($r['created_at']) ? 0 : strtotime($r['created_at']), $list)), 'items' => []];
+                if ($withItems) foreach (array_slice($list, 0, PT_LIST_LIMIT) as $row) {
+                    $open = ($src['open'])($row);
+                    $group['items'][] = [
+                        'key' => $key . ':' . $row['id'], 'title' => (string)$row['title'], 'subtitle' => (string)($row['subtitle'] ?? ''),
+                        'when' => $row['when'] ?? (!empty($row['created_at']) ? date('j M, g:i A', strtotime($row['created_at'])) : ''),
+                        'is_new' => $isNew($row), 'url' => $open['url'], 'post' => $open['post'] ?? null,
+                    ];
+                }
+                $out['groups'][$key] = $group;
+                $out['total'] += $group['count'];
+                $out['new'] += $group['new'];
+                continue;
+            }
             // The outer query references $1/$2/$3 with types, so every source may use any of them (or none)
             $sql = is_callable($src['sql']) ? ($src['sql'])($me) : $src['sql'];
             $base = "SELECT q.*, $1::text AS _me, $2::int AS _adm FROM (" . $sql . ") q";
@@ -88,6 +110,7 @@ function pt_collect($withItems = true)
         }
     }
     // Newest first: the group with the most recent task on top (items inside each group are newest first too)
-    uasort($out['groups'], fn($a, $b) => $b['latest'] <=> $a['latest']);
+    // Pinned groups (e.g. your own attendance) stay on top
+    uasort($out['groups'], fn($a, $b) => [!empty($b['pin']), $b['latest']] <=> [!empty($a['pin']), $a['latest']]);
     return $out;
 }

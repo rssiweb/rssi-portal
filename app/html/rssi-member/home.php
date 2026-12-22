@@ -620,7 +620,8 @@ if (!function_exists('makeClickableLinks')) {
             <div class="card-body">
               <br>
               <!-- Top Bar -->
-
+              <?php include __DIR__ . '/attendance_alert_widget.php'; // own attendance days that need attention (attendance_alerts.php) 
+              ?>
               <div class="container mt-4">
                 <div class="row">
                   <!-- Main Content (Latest Activities - Blog Style) -->

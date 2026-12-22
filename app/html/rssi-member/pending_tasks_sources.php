@@ -20,6 +20,8 @@
  *             Parameters you can use: $1 = logged-in associate number, $2 = 1 if Admin else 0.
  *             Keep the rows to what THIS user can act on (e.g. "supervisor = $1" for team items).
  *             If the rule depends on role/position, 'sql' can be fn($me) => "SELECT ..." (see 'hygiene').
+ *   'rows'    Instead of 'sql', when the list is worked out in PHP: fn($me) => [['id','title','subtitle','created_at','when'?], ...]
+ *             (see 'my_attendance'). 'pin' => true keeps the group at the top of the bell.
  *   'open'    Where a click goes: fn($row) => ['url' => 'page.php?x=..'] for a link,
  *             or ['url' => 'page.php', 'post' => ['field' => 'value']] when the page filters with a form.
  * That's all: no other file needs changing. If a query fails (e.g. a column name differs), that group is
@@ -30,6 +32,33 @@
 function pt_sources()
 {
     return [
+
+        /* ---------------- My attendance: my own days that need attention this month ---------------- */
+        'my_attendance' => [
+            'label' => 'Your attendance needs attention',
+            'icon'  => 'bi-calendar-x',
+            'page'  => 'home.php',
+            'pin'   => true,
+            'rows'  => function ($me) {
+                global $con;
+                require_once __DIR__ . '/attendance_alerts.php';
+                $rows = [];
+                foreach (att_my_open_items($con, $me['id']) as $it) {
+                    if (!$it['open']) continue;   // the bell lists only what can still be fixed with an exception
+                    $rows[] = [
+                        'id'         => $it['date'] . '-' . $it['key'],
+                        'title'      => date('D, j M', strtotime($it['date'])) . ': ' . $it['label'],
+                        'subtitle'   => ($it['exc_type'] ? 'Raise a ' . strtolower($it['exc_type']) . ' exception' . ($it['leave'] ? ' or apply for leave' : '') : 'Apply for leave')
+                                        . ' by ' . date('j M', strtotime($it['deadline'])),
+                        'created_at' => date('Y-m-d 00:00:00', strtotime($it['date'] . ' +1 day')),
+                        'when'       => att_left_text($it['days_left']),
+                        'leave'      => $it['leave'] && !$it['exc_type'],
+                    ];
+                }
+                return $rows;
+            },
+            'open'  => fn($r) => ['url' => !empty($r['leave']) ? 'leave.php' : 'exception-portal.php'],
+        ],
 
         /* ---------------- Leave requests: supervisors (their team) and Admin (everyone) ---------------- */
         'leave' => [
