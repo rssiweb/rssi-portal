@@ -1,4 +1,5 @@
 <?php
+
 /**
  * Goal sheet reminders (ipf-management.php > Remind): email or WhatsApp the person the goal sheet is waiting for.
  * Who is reminded depends on the stage:
@@ -17,6 +18,7 @@
 require_once __DIR__ . "/../../bootstrap.php";
 include("../../util/login_util.php");
 include("../../util/email.php");
+require_once __DIR__ . '/goalsheet_due_util.php';   // due dates (business days before the end date), set by Admin
 
 header('Content-Type: application/json');
 date_default_timezone_set('Asia/Kolkata');
@@ -41,8 +43,14 @@ function gr_stage(array $g): ?array
     if (!empty($g['ipf_process_closed_on'])) return null;
     $yes = fn($v) => ($v ?? '') === 'yes';
     if (!$yes($g['appraisee_response_complete'])) {
-        return ['self', 'Appraisee', $g['appraisee_associatenumber'], 'submit your self-assessment', 'appraisee_response.php',
-            !empty($g['effective_end_date']) ? date('d/m/Y', strtotime($g['effective_end_date'])) : ''];
+        return [
+            'self',
+            'Appraisee',
+            $g['appraisee_associatenumber'],
+            'submit your self-assessment',
+            'appraisee_response.php',
+            ''   // due date: grd_due() in goalsheet_due_util.php
+        ];
     }
     if (!empty($g['manager1_associatenumber']) && !$yes($g['manager1_evaluation_complete'])) {
         return ['manager1', 'Immediate Manager', $g['manager1_associatenumber'], 'complete the immediate manager evaluation', 'manager_response.php', ''];
@@ -54,8 +62,14 @@ function gr_stage(array $g): ?array
         return ['reviewer', 'Reviewer', $g['reviewer_associatenumber'], 'complete the review and approve the IPF', 'reviewer_response.php', ''];
     }
     if (empty($g['ipf_response'])) {
-        return ['ipf', 'Appraisee', $g['appraisee_associatenumber'], 'share your feedback on the appraisal discussion and accept or reject your IPF', 'appraisee_response.php',
-            !empty($g['goalsheet_reviewed_on']) ? date('d/m/Y', strtotime($g['goalsheet_reviewed_on'] . ' +3 days')) : ''];
+        return [
+            'ipf',
+            'Appraisee',
+            $g['appraisee_associatenumber'],
+            'share your feedback on the appraisal discussion and accept or reject your IPF',
+            'appraisee_response.php',
+            ''   // due date: grd_due() in goalsheet_due_util.php
+        ];
     }
     return null;
 }
@@ -75,10 +89,22 @@ function gr_build($con, array $ids, string $note, string $senderName): array
     $people = [];
     $need = [];
     foreach ($sheets as $g) if ($st = gr_stage($g)) $need[] = $st[2];
+    $need = array_values(array_filter(array_map('strval', $need), 'strlen'));
+    $cfg = grd_settings($con);
     if ($need) {
-        $pr = pg_query_params($con, "SELECT associatenumber, fullname, email, phone, filterstatus FROM rssimyaccount_members WHERE associatenumber = ANY($1::text[])",
-            ['{' . implode(',', array_map(fn($i) => '"' . str_replace(['\\', '"'], '', (string)$i) . '"', array_unique($need))) . '}']);
+        $pr = pg_query_params(
+            $con,
+            "SELECT associatenumber, fullname, email, phone, filterstatus, supervisor FROM rssimyaccount_members WHERE associatenumber = ANY($1::text[])",
+            ['{' . implode(',', array_map(fn($i) => '"' . str_replace(['\\', '"'], '', (string)$i) . '"', array_unique($need))) . '}']
+        );
         if ($pr) while ($p = pg_fetch_assoc($pr)) $people[$p['associatenumber']] = $p;
+        // their supervisors (copied when a step is overdue)
+        $sups = array_values(array_filter(array_unique(array_map(fn($x) => trim((string)$x['supervisor']), $people)), fn($x) => $x !== '' && !isset($people[$x])));
+        if ($sups) {
+            $sr = pg_query_params($con, "SELECT associatenumber, fullname, email, phone, filterstatus, supervisor FROM rssimyaccount_members WHERE associatenumber = ANY($1::text[])",
+                ['{' . implode(',', array_map(fn($i) => '"' . str_replace(['\\', '"'], '', $i) . '"', $sups)) . '}']);
+            if ($sr) while ($x = pg_fetch_assoc($sr)) $people[$x['associatenumber']] = $x;
+        }
     }
     $last = [];
     $lr = @pg_query_params($con, "SELECT DISTINCT ON (goalsheetid) goalsheetid, channel, sent_on, sent_by FROM goalsheet_reminders
@@ -87,31 +113,89 @@ function gr_build($con, array $ids, string $note, string $senderName): array
 
     foreach ($ids as $id) {
         $g = $sheets[$id] ?? null;
-        if (!$g) { $skipped[] = ['goalsheetid' => $id, 'reason' => 'Goal sheet not found.']; continue; }
+        if (!$g) {
+            $skipped[] = ['goalsheetid' => $id, 'reason' => 'Goal sheet not found.'];
+            continue;
+        }
         $st = gr_stage($g);
-        if (!$st) { $skipped[] = ['goalsheetid' => $id, 'reason' => 'Nothing is pending on this goal sheet.']; continue; }
-        [$stage, $roleLabel, $to, $action, $page, $due] = $st;
+        if (!$st) {
+            $skipped[] = ['goalsheetid' => $id, 'reason' => 'Nothing is pending on this goal sheet.'];
+            continue;
+        }
+        [$stage, $roleLabel, $to, $action, $page] = $st;
+        $dueYmd = grd_due($g, $stage, $cfg);
+        $due = $dueYmd !== '' ? date('d/m/Y', strtotime($dueYmd)) : '';
+        $overdue = $dueYmd !== '' && $dueYmd < date('Y-m-d');
+        // overdue: copy the supervisor of the person who is late (their reporting manager in HRMS), nobody else
+        $cc = ['email' => '', 'name' => '', 'role' => '', 'note' => ''];
+        if ($overdue) {
+            $supId = trim((string)($people[$to]['supervisor'] ?? ''));
+            $sup = $supId !== '' && $supId !== $to ? ($people[$supId] ?? null) : null;
+            if ($sup && ($sup['filterstatus'] ?? '') === 'Active' && filter_var($sup['email'], FILTER_VALIDATE_EMAIL)) {
+                $cc = ['email' => $sup['email'], 'name' => $sup['fullname'], 'role' => 'Supervisor', 'note' => ''];
+            } else {
+                $cc['note'] = $supId === '' ? 'No supervisor is set for ' . $people[$to]['fullname'] . ', so nobody was copied.'
+                    : 'The supervisor (' . $supId . ') could not be copied: not active or no email address.';
+            }
+        }
         $p = $people[$to] ?? null;
-        if (!$p || $to === '') { $skipped[] = ['goalsheetid' => $id, 'reason' => "No $roleLabel is set on this goal sheet."]; continue; }
-        if (($p['filterstatus'] ?? '') !== 'Active') { $skipped[] = ['goalsheetid' => $id, 'reason' => "The $roleLabel ({$p['fullname']}) is not active."]; continue; }
+        if (!$p || $to === '') {
+            $skipped[] = ['goalsheetid' => $id, 'reason' => "No $roleLabel is set on this goal sheet."];
+            continue;
+        }
+        if (($p['filterstatus'] ?? '') !== 'Active') {
+            $skipped[] = ['goalsheetid' => $id, 'reason' => "The $roleLabel ({$p['fullname']}) is not active."];
+            continue;
+        }
 
         $mine = $to === $g['appraisee_associatenumber'];
-        $whose = $mine ? 'your ' : (($g['appraisee_name'] ?: $g['appraisee_associatenumber']) . "'s ");
+        $whose = $mine ? 'the ' : (($g['appraisee_name'] ?: $g['appraisee_associatenumber']) . "'s ");
         $what = $action;
         $link = GR_BASE . $page . '?goalsheetid=' . urlencode($id);
         $subject = 'Reminder: please ' . $what . ' - Goal Sheet ' . $id;
+        $year = str_replace('-', '–', (string)$g['appraisalyear']);
+        $sheetName = $whose . $g['appraisaltype'] . ' ' . $year . ' goal sheet (ID: ' . $id . ')';
+        $pendingText = [
+            'self'     => 'your self-assessment for ' . $sheetName . ' is pending submission.',
+            'manager1' => 'the immediate manager evaluation for ' . $sheetName . ' is pending.',
+            'manager'  => 'the manager evaluation for ' . $sheetName . ' is pending.',
+            'reviewer' => 'the review and IPF approval for ' . $sheetName . ' is pending.',
+            'ipf'      => 'your response to the IPF for ' . $sheetName . ' is pending.',
+        ][$stage];
         $lines = [
             'Dear ' . $p['fullname'] . ',',
             '',
-            'This is a reminder to ' . $what . ' on ' . $whose . $g['appraisaltype'] . ' ' . $g['appraisalyear'] . ' goal sheet (ID ' . $id . ').',
+            'According to our records, ' . $pendingText,
         ];
-        if (!$mine) $lines[] = 'Appraisee: ' . ($g['appraisee_name'] ?: '') . ' (' . $g['appraisee_associatenumber'] . ')';
-        if ($due !== '') $lines[] = ($stage === 'ipf' ? 'Please respond by ' : 'Goal sheet period ends on ') . $due . '.';
-        if (trim($note) !== '') { $lines[] = ''; $lines[] = trim($note); }
+
+        if (!$mine) {
+            $lines[] = 'Appraisee: ' . ($g['appraisee_name'] ?: '') . ' (' . $g['appraisee_associatenumber'] . ')';
+        }
+
+        if ($due !== '') {
+            $lines[] = '';
+            if ($stage === 'ipf') {
+                $lines[] = $overdue ? 'Your response was due on ' . $due . '. Please submit it at the earliest.' : 'Please submit your response by ' . $due . '.';
+            } else {
+                $lines[] = $overdue ? 'The submission was due on ' . $due . '. Please submit it at the earliest.' : 'Please submit it by ' . $due . '.';
+            }
+        }
+        // email only (WhatsApp cannot copy anyone)
+        $ccLine = $cc['email'] !== '' ? 'A copy of this reminder has been sent to your supervisor, ' . $cc['name'] . '.' : '';
+
+        if (trim($note) !== '') {
+            $lines[] = '';
+            $lines[] = trim($note);
+        }
+
         $lines[] = '';
-        $lines[] = 'Open the goal sheet: ' . $link;
+        $lines[] = 'Open Goal Sheet: ' . $link;
         $lines[] = '';
-        $lines[] = '-- RSSI HR team';
+        $lines[] = 'Regards,';
+        $lines[] = 'RSSI HR Team';
+
+        $waText = implode("\n", $lines);
+        if ($ccLine !== '') array_splice($lines, array_search('Open Goal Sheet: ' . $link, $lines, true), 0, [$ccLine, '']);
         $text = implode("\n", $lines);
 
         $phone = preg_replace('/\D/', '', (string)$p['phone']);
@@ -128,7 +212,13 @@ function gr_build($con, array $ids, string $note, string $senderName): array
             'subject'     => $subject,
             'text'        => $text,
             'link'        => $link,
-            'wa_url'      => strlen($phone) >= 11 ? 'https://wa.me/' . $phone . '?text=' . rawurlencode($text) : '',
+            'wa_url'      => strlen($phone) >= 11 ? 'https://wa.me/' . $phone . '?text=' . rawurlencode($waText) : '',
+            'due'         => $due,
+            'overdue'     => $overdue,
+            'cc_email'    => $cc['email'],
+            'cc_name'     => $cc['name'],
+            'cc_role'     => $cc['role'],
+            'cc_note'     => $cc['note'],
             'last'        => isset($last[$id]) ? ucfirst($last[$id]['channel']) . ', ' . date('d M Y, g:i A', strtotime($last[$id]['sent_on'])) : '',
         ];
     }
@@ -137,8 +227,11 @@ function gr_build($con, array $ids, string $note, string $senderName): array
 
 function gr_log($con, string $goalsheetid, string $stage, string $to, string $channel, string $note, string $by)
 {
-    @pg_query_params($con, "INSERT INTO goalsheet_reminders (goalsheetid, stage, recipient, channel, note, sent_by) VALUES ($1, $2, $3, $4, $5, $6)",
-        [$goalsheetid, $stage, $to, $channel, $note === '' ? null : $note, $by]);
+    @pg_query_params(
+        $con,
+        "INSERT INTO goalsheet_reminders (goalsheetid, stage, recipient, channel, note, sent_by) VALUES ($1, $2, $3, $4, $5, $6)",
+        [$goalsheetid, $stage, $to, $channel, $note === '' ? null : $note, $by]
+    );
 }
 
 $action = $_POST['action'] ?? '';
@@ -161,23 +254,33 @@ if ($action === 'send_email') {
             $failed[] = $it['goalsheetid'] . ': ' . $it['to_name'] . ' has no valid email address.';
             continue;
         }
-        $html = nl2br(htmlspecialchars(str_replace('Open the goal sheet: ' . $it['link'], '', $it['text']), ENT_QUOTES, 'UTF-8'));
+        // The email shows a button in place of the link line: message above it, "Regards, RSSI HR Team" below it
+        [$bodyText, $signText] = array_pad(explode("Open Goal Sheet: " . $it['link'], $it['text'], 2), 2, '');
+        $esc = fn($t) => nl2br(htmlspecialchars(trim($t), ENT_QUOTES, 'UTF-8'));
+        $html = $esc($bodyText);
+        $signHtml = $esc($signText);
         try {
             sendEmail('goalsheet_reminder', [
                 'subject'   => $it['subject'],
                 'body_html' => $html,
+                'sign_html' => $signHtml,
                 'link'      => htmlspecialchars($it['link'], ENT_QUOTES, 'UTF-8'),
-            ], $it['email'], false);
+            ], $it['email'], false, $it['cc_email']);
             gr_log($con, $it['goalsheetid'], $it['stage'], $it['to_id'], 'email', $note, (string)$associatenumber);
             $sent++;
+            if ($it['cc_note'] !== '') $failed[] = $it['goalsheetid'] . ': sent, but ' . lcfirst($it['cc_note']);
         } catch (Throwable $e) {
             error_log('[goalsheet_remind] ' . $e->getMessage());
             $failed[] = $it['goalsheetid'] . ': the email to ' . $it['to_name'] . ' could not be sent.';
         }
     }
     foreach ($skipped as $s) $failed[] = $s['goalsheetid'] . ': ' . $s['reason'];
-    gr_out(['success' => $sent > 0, 'sent' => $sent, 'failed' => $failed,
-        'message' => $sent ? "Sent $sent reminder email" . ($sent === 1 ? '' : 's') . '.' : 'No reminder email was sent.']);
+    gr_out([
+        'success' => $sent > 0,
+        'sent' => $sent,
+        'failed' => $failed,
+        'message' => $sent ? "Sent $sent reminder email" . ($sent === 1 ? '' : 's') . '.' : 'No reminder email was sent.'
+    ]);
 }
 
 if ($action === 'log_whatsapp') {

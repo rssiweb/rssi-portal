@@ -132,6 +132,7 @@ if ($hasFilter) {
 // Reminders (goalsheet_remind.php, controlled in the Access Panel)
 require_once __DIR__ . '/config/menu_config.php';
 $canRemind = MenuConfig::canAccessPage('goalsheet_remind.php') && $filterstatus === 'Active';
+$canReminderSettings = MenuConfig::canAccessPage('goalsheet_reminder_settings.php');
 /** Who the goal sheet is waiting for (same rules as goalsheet_remind.php): [role label, associate number, what] or null */
 $waitingOn = function (array $g) {
     if (!empty($g['ipf_process_closed_on'])) return null;
@@ -338,7 +339,8 @@ $person = fn($name, $id) => $id ? $h(trim(($name ?? '') . ' (' . $id . ')')) : '
                             <?php if ($canRemind && $resultArr): ?>
                                 <div class="d-flex flex-wrap align-items-center gap-2 mb-2 p-2 rounded border bg-light" id="remindBar">
                                     <span class="small" id="remindCount">Select goal sheets to remind the person they are waiting for.</span>
-                                    <button type="button" class="btn btn-sm btn-primary ms-auto" id="remindSelected" disabled><i class="bi bi-bell"></i> Remind selected</button>
+                                    <?php if ($canReminderSettings): ?><a href="goalsheet_reminder_settings.php" class="btn btn-sm btn-outline-secondary ms-auto" title="Business days before the end date each step is due"><i class="bi bi-gear"></i> Reminder settings</a><?php endif; ?>
+                                    <button type="button" class="btn btn-sm btn-primary <?= $canReminderSettings ? '' : 'ms-auto' ?>" id="remindSelected" disabled><i class="bi bi-bell"></i> Remind selected</button>
                                 </div>
                             <?php endif; ?>
                             <div class="table-responsive">
@@ -619,6 +621,9 @@ $person = fn($name, $id) => $id ? $h(trim(($name ?? '') . ' (' . $id . ')')) : '
                                 '<div class="d-flex flex-wrap justify-content-between gap-2 align-items-start">' +
                                 '<div><div class="to">' + esc(it.to_name) + ' <span class="badge bg-light text-dark border">' + esc(it.role) + '</span></div>' +
                                 '<div class="meta">Goal sheet ' + esc(it.goalsheetid) + ' &middot; ' + (it.email ? esc(it.email) : '<span class="text-danger">no email</span>') + ' &middot; ' + (it.phone ? esc(it.phone) : '<span class="text-danger">no phone</span>') + '</div>' +
+                                (it.due ? '<div class="meta' + (it.overdue ? ' text-danger fw-semibold' : '') + '"><i class="bi bi-calendar-event"></i> ' + (it.overdue ? 'Was due on ' : 'Due by ') + esc(it.due) + '</div>' : '') +
+                                (it.cc_email ? '<div class="meta"><i class="bi bi-arrow-up-right-circle"></i> Email copied to ' + esc(it.cc_name) + ' (' + esc(it.cc_role) + ')</div>' : '') +
+                                (it.cc_note ? '<div class="meta text-warning">' + esc(it.cc_note) + '</div>' : '') +
                                 (it.last ? '<div class="meta"><i class="bi bi-clock-history"></i> Last reminder: ' + esc(it.last) + '</div>' : '') + '</div>' +
                                 '<div class="d-flex gap-2">' + (it.wa_url ? '<a class="btn btn-sm btn-success wa-btn" target="_blank" rel="noopener" data-i="' + i + '" href="' + esc(it.wa_url) + '"><i class="bi bi-whatsapp"></i> WhatsApp</a>' : '<span class="small text-muted">No WhatsApp number</span>') + '</div></div>' +
                                 '<div class="subj"><span class="text-muted">Email subject:</span> ' + esc(it.subject) + '</div>' +
