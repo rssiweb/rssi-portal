@@ -668,12 +668,25 @@ if (!function_exists('gt_parse')) {
             .gt-metric > i { font-size: 1.6rem; color: var(--gt-red); }
             .gt-metric-v { font-size: 1.15rem; font-weight: 600; }
             .gt-metric select { min-width: 100px; }
-            .gt-comment { display: flex; gap: .75rem; padding: .6rem 0; }
-            .gt-comment .gt-c-head { font-size: .85rem; }
-            .gt-comment .gt-c-head strong { font-size: .92rem; }
-            .gt-comment .gt-c-text { white-space: pre-wrap; word-break: break-word; margin-top: .15rem; }
+            /* Chat-style thread: own comments on the right, everyone else on the left */
+            .gt-thread { background: #f4f6fa; border-radius: 10px; padding: .75rem; }
+            .gt-thread:has(.gt-empty) { background: transparent; padding: 0; }
+            .gt-day { text-align: center; margin: .25rem 0 .6rem; }
+            .gt-day span { background: #e3e8f0; color: #5f6b7a; font-size: .72rem; padding: .1rem .65rem; border-radius: 10px; }
+            .gt-comment { display: flex; gap: .5rem; align-items: flex-end; margin-bottom: .6rem; }
+            .gt-comment.mine { justify-content: flex-end; }
+            .gt-bubble { max-width: 75%; padding: .45rem .7rem .3rem; border-radius: 12px; box-shadow: 0 1px 1px rgba(0,0,0,.06); min-width: 0; }
+            .gt-comment.theirs .gt-bubble { background: #fff; border-top-left-radius: 3px; }
+            .gt-comment.mine .gt-bubble { background: #fde8e8; border-top-right-radius: 3px; }
+            .gt-comment.gt-editing .gt-bubble { width: min(100%, 520px); max-width: 100%; }
+            .gt-comment .gt-c-head { font-size: .8rem; font-weight: 700; margin-bottom: .05rem; }
+            .gt-comment .gt-c-head .gt-role { font-weight: 400; margin-left: .3rem; }
+            .gt-comment .gt-c-text { white-space: pre-wrap; word-break: break-word; font-size: .92rem; }
+            .gt-comment .gt-c-meta { text-align: right; font-size: .68rem; color: #8a929a; margin-top: .1rem; }
+            .gt-comment .gt-c-actions { text-align: right; }
+            .gt-comment .gt-c-actions a { margin: 0 0 0 .6rem; }
             .gt-role { font-size: .7rem; border: 1px solid #ced4da; border-radius: 10px; padding: 0 .4rem; color: #495057; }
-            .gt-c-actions a { font-size: .8rem; margin-right: .6rem; }
+            .gt-c-actions a { font-size: .78rem; margin-right: .6rem; }
             .gt-empty { color: #adb5bd; font-size: .9rem; padding: .4rem 0 .8rem; }
             .gt-composer textarea { border-radius: 8px; resize: vertical; }
             .gt-send { background: var(--gt-red); color: #fff; border-color: transparent; --bs-btn-color: #fff; --bs-btn-bg: var(--gt-red); --bs-btn-border-color: transparent; --bs-btn-hover-color: #fff; --bs-btn-hover-bg: var(--gt-red); --bs-btn-hover-border-color: transparent; --bs-btn-active-color: #fff; --bs-btn-active-bg: var(--gt-red); --bs-btn-active-border-color: transparent; --bs-btn-disabled-color: #fff; --bs-btn-disabled-bg: var(--gt-red); --bs-btn-disabled-border-color: transparent; } /* same look on Bootstrap 5.1 and 5.2 */
@@ -710,6 +723,7 @@ if (!function_exists('gt_parse')) {
                     api: <?= json_encode($opts['api'] ?? 'goalsheet_comment_api.php') ?>,
                     goalsheetid: <?= json_encode($sheet['goalsheetid']) ?>,
                     canComment: <?= $data['canComment'] ? 'true' : 'false' ?>,
+                    me: <?= json_encode((string)$user) ?>,
                     serverNow: <?= time() ?>,
                     maxLen: <?= GT_MAX_LEN ?>
                 };
@@ -737,6 +751,10 @@ if (!function_exists('gt_parse')) {
                     btn.innerHTML = `<span class="spinner-border spinner-border-sm me-1" role="status" aria-hidden="true"></span>${text}`;
                     return () => { btn.innerHTML = html; btn.classList.remove('disabled'); btn.removeAttribute('aria-disabled'); };
                 }
+                const nameColor = id => {
+                    let hsh = 0; for (const ch of String(id)) hsh = (hsh * 31 + ch.charCodeAt(0)) >>> 0;
+                    return `color:hsl(${hsh % 360},60%,38%)`;
+                };
                 // Photo when available, coloured initials otherwise (inline styles, falls back if the photo fails)
                 function avatar(c) {
                     const a = el('span', { class: 'gt-av', style: avatarStyle(c.by) + ';position:relative;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;width:38px;height:38px;border-radius:50%;overflow:hidden;color:#fff;font-weight:600;font-size:14px;', text: c.initials });
@@ -762,7 +780,11 @@ if (!function_exists('gt_parse')) {
                     box.innerHTML = '';
                     const list = SLOTS[slot] || [];
                     if (!list.length) box.appendChild(el('div', { class: 'gt-empty', text: CFG.canComment ? 'No comments yet. Start the conversation below.' : 'No comments.' }));
+                    let lastDay = '';
                     list.forEach(c => {
+                        const mine = c.by === CFG.me;
+                        const [day, time] = String(c.at).split(', ');
+                        if (day !== lastDay) { box.appendChild(el('div', { class: 'gt-day' }, [el('span', { text: day })])); lastDay = day; }
                         const actions = el('div', { class: 'gt-c-actions', 'data-until': c.until || '' });
                         if (c.until && CFG.canComment) {
                             const edit = el('a', { href: '#', role: 'button', text: 'Edit' });
@@ -770,20 +792,19 @@ if (!function_exists('gt_parse')) {
                             const left = el('span', { class: 'gt-muted small gt-left' });
                             edit.addEventListener('click', e => { e.preventDefault(); startEdit(slot, c); });
                             del.addEventListener('click', e => { e.preventDefault(); remove(slot, c, del); });
-                            actions.append(edit, del, left);
+                            actions.append(left, edit, del);
                         }
-                        box.appendChild(el('div', { class: 'gt-comment', id: `gt-c-${c.id}` }, [
-                            avatar(c),
-                            el('div', { class: 'flex-grow-1' }, [
-                                el('div', { class: 'gt-c-head' }, [
-                                    el('strong', { text: `${c.name} (${c.by})` }), ' ',
-                                    el('span', { class: 'gt-role', text: c.roleLabel }), ' ',
-                                    el('span', { class: 'gt-muted', text: c.at + (c.edited ? ' · edited' : '') + (c.legacy ? ' · from the earlier form' : '') })
-                                ]),
-                                el('div', { class: 'gt-c-text', text: c.text }),
-                                actions
-                            ])
-                        ]));
+                        const meta = (time || '') + (c.edited ? ' · edited' : '') + (c.legacy ? ' · from the earlier form' : '');
+                        const bubble = el('div', { class: 'gt-bubble' }, [
+                            mine ? null : el('div', { class: 'gt-c-head' }, [
+                                el('span', { style: nameColor(c.by), text: c.name, title: c.by }),
+                                el('span', { class: 'gt-role', text: c.roleLabel })
+                            ]),
+                            el('div', { class: 'gt-c-text', text: c.text }),
+                            el('div', { class: 'gt-c-meta', text: meta }),
+                            actions
+                        ]);
+                        box.appendChild(el('div', { class: 'gt-comment ' + (mine ? 'mine' : 'theirs'), id: `gt-c-${c.id}` }, mine ? [bubble] : [avatar(c), bubble]));
                     });
                     tick();
                 }
@@ -822,6 +843,7 @@ if (!function_exists('gt_parse')) {
                     const cancel = el('a', { href: '#', role: 'button', class: 'btn btn-sm btn-outline-secondary', text: 'Cancel' });
                     const wrap = el('div', { class: 'mt-1' }, [ta, el('div', { class: 'mt-1' }, [save, cancel])]);
                     textBox.replaceWith(wrap);
+                    node.classList.add('gt-editing');
                     node.querySelector('.gt-c-actions').style.display = 'none';
                     ta.focus();
                     cancel.addEventListener('click', e => { e.preventDefault(); render(slot); });
