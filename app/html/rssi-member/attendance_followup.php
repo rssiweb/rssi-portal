@@ -77,7 +77,9 @@ if (!preg_match('/^\d{4}-(0[1-9]|1[0-2])$/', $month)) {
 }
 $status = (isset($_GET['get_aid']) && $_GET['get_aid'] === 'Inactive') ? 'Inactive' : 'Active';
 $engagementFilter = $_GET['engagement'] ?? '';
-$includeSelf = true;   // own data is always part of the list (the old "Include own data" checkbox is gone)
+$includeSelf = true;   // the viewer's own data is included by default...
+// ...unless they tick "Exclude my own data" (e.g. before exporting and sharing the list). Applies to the screen and the CSV.
+$excludeSelf = isset($_GET['exclude_self']) && $_GET['exclude_self'] === '1';
 $teamOf = trim($_GET['team_of'] ?? '');
 
 $startDate = date("Y-m-01", strtotime($month . '-01'));
@@ -100,6 +102,9 @@ if ($role === 'Admin') {
     }
 }
 
+if ($excludeSelf && $scopeIds !== null) {
+    $scopeIds = array_values(array_filter($scopeIds, fn($i) => (string)$i !== (string)$associatenumber));
+}
 $noTeam = ($scopeIds !== null && count($scopeIds) === 0);
 
 /* =====================================================================
@@ -126,6 +131,7 @@ if (!$noTeam) {
         while ($r = pg_fetch_assoc($result)) {
             $found = classifyDay($r, $today);
             if (!$found) continue;
+            if ($excludeSelf && (string)$r['associatenumber'] === (string)$associatenumber) continue;   // Admin "everyone" view
 
             $aid = (string)$r['associatenumber'];
             if (!isset($byAssociate[$aid])) {
@@ -427,6 +433,12 @@ function waLink($a, $ISSUES)
                                         <small class="form-text text-muted">Team of (associate no.)</small>
                                     </div>
                                 <?php endif; ?>
+                                <div class="col-12 col-sm-2">
+                                    <div class="form-check" title="Leave your own attendance out of the list and the CSV export, e.g. before sharing it">
+                                        <input class="form-check-input" type="checkbox" name="exclude_self" value="1" id="excSelf" <?= $excludeSelf ? 'checked' : '' ?>>
+                                        <label class="form-check-label" for="excSelf">Exclude my own data</label>
+                                    </div>
+                                </div>
                                 <div class="col-12 col-sm-2">
                                     <button type="submit" class="btn btn-success"><i class="bi bi-search"></i> Search</button>
                                 </div>

@@ -34,6 +34,8 @@ if (!empty($associatenumber) && !defined('PT_WIDGET_DONE')):
         background: linear-gradient(135deg, #ff5a5f, #e11d48); color: #fff; font: 700 10.5px/18px system-ui, -apple-system, "Segoe UI", sans-serif; text-align: center;
         box-shadow: 0 0 0 2px #fff, 0 2px 6px rgba(225, 29, 72, .35); animation: ptw-pop .25s ease-out; }
     @keyframes ptw-pop { from { transform: scale(.4); opacity: 0 } to { transform: scale(1); opacity: 1 } }
+    /* Seen but still pending: calmer amber badge with the total, so open work never looks like "nothing" */
+    .ptw-badge.seen { background: #fbbf24; color: #4a3500; box-shadow: 0 0 0 2px #fff; animation: none; }
     .ptw-panel { position: absolute; right: -8px; top: calc(100% + 10px); width: 390px; max-height: 72vh; background: #fff; border-radius: 16px; border: 1px solid #eceff6;
         box-shadow: 0 18px 48px rgba(16, 24, 64, .16), 0 2px 6px rgba(16, 24, 64, .06); z-index: 1060; display: flex; flex-direction: column; overflow: hidden; font-size: 14px;
         animation: ptw-in .16s ease-out; }
@@ -81,14 +83,30 @@ if (!empty($associatenumber) && !defined('PT_WIDGET_DONE')):
         .then(r => r.ok ? r.json() : null).catch(() => null);
     const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
-    function setBadge(n) {
-        const prev = badge.hidden ? 0 : parseInt(badge.dataset.n || '0', 10);
+    // Red badge = new tasks since you last opened the list (count of new).
+    // Amber badge = nothing new, but tasks are still pending (count of all pending).
+    let lastTotal = 0;
+    function setBadge(n, total) {
+        if (total === undefined) total = lastTotal;
+        lastTotal = total;
+        const prev = parseInt(badge.dataset.n || '0', 10);
+        const show = v => v > 99 ? '99+' : String(v);
+        const plural = (v, w) => v + ' ' + w + (v === 1 ? '' : 's');
         if (n > 0) {
-            badge.textContent = n > 99 ? '99+' : n; badge.dataset.n = n; badge.hidden = false; bell.title = n + ' new pending task' + (n === 1 ? '' : 's');
+            badge.textContent = show(n); badge.classList.remove('seen'); badge.hidden = false;
+            bell.title = plural(n, 'new task') + (total > n ? ' · ' + total + ' pending in all' : '');
             if (n > prev) { bell.classList.remove('has-new'); void bell.offsetWidth; bell.classList.add('has-new'); }
-        } else { badge.hidden = true; badge.dataset.n = 0; bell.classList.remove('has-new'); bell.title = 'Pending tasks'; }
+        } else if (total > 0) {
+            badge.textContent = show(total); badge.classList.add('seen'); badge.hidden = false;
+            bell.classList.remove('has-new');
+            bell.title = plural(total, 'pending task') + ' (nothing new)';
+        } else {
+            badge.hidden = true; badge.classList.remove('seen'); bell.classList.remove('has-new'); bell.title = 'Pending tasks';
+        }
+        badge.dataset.n = n;
+        bell.setAttribute('aria-label', bell.title);
     }
-    function refreshBadge() { api('?action=summary').then(d => { if (d && d.success) setBadge(d.new); }); }
+    function refreshBadge() { api('?action=summary').then(d => { if (d && d.success) setBadge(d.new, d.total); }); }
 
     function go(item) {
         if (item.post) {   // pages that filter with a form: submit one
@@ -143,7 +161,7 @@ if (!empty($associatenumber) && !defined('PT_WIDGET_DONE')):
             rf.classList.remove('spin'); body.style.opacity = '';
             render(d);
             // Everything shown now counts as seen: the badge goes away until something new arrives
-            if (d && d.success) api('', { method: 'POST', body: new URLSearchParams({ action: 'seen' }) }).then(() => setBadge(0));
+            if (d && d.success) api('', { method: 'POST', body: new URLSearchParams({ action: 'seen' }) }).then(() => setBadge(0, d.total));
         });
     }
     function close() { panel.hidden = true; bell.setAttribute('aria-expanded', 'false'); }
