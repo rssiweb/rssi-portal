@@ -70,6 +70,29 @@ $old = [];      // re-fill the create form after a validation error
    ========================================================================= */
 $formType = $_POST['form-type'] ?? '';
 
+/* Active library items as JSON (Create tab > Sync), so new items show up without reloading the form */
+if (($_GET['action'] ?? '') === 'library_json' && ($_SERVER['HTTP_X_REQUESTED_WITH'] ?? '') === 'fetch') {
+    header('Content-Type: application/json');
+    header('Cache-Control: no-store');
+    $items = [];
+    $lr = pg_query($con, "SELECT id, parameter, expectation, item_type, COALESCE(category, '') AS category,
+                                 array_to_json(applicable_roles) AS roles, max_rating, sort_order
+                          FROM goal_library WHERE is_active
+                          ORDER BY item_type DESC, category NULLS LAST, sort_order, id");
+    if ($lr) while ($r = pg_fetch_assoc($lr)) {
+        $items[] = [
+            'id' => (int)$r['id'],
+            'parameter' => html_entity_decode($r['parameter'], ENT_QUOTES, 'UTF-8'),
+            'expectation' => html_entity_decode($r['expectation'], ENT_QUOTES, 'UTF-8'),
+            'type' => $r['item_type'], 'category' => $r['category'],
+            'roles' => json_decode($r['roles'], true) ?: [], 'max_rating' => (int)$r['max_rating'],
+            'sort_order' => (int)$r['sort_order'], 'active' => true,
+        ];
+    }
+    echo json_encode(['success' => (bool)$lr, 'items' => $items]);
+    exit;
+}
+
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && $formType === 'create_goalsheet') {
     $old = $_POST;
     $appraisee  = trim($_POST['appraisee_associate_number'] ?? '');
@@ -638,7 +661,7 @@ $fieldLabels = ['manager1_associatenumber' => 'Immediate Manager', 'manager_asso
                                             </div>
                                         <?php endforeach; ?>
 
-                                        <div class="col-md-6 col-xl-3">
+                                        <div class="col-md-6 col-xl-2">
                                             <label class="form-label" for="gs_role">Role <span class="text-danger">*</span></label>
                                             <select class="form-select" name="role" id="gs_role" required>
                                                 <option value="">--Select Role--</option>
@@ -648,7 +671,7 @@ $fieldLabels = ['manager1_associatenumber' => 'Immediate Manager', 'manager_asso
                                             </select>
                                             <div class="form-text">Filters the library on the left.</div>
                                         </div>
-                                        <div class="col-md-6 col-xl-3">
+                                        <div class="col-md-6 col-xl-2">
                                             <label class="form-label">Appraisal Type <span class="text-danger">*</span></label>
                                             <select class="form-select" name="appraisal_type" required>
                                                 <option value="">--Select--</option>
@@ -658,11 +681,24 @@ $fieldLabels = ['manager1_associatenumber' => 'Immediate Manager', 'manager_asso
                                             </select>
                                         </div>
                                         <div class="col-md-4 col-xl-2">
-                                            <label class="form-label">Effective Start Date <span class="text-danger">*</span></label>
+                                            <label class="form-label" for="sd">Effective Start Date <span class="text-danger">*</span></label>
                                             <input type="date" class="form-control" name="effective_start_date" id="sd" value="<?= $h($old['effective_start_date'] ?? '') ?>" required>
                                         </div>
                                         <div class="col-md-4 col-xl-2">
-                                            <label class="form-label">Effective End Date <span class="text-danger">*</span></label>
+                                            <label class="form-label" for="gs_duration">Duration</label>
+                                            <select class="form-select" id="gs_duration" aria-describedby="durHelp">
+                                                <option value="">Custom (pick end date)</option>
+                                                <option value="1">1 month</option>
+                                                <option value="3">3 months</option>
+                                                <option value="6">6 months</option>
+                                                <option value="9">9 months</option>
+                                                <option value="12">12 months</option>
+                                                <option value="fy">Till 31 March (end of year)</option>
+                                            </select>
+                                            <div class="form-text" id="durHelp">Fills the end date from the start date.</div>
+                                        </div>
+                                        <div class="col-md-4 col-xl-2">
+                                            <label class="form-label" for="ed">Effective End Date <span class="text-danger">*</span></label>
                                             <input type="date" class="form-control" name="effective_end_date" id="ed" value="<?= $h($old['effective_end_date'] ?? '') ?>" required>
                                         </div>
                                         <div class="col-md-4 col-xl-2">
@@ -690,7 +726,11 @@ $fieldLabels = ['manager1_associatenumber' => 'Immediate Manager', 'manager_asso
                                             <div class="gs-box">
                                                 <div class="gs-box-head">
                                                     <div class="d-flex justify-content-between align-items-center mb-2">
-                                                        <strong>Available</strong>
+                                                        <div class="d-flex align-items-center gap-2">
+                                                            <strong>Available</strong>
+                                                            <a href="#" role="button" class="btn btn-sm btn-outline-secondary py-0 px-2" id="syncLib" title="Load goals and attributes added to the library since this page was opened (your selection is kept)"><i class="bi bi-arrow-repeat"></i> Sync</a>
+                                                            <span class="small text-muted" id="syncInfo"></span>
+                                                        </div>
                                                         <div class="form-check form-switch small mb-0">
                                                             <input class="form-check-input" type="checkbox" id="showAllRoles">
                                                             <label class="form-check-label" for="showAllRoles">Show items for all roles</label>
@@ -1042,12 +1082,12 @@ $fieldLabels = ['manager1_associatenumber' => 'Immediate Manager', 'manager_asso
     <?php if ($tab === 'create'): ?>
         <script>
             (function() {
-                const LIB = <?= json_encode($activeLibrary, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) ?>;
+                let LIB = <?= json_encode($activeLibrary, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) ?>;
                 const MAX = {
                     Goal: <?= GS_MAX_GOALS ?>,
                     Attribute: <?= GS_MAX_ATTRIBUTES ?>
                 };
-                const byId = Object.fromEntries(LIB.map(i => [i.id, i]));
+                let byId = Object.fromEntries(LIB.map(i => [i.id, i]));
                 // selected: [{id, rating}] in display order
                 let selected = <?= json_encode($oldSelected) ?>.filter(s => byId[s.id]).map(s => ({
                     id: s.id,
@@ -1348,6 +1388,74 @@ $fieldLabels = ['manager1_associatenumber' => 'Immediate Manager', 'manager_asso
                     }
                     $('createBtn').disabled = true;
                     $('createBtn').innerHTML = '<span class="spinner-border spinner-border-sm"></span> Creating...';
+                });
+
+                /* ---- Sync: reload the library list without reloading the page (selection and form are kept) ---- */
+                let syncing = false;
+                function syncLibrary(quiet) {
+                    if (syncing) return;
+                    syncing = true;
+                    const b = $('syncLib'), info = $('syncInfo');
+                    const old = b.innerHTML;
+                    b.innerHTML = '<span class="spinner-border spinner-border-sm"></span> Syncing';
+                    fetch('create_goalsheet.php?action=library_json', { headers: { 'X-Requested-With': 'fetch' }, cache: 'no-store' })
+                        .then(r => r.json())
+                        .then(d => {
+                            if (!d.success) throw new Error();
+                            const before = new Set(LIB.map(i => i.id));
+                            LIB = d.items;
+                            byId = Object.fromEntries(LIB.map(i => [i.id, i]));
+                            const added = LIB.filter(i => !before.has(i.id)).length;
+                            const gone = selected.filter(s => !byId[s.id]).length;
+                            selected = selected.filter(s => byId[s.id]);   // items switched off in the library can't be used
+                            renderAll();
+                            const t = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+                            info.textContent = (added ? added + ' new item' + (added === 1 ? '' : 's') : (quiet ? '' : 'Up to date')) + (added || !quiet ? ' · ' + t : '');
+                            if (gone) alert(gone + ' selected item(s) were switched off in the library and have been removed from this goal sheet.');
+                        })
+                        .catch(() => { if (!quiet) info.textContent = 'Could not sync. Please try again.'; })
+                        .finally(() => { b.innerHTML = old; syncing = false; });
+                }
+                click('syncLib', () => syncLibrary(false));
+
+                /* ---- Duration: fills the end date from the start date ---- */
+                const pad = n => String(n).padStart(2, '0');
+                const iso = d => d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
+                function endFor(start, dur) {
+                    const [y, m, d] = start.split('-').map(Number);
+                    if (dur === 'fy') return iso(new Date(m >= 4 ? y + 1 : y, 2, 31));   // 31 March of that appraisal year
+                    const months = parseInt(dur, 10);
+                    // same day N months later, minus one day (1 Apr + 12 months = 31 Mar); short months clamp to their last day
+                    const target = new Date(y, m - 1 + months, 1);
+                    const lastDay = new Date(target.getFullYear(), target.getMonth() + 1, 0).getDate();
+                    target.setDate(Math.min(d, lastDay));
+                    target.setDate(target.getDate() - 1);
+                    return iso(target);
+                }
+                const dur = $('gs_duration');
+                let settingEnd = false;
+                function applyDuration() {
+                    if (!dur.value || !$('sd').value) return;
+                    settingEnd = true;
+                    $('ed').value = endFor($('sd').value, dur.value);
+                    settingEnd = false;
+                    $('durHelp').textContent = 'End date set to ' + new Date($('ed').value + 'T00:00').toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }) + '.';
+                }
+                dur.addEventListener('change', () => {
+                    if (dur.value && !$('sd').value) $('durHelp').textContent = 'Pick the start date first.';
+                    else if (!dur.value) $('durHelp').textContent = 'Pick the end date yourself.';
+                    applyDuration();
+                });
+                $('sd').addEventListener('change', applyDuration);
+                $('ed').addEventListener('change', () => {
+                    if (!settingEnd && dur.value) { dur.value = ''; $('durHelp').textContent = 'Custom end date.'; }
+                });
+                // Suggest a duration from the appraisal type when none is chosen yet
+                const typeSel = document.querySelector('[name="appraisal_type"]');
+                if (typeSel) typeSel.addEventListener('change', () => {
+                    if (dur.value || $('ed').value) return;
+                    const map = { 'Quarterly': '3', 'Annual': 'fy' };
+                    if (map[typeSel.value]) { dur.value = map[typeSel.value]; applyDuration(); }
                 });
 
                 renderAll();
