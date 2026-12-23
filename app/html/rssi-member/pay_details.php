@@ -12,123 +12,86 @@ if (!isLoggedIn("aid")) {
 
 validation();
 
-setlocale(LC_TIME, 'fr_FR.UTF-8');
+$isAdmin = ($role == 'Admin');
+$h = fn($v) => htmlspecialchars((string)$v, ENT_QUOTES, 'UTF-8');
 
-$year = isset($_POST['get_year']) ? $_POST['get_year'] : '';
-$months = isset($_POST['get_month']) ? $_POST['get_month'] : [];
-
-if ($role == 'Admin') {
-    $id = isset($_POST['get_aid']) ? strtoupper($_POST['get_aid']) : '';
-
-    // Construct the WHERE clause for filtering by year
-    $yearFilter = !empty($year) ? "AND payyear = $year" : '';
-
-    // Construct the WHERE clause for filtering by month
-    $monthFilter = '';
-    if (!empty($months)) {
-        // Ensure $months is always an array
-        if (!is_array($months)) {
-            $months = [$months];
-        }
-        $monthFilter = "AND paymonth::integer IN (" . implode(',', $months) . ")";
+/* ------------------------------------------------------------------ HR comment (admin only) */
+if (($_POST['form-type'] ?? '') === 'pay_comment') {
+    header('Content-Type: application/json');
+    if (!$isAdmin) {
+        http_response_code(403);
+        echo json_encode(['ok' => false, 'error' => 'Only admins can edit comments.']);
+        exit;
     }
-
-    // Check if both filters are empty; if so, set a default condition to return no data
-    if (empty($year) && empty($months)) {
-        $query = "SELECT * FROM payslip_entry WHERE 1=0"; // This will return no data
-    } else {
-        // Construct the SQL query with proper handling of empty $id
-        $idFilter = !empty($id) ? "AND employeeid = '$id'" : '';
-        $query = "SELECT * FROM payslip_entry 
-            LEFT JOIN (
-                SELECT associatenumber, fullname, email, phone FROM rssimyaccount_members
-            ) AS associate ON payslip_entry.employeeid=associate.associatenumber
-            WHERE 1=1 $idFilter $yearFilter $monthFilter
-            ORDER BY payslip_issued_on DESC";
+    $ref = trim((string)($_POST['payslip_entry_id'] ?? ''));
+    $comment = trim((string)($_POST['comment'] ?? ''));
+    if ($ref === '' || mb_strlen($comment) > 1000) {
+        echo json_encode(['ok' => false, 'error' => 'The comment could not be saved.']);
+        exit;
     }
-
-    $result = pg_query($con, $query);
-} elseif ($role != 'Admin') {
-    // Construct the WHERE clause for filtering by year
-    $yearFilter = !empty($year) ? "AND payyear = $year" : '';
-
-    // Construct the WHERE clause for filtering by month
-    $monthFilter = '';
-    if (!empty($months)) {
-        // Ensure $months is always an array
-        if (!is_array($months)) {
-            $months = [$months];
-        }
-        $monthFilter = "AND paymonth::integer IN (" . implode(',', $months) . ")";
-    }
-
-    // Check if both filters are empty; if so, set a default condition to return no data
-    if (empty($year) && empty($months)) {
-        $query = "SELECT * FROM payslip_entry WHERE 1=0"; // This will return no data
-    } else {
-        // Construct the SQL query for non-Admin role with month and year filters
-        $query = "SELECT * FROM payslip_entry 
-            WHERE employeeid = '$associatenumber' $yearFilter $monthFilter
-            ORDER BY payslip_issued_on DESC";
-    }
-
-    $result = pg_query($con, $query);
-}
-
-if (!$result) {
-    echo "An error occurred.\n";
+    $r = pg_query_params($con, "UPDATE payslip_entry SET comment = $1 WHERE payslip_entry_id = $2", [$comment, $ref]);
+    echo json_encode(['ok' => $r && pg_affected_rows($r) === 1, 'comment' => $comment]);
     exit;
 }
 
-$totalGrossPay = 0;
-$totalNetPay = 0;
+/* ------------------------------------------------------------------ filters */
+$thisYear = (int)date('Y');
+$searched = isset($_POST['get_year']) || isset($_POST['get_month']) || isset($_POST['search_by_id']);
+$year = isset($_POST['get_year']) ? (string)$_POST['get_year'] : (string)$thisYear;
+$year = preg_match('/^\d{4}$/', $year) ? $year : '';
+$months = $_POST['get_month'] ?? [];
+$months = array_values(array_unique(array_filter(array_map('intval', (array)$months), fn($m) => $m >= 1 && $m <= 12)));
+sort($months);
+$id = $isAdmin ? strtoupper(trim((string)($_POST['get_aid'] ?? ''))) : '';
 
-// Loop through the payslip entries
-while ($row = pg_fetch_assoc($result)) {
-    $payslipEntryID = $row['payslip_entry_id'];
+$where = [];
+$params = [];
+$add = function ($sql, $v) use (&$where, &$params) { $params[] = $v; $where[] = str_replace('?', '$' . count($params), $sql); };
+if (!$isAdmin) $add('e.employeeid = ?', $associatenumber);
+elseif ($id !== '') $add('e.employeeid = ?', $id);
+if ($year !== '') $add('e.payyear::integer = ?', (int)$year);
+if ($months) $add('e.paymonth::integer = ANY(?::int[])', '{' . implode(',', $months) . '}');
 
-    // --- Earnings excluding Bonus Payout (for Gross Pay) ---
-    $grossEarningsQuery = pg_query($con, "
-        SELECT COALESCE(SUM(amount), 0) AS total_gross_earning
-        FROM payslip_component 
-        WHERE payslip_entry_id = '$payslipEntryID'
-        AND components = 'Earning'
-        AND subcategory != 'Bonus Payout'
-    ") or die(pg_last_error());
-    $grossEarnings = pg_fetch_result($grossEarningsQuery, 0, 'total_gross_earning');
-
-    // --- Earnings including Bonus Payout (for Net Pay) ---
-    $netEarningsQuery = pg_query($con, "
-        SELECT COALESCE(SUM(amount), 0) AS total_net_earning
-        FROM payslip_component 
-        WHERE payslip_entry_id = '$payslipEntryID'
-        AND components = 'Earning'
-    ") or die(pg_last_error());
-    $netEarnings = pg_fetch_result($netEarningsQuery, 0, 'total_net_earning');
-
-    // --- Deductions (all included) ---
-    $deductionsQuery = pg_query($con, "
-        SELECT COALESCE(SUM(amount), 0) AS total_deduction
-        FROM payslip_component 
-        WHERE payslip_entry_id = '$payslipEntryID'
-        AND components = 'Deduction'
-    ") or die(pg_last_error());
-    $deductions = pg_fetch_result($deductionsQuery, 0, 'total_deduction');
-
-    // --- Calculate Gross and Net Pay ---
-    $grossPay = $grossEarnings;                    // Excludes Bonus Payout
-    $netPay = $netEarnings - $deductions;          // Includes Bonus Payout
-
-    // --- Add to totals ---
-    $totalGrossPay += $grossPay;
-    $totalNetPay += $netPay;
+$resultArr = [];
+if ($year !== '' || $months) {
+    // One query: each payslip with its gross (earnings without bonus) and net (all earnings less deductions)
+    $sql = "SELECT e.*, m.associatenumber, m.fullname, m.email, m.phone,
+                   COALESCE(c.gross, 0) AS gross_pay,
+                   COALESCE(c.earn_all, 0) - COALESCE(c.deduct, 0) AS net_pay,
+                   COALESCE(c.bonus, 0) AS bonus_pay,
+                   COALESCE(c.deduct, 0) AS deductions
+              FROM payslip_entry e
+              LEFT JOIN rssimyaccount_members m ON m.associatenumber = e.employeeid
+              LEFT JOIN (
+                    SELECT payslip_entry_id,
+                           SUM(amount) FILTER (WHERE components = 'Earning' AND subcategory IS DISTINCT FROM 'Bonus Payout') AS gross,
+                           SUM(amount) FILTER (WHERE components = 'Earning' AND subcategory = 'Bonus Payout') AS bonus,
+                           SUM(amount) FILTER (WHERE components = 'Earning') AS earn_all,
+                           SUM(amount) FILTER (WHERE components = 'Deduction') AS deduct
+                      FROM payslip_component
+                     GROUP BY payslip_entry_id
+              ) c ON c.payslip_entry_id = e.payslip_entry_id
+             WHERE " . ($where ? implode(' AND ', $where) : 'TRUE') . "
+             ORDER BY e.payyear::integer DESC, e.paymonth::integer DESC, e.payslip_issued_on DESC";
+    $result = pg_query_params($con, $sql, $params);
+    if (!$result) {
+        echo "An error occurred.\n";
+        exit;
+    }
+    $resultArr = pg_fetch_all($result) ?: [];
 }
 
-$resultArr = pg_fetch_all($result);
+$totalGrossPay = array_sum(array_map(fn($r) => (float)$r['gross_pay'], $resultArr));
+$totalNetPay = array_sum(array_map(fn($r) => (float)$r['net_pay'], $resultArr));
+$totalBonus = array_sum(array_map(fn($r) => (float)$r['bonus_pay'], $resultArr));
+$inr = fn($n) => '₹' . number_format((float)$n, 2);
+$monthName = fn($m) => date('F', mktime(0, 0, 0, (int)$m, 1));
+$monthShort = fn($m) => date('M', mktime(0, 0, 0, (int)$m, 1));
+$people = count(array_unique(array_column($resultArr, 'employeeid')));
+$periodLabel = ($months ? implode(', ', array_map($monthShort, $months)) . ' ' : '') . ($year ?: 'all years');
 ?>
-
 <!DOCTYPE html>
-<html>
+<html lang="en">
 
 <head>
     <!-- Google tag (gtag.js) -->
@@ -146,36 +109,76 @@ $resultArr = pg_fetch_all($result);
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <?php include 'includes/meta.php' ?>
-
-    
-
-    <!-- Favicons -->
     <link href="../img/favicon.ico" rel="icon">
-    <!-- Vendor CSS Files -->
     <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.2.3/dist/css/bootstrap.min.css" rel="stylesheet" integrity="sha384-rbsA2VBKQhggwzxH7pPCaAqO46MgnOM80zW1RWuH61DGLwZJEdK2Kadq2F9CUG65" crossorigin="anonymous">
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css">
-    <link href="https://cdn.jsdelivr.net/npm/select2@4.0.13/dist/css/select2.min.css" rel="stylesheet" />
-
-    <!-- Template Main CSS File -->
     <link href="../assets_new/css/style.css?v=1.1.0" rel="stylesheet">
-
     <script src="https://cdn.jsdelivr.net/gh/manucaralmo/GlowCookies@3.0.1/src/glowCookies.min.js"></script>
-    <!-- Glow Cookies v3.0.1 -->
     <script>
         glowCookies.start('en', {
             analytics: 'G-S25QWTFJ2S',
-            //facebookPixel: '',
             policyLink: 'https://www.rssi.in/disclaimer'
         });
     </script>
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/jquery/3.7.0/jquery.min.js"></script>
-    <!-- CSS Library Files -->
+    <script src="https://code.jquery.com/jquery-3.7.1.min.js"></script>
     <link rel="stylesheet" href="https://cdn.datatables.net/2.1.4/css/dataTables.bootstrap5.css">
-    <!-- JavaScript Library Files -->
     <script src="https://cdn.datatables.net/2.1.4/js/dataTables.js"></script>
     <script src="https://cdn.datatables.net/2.1.4/js/dataTables.bootstrap5.js"></script>
-    <!-- JavaScript Library Files -->
-    <script src="https://cdn.jsdelivr.net/npm/select2@4.0.13/dist/js/select2.min.js"></script>
+    <style>
+        .pd { --ink: #1f2937; --sub: #64748b; --line: #e3e8ef; --soft: #f7f9fc; --brand: #3567d6; --brand-soft: #eef3fd; color: var(--ink); }
+        .pd [hidden] { display: none !important; }
+        .pd-card { background: #fff; border: 1px solid var(--line); border-radius: 14px; padding: 18px 20px; margin-bottom: 16px; box-shadow: 0 1px 3px rgba(15, 23, 42, .04); }
+        .pd .btn-primary { background: var(--brand); border-color: var(--brand); border-radius: 9px; font-weight: 600; }
+        .pd .btn-primary:hover { background: #2c58bb; border-color: #2c58bb; }
+        .pd .btn-light { border-radius: 9px; }
+        .stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-bottom: 16px; }
+        @media (max-width: 767px) { .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+        .stat { background: #fff; border: 1px solid var(--line); border-radius: 14px; padding: 14px 16px; }
+        .stat .k { font-size: .78rem; color: var(--sub); text-transform: uppercase; letter-spacing: .04em; }
+        .stat .v { font-size: 1.4rem; font-weight: 700; line-height: 1.25; margin-top: 2px; }
+        .stat .v small { font-size: .8rem; color: var(--sub); font-weight: 500; }
+        .stat .n { font-size: .76rem; color: var(--sub); margin-top: 2px; }
+        .stat i { float: right; font-size: 1.3rem; color: #c3cfe2; }
+        .stat.hl { background: var(--brand-soft); border-color: #cfdcf8; }
+        .stat.hl .v { color: #1d4ab0; }
+        .filters { display: flex; flex-wrap: wrap; gap: 14px; align-items: flex-end; }
+        .filters label.l { display: block; font-size: .78rem; font-weight: 600; color: #475569; margin-bottom: 5px; }
+        .filters .form-control, .filters .form-select { border-radius: 9px; border-color: #d5dde7; }
+        .months { display: flex; flex-wrap: wrap; gap: 6px; }
+        .mchip { position: relative; margin: 0; }
+        .mchip input { position: absolute; opacity: 0; pointer-events: none; }
+        .mchip span { display: inline-block; min-width: 46px; text-align: center; border: 1px solid var(--line); border-radius: 999px; padding: 5px 10px; font-size: .84rem; cursor: pointer; background: #fff; color: #334155; user-select: none; transition: background .12s, border-color .12s; }
+        .mchip span:hover { border-color: #b8c6dc; }
+        .mchip input:checked + span { background: var(--brand-soft); border-color: var(--brand); color: var(--brand); font-weight: 600; }
+        .mchip input:focus-visible + span { box-shadow: 0 0 0 3px rgba(53, 103, 214, .2); }
+        .linkbtn { border: 0; background: none; padding: 0; font-size: .78rem; color: var(--brand); }
+        .list-h { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 8px; }
+        .list-h .t { font-weight: 650; }
+        .list-h .s { color: var(--sub); font-size: .85rem; }
+        .pd #table-id thead th { font-size: .76rem; text-transform: uppercase; letter-spacing: .04em; color: var(--sub); font-weight: 600; background: var(--soft); border-bottom: 1px solid var(--line); white-space: nowrap; text-align: left; }
+        .pd #table-id td { vertical-align: middle; border-color: #eef1f5; font-size: .9rem; text-align: left; }
+        .pd #table-id th.text-end, .pd #table-id td.text-end { text-align: right !important; }
+        .pd #table-id tbody tr:hover > * { background: #fafbfd; }
+        .mon { display: flex; align-items: center; gap: 10px; }
+        .cal { width: 42px; height: 44px; border-radius: 9px; border: 1px solid var(--line); text-align: center; overflow: hidden; flex: none; background: #fff; }
+        .cal .m { background: var(--brand); color: #fff; font-size: .62rem; font-weight: 700; text-transform: uppercase; letter-spacing: .05em; line-height: 16px; }
+        .cal .y { font-size: .8rem; font-weight: 700; line-height: 27px; }
+        .mon .t { font-weight: 600; }
+        .meta { font-size: .78rem; color: var(--sub); }
+        .amt { font-weight: 650; white-space: nowrap; }
+        .net { color: #1e6b3a; }
+        .tag { display: inline-block; font-size: .7rem; font-weight: 600; border-radius: 6px; padding: 1px 6px; background: #fff4d6; color: #7a5600; }
+        .cmt { width: 260px; min-width: 200px; max-width: 280px; }
+        .cmt .view > .flex-grow-1 { min-width: 0; }
+        .cmt .txt { font-size: .86rem; color: #334155; white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; }
+        .cmt .js-edit { flex: none; }
+        .cmt .none { color: #94a3b8; font-size: .84rem; }
+        .cmt textarea { font-size: .86rem; border-radius: 8px; }
+        .ic-btn { border: 0; background: none; color: var(--sub); padding: 2px 4px; border-radius: 6px; }
+        .ic-btn:hover { background: #eef1f5; color: var(--brand); }
+        .empty { text-align: center; color: var(--sub); padding: 40px 10px; }
+        .empty i { font-size: 2rem; display: block; color: #c3cfe2; margin-bottom: 6px; }
+    </style>
 </head>
 
 <body>
@@ -187,293 +190,213 @@ $resultArr = pg_fetch_all($result);
         <div class="pagetitle">
             <h1><?php echo getPageTitle(); ?></h1>
             <?php echo generateDynamicBreadcrumb(); ?>
-        </div><!-- End Page Title -->
+        </div>
 
-        <section class="section dashboard">
-            <div class="row">
+        <section class="section pd">
 
-                <!-- Reports -->
-                <div class="col-12">
-                    <div class="card">
+            <!-- Figures for the payslips shown -->
+            <div class="stats">
+                <div class="stat"><i class="bi bi-file-earmark-text"></i>
+                    <div class="k">Payslips</div>
+                    <div class="v"><?php echo count($resultArr); ?><?php if ($isAdmin && $people > 1): ?> <small>· <?php echo $people; ?> people</small><?php endif; ?></div>
+                    <div class="n"><?php echo $h($periodLabel); ?></div>
+                </div>
+                <div class="stat"><i class="bi bi-graph-up"></i>
+                    <div class="k">Gross pay</div>
+                    <div class="v"><?php echo $inr($totalGrossPay); ?></div>
+                    <div class="n">Earnings before deductions, without bonus</div>
+                </div>
+                <div class="stat"><i class="bi bi-gift"></i>
+                    <div class="k">Bonus</div>
+                    <div class="v"><?php echo $inr($totalBonus); ?></div>
+                    <div class="n">Bonus payouts in this period</div>
+                </div>
+                <div class="stat hl"><i class="bi bi-wallet2"></i>
+                    <div class="k">Net pay</div>
+                    <div class="v"><?php echo $inr($totalNetPay); ?></div>
+                    <div class="n">What was paid, including bonus</div>
+                </div>
+            </div>
 
-                        <div class="card-body">
-                            <br>
-                            <div class="row">
-                                <div class="col">
-                                    <p>Total Gross pay:&nbsp;<?php echo ($totalGrossPay) ?><br>
-                                        Total Net Pay:&nbsp;<?php echo ($totalNetPay) ?></p>
-                                </div>
-                                <div class="col text-end">
-                                    <?php if ($role == 'Admin') { ?>
-                                        <div class="col" style="display: inline-block; width:100%; text-align:right">
-                                            <form method="POST" action="export_function.php">
-                                                <input type="hidden" value="paydetails" name="export_type" />
-
-                                                <input type="hidden" value="<?php echo $id ?>" name="id" />
-
-                                                <input type="hidden" value="<?php echo $year ?>" name="year" />
-                                                <?php foreach ($months as $month) { ?>
-                                                    <input type="hidden" value="<?php echo $month ?>" name="months[]" />
-                                                <?php } ?>
-
-                                                <button type="submit" id="export" name="export" style="display: -webkit-inline-box; width:fit-content; word-wrap:break-word;outline: none;background: none; padding: 0px; border: none;" title="Export CSV">
-                                                    <i class="bi bi-file-earmark-excel" style="font-size:large;"></i>
-                                                </button>
-                                            </form>
-                                        </div>
-                                    <?php } ?>
-                                </div>
-                            </div>
-
-                            <form action="" method="POST">
-                                <div class="row g-2 align-items-end mb-3">
-                                    <?php if ($role == 'Admin') { ?>
-                                        <div class="col-md-2">
-                                            <label for="get_aid" class="form-label">Associate number</label>
-                                            <input name="get_aid" id="get_aid" class="form-control" placeholder="Associate number" value="<?php echo $id ?>">
-                                        </div>
-                                    <?php } ?>
-
-                                    <div class="col-md-1">
-                                        <label for="get_year" class="form-label">Year</label>
-                                        <select name="get_year" id="get_year" class="form-select" required>
-                                            <?php if ($year == null) { ?>
-                                                <option value="" hidden selected>Select year</option>
-                                            <?php } else { ?>
-                                                <option hidden selected><?php echo $year ?></option>
-                                            <?php } ?>
-                                        </select>
-                                    </div>
-
-                                    <div class="col-md-2">
-                                        <label for="get_month" class="form-label">Months</label>
-                                        <select name="get_month[]" id="get_month" class="form-select" multiple>
-                                            <option value="1" <?php if (in_array('1', $months)) echo 'selected'; ?>>January</option>
-                                            <option value="2" <?php if (in_array('2', $months)) echo 'selected'; ?>>February</option>
-                                            <option value="3" <?php if (in_array('3', $months)) echo 'selected'; ?>>March</option>
-                                            <option value="4" <?php if (in_array('4', $months)) echo 'selected'; ?>>April</option>
-                                            <option value="5" <?php if (in_array('5', $months)) echo 'selected'; ?>>May</option>
-                                            <option value="6" <?php if (in_array('6', $months)) echo 'selected'; ?>>June</option>
-                                            <option value="7" <?php if (in_array('7', $months)) echo 'selected'; ?>>July</option>
-                                            <option value="8" <?php if (in_array('8', $months)) echo 'selected'; ?>>August</option>
-                                            <option value="9" <?php if (in_array('9', $months)) echo 'selected'; ?>>September</option>
-                                            <option value="10" <?php if (in_array('10', $months)) echo 'selected'; ?>>October</option>
-                                            <option value="11" <?php if (in_array('11', $months)) echo 'selected'; ?>>November</option>
-                                            <option value="12" <?php if (in_array('12', $months)) echo 'selected'; ?>>December</option>
-                                        </select>
-                                    </div>
-
-                                    <div class="col-md-2">
-                                        <button type="submit" name="search_by_id" class="btn btn-success">
-                                            <i class="bi bi-search"></i>&nbsp;Search
-                                        </button>
-                                    </div>
-                                </div>
-                            </form>
-                            <script>
-                                var currentYear = new Date().getFullYear();
-                                for (var i = 0; i < 5; i++) {
-                                    var year = currentYear;
-                                    //next.toString().slice(-2)
-                                    $('#get_year').append(new Option(year));
-                                    currentYear--;
-                                }
-                            </script>
-
-                            <div class="table-responsive">
-                                <table class="table" id="table-id">
-                                    <thead>
-                                        <tr>
-                                            <th scope="col">Reference number</th>
-                                            <?php if ($role == 'Admin'): ?>
-                                                <th scope="col">ID/F Name</th>
-                                            <?php endif; ?>
-                                            <th scope="col">Issuance Date</th>
-                                            <th scope="col">Pay month</th>
-                                            <th scope="col">Days paid</th>
-                                            <th scope="col">Gross pay</th>
-                                            <th scope="col">Netpay</th>
-                                            <th scope="col">HR comments</th>
-                                            <th scope="col">Payslip</th>
-                                        </tr>
-                                    </thead>
-                                    <?php if (sizeof($resultArr) > 0): ?>
-                                        <tbody>
-                                            <?php foreach ($resultArr as $array):
-                                                $payslip_entry_id = $array['payslip_entry_id'];
-
-                                                // --- Earnings excluding Bonus Payout (for total_earning / Gross) ---
-                                                $result_component_earning_total = pg_query($con, "
-                                                    SELECT COALESCE(SUM(amount), 0) 
-                                                    FROM payslip_component 
-                                                    WHERE payslip_entry_id = '$payslip_entry_id' 
-                                                    AND components = 'Earning' 
-                                                    AND subcategory != 'Bonus Payout'
-                                                ");
-                                                $total_earning = pg_fetch_result($result_component_earning_total, 0, 0);
-
-                                                // --- Earnings including Bonus Payout (for Net Pay) ---
-                                                $result_component_earning_with_bonus = pg_query($con, "
-                                                    SELECT COALESCE(SUM(amount), 0) 
-                                                    FROM payslip_component 
-                                                    WHERE payslip_entry_id = '$payslip_entry_id' 
-                                                    AND components = 'Earning'
-                                                ");
-                                                $earning_including_bonus = pg_fetch_result($result_component_earning_with_bonus, 0, 0);
-
-                                                // --- Deductions (all included) ---
-                                                $result_component_deduction_total = pg_query($con, "
-                                                    SELECT COALESCE(SUM(amount), 0) 
-                                                    FROM payslip_component 
-                                                    WHERE payslip_entry_id = '$payslip_entry_id' 
-                                                    AND components = 'Deduction'
-                                                ");
-                                                $total_deduction = pg_fetch_result($result_component_deduction_total, 0, 0);
-
-                                                // --- Net Pay (includes Bonus Payout) ---
-                                                $net_pay = $earning_including_bonus - $total_deduction;
-                                            ?>
-                                                <tr>
-                                                    <td><?= htmlspecialchars($array['payslip_entry_id']) ?></td>
-                                                    <?php if ($role == 'Admin'): ?>
-                                                        <td><?= htmlspecialchars($array['associatenumber']) ?>/<?= htmlspecialchars(strtok($array['fullname'], ' ')) ?></td>
-                                                    <?php endif; ?>
-                                                    <td>
-                                                        <?= ($array['payslip_issued_on'] !== null) ? date('d/m/y h:i:s a', strtotime($array['payslip_issued_on'])) : '' ?>
-                                                    </td>
-                                                    <td><?= date('F', mktime(0, 0, 0, $array['paymonth'], 1)) ?>&nbsp;<?= htmlspecialchars($array['payyear']) ?></td>
-                                                    <td><?= htmlspecialchars($array['dayspaid']) ?></td>
-                                                    <td><?= htmlspecialchars($total_earning) ?></td>
-                                                    <td><?= htmlspecialchars($net_pay) ?></td>
-                                                    <td>
-                                                        <form name="comment_<?= $payslip_entry_id ?>" action="#" method="POST" style="display: -webkit-inline-box;">
-                                                            <input type="hidden" name="form-type" value="pay_comment">
-                                                            <input type="hidden" name="payslip_entry_id" value="<?= $payslip_entry_id ?>">
-                                                            <textarea id="inp_<?= $payslip_entry_id ?>" name="comment" disabled><?= htmlspecialchars($array['comment']) ?></textarea>
-                                                            <?php if ($role == 'Admin'): ?>
-                                                                <br>
-                                                                <button type="button" id="edit_<?= $payslip_entry_id ?>" style="display: -webkit-inline-box; width:fit-content; word-wrap:break-word;outline: none;background: none; padding: 0px; border: none;" title="Edit">
-                                                                    <i class="bi bi-pencil-square"></i>
-                                                                </button>&nbsp;
-                                                                <button type="submit" id="save_<?= $payslip_entry_id ?>" style="display: -webkit-inline-box; width:fit-content; word-wrap:break-word;outline: none;background: none; padding: 0px; border: none;" title="Save">
-                                                                    <i class="bi bi-save"></i>
-                                                                </button>
-                                                            <?php endif; ?>
-                                                        </form>
-                                                    </td>
-                                                    <td>
-                                                        <div class="dropdown">
-                                                            <button class="btn btn-sm btn-light dropdown-toggle" type="button" id="dropdownMenuLink_<?= $payslip_entry_id ?>" data-bs-toggle="dropdown" aria-expanded="false" style="padding: 4px 8px;">
-                                                                <i class="bi bi-three-dots-vertical" style="font-size:14px;"></i>
-                                                            </button>
-                                                            <ul class="dropdown-menu" aria-labelledby="dropdownMenuLink_<?= $payslip_entry_id ?>">
-                                                                <li>
-                                                                    <a class="dropdown-item" href="payslip.php?ref=<?= urlencode($payslip_entry_id) ?>" target="_blank" title="Download Payslip">
-                                                                        <i class="bi bi-file-earmark-pdf me-2"></i> Download Payslip
-                                                                    </a>
-                                                                </li>
-                                                                <?php if ($role == 'Admin'): ?>
-                                                                    <?php
-                                                                    $phone = urlencode($array['phone']);
-                                                                    $message = urlencode(
-                                                                        "Dear {$array['fullname']} ({$array['associatenumber']}),\n\n" .
-                                                                            "Your salary slip for the month of " . date('F', mktime(0, 0, 0, $array['paymonth'], 1)) . " {$array['payyear']} has been issued.\n\n" .
-                                                                            "Please check your email for more details. Your salary payment has been processed. It may take standard time for it to be reflected in your account.\n\n" .
-                                                                            "Need help? Call us at +91 7980168159 or contact us at info@rssi.in.\n\n" .
-                                                                            "--RSSI\n\n**This is an automatically generated SMS"
-                                                                    );
-                                                                    $whatsapp_url = "https://api.whatsapp.com/send?phone=91{$phone}&text={$message}";
-                                                                    ?>
-                                                                    <li>
-                                                                        <a class="dropdown-item" href="<?= $whatsapp_url ?>" target="_blank" title="Send SMS">
-                                                                            <i class="bi bi-whatsapp me-2"></i> Send WhatsApp
-                                                                        </a>
-                                                                    </li>
-
-                                                                <?php endif; ?>
-                                                            </ul>
-                                                        </div>
-                                                    </td>
-                                                </tr>
-                                            <?php endforeach; ?>
-                                        </tbody>
-                                    <?php else: ?>
-                                        <tbody>
-                                            <tr>
-                                                <td colspan="9">No record found or you are not eligible to withdraw salary from the organization.</td>
-                                            </tr>
-                                        </tbody>
-                                    <?php endif; ?>
-                                </table>
-                            </div>
+            <!-- Filters -->
+            <div class="pd-card">
+                <form action="" method="POST" class="filters" id="filterForm">
+                    <?php if ($isAdmin): ?>
+                        <div>
+                            <label class="l" for="get_aid">Associate</label>
+                            <input name="get_aid" id="get_aid" class="form-control" placeholder="All associates" title="Leave empty to see everyone" value="<?php echo $h($id); ?>" style="min-width:230px">
                         </div>
-
+                    <?php endif; ?>
+                    <div>
+                        <label class="l" for="get_year">Year</label>
+                        <select name="get_year" id="get_year" class="form-select" style="min-width:120px">
+                            <?php $years = range($thisYear, $thisYear - 5);
+                            if ($year !== '' && !in_array((int)$year, $years, true)) $years[] = (int)$year;
+                            foreach ($years as $y): ?>
+                                <option value="<?php echo $y; ?>" <?php echo (string)$y === $year ? 'selected' : ''; ?>><?php echo $y; ?></option>
+                            <?php endforeach; ?>
+                        </select>
                     </div>
-                </div><!-- End Reports -->
+                    <div class="flex-grow-1">
+                        <label class="l">Months <span class="fw-normal text-muted">(all if none picked)</span>
+                            <button type="button" class="linkbtn ms-2" id="clearMonths" <?php echo $months ? '' : 'hidden'; ?>>Clear</button></label>
+                        <div class="months">
+                            <?php for ($m = 1; $m <= 12; $m++): ?>
+                                <label class="mchip" title="<?php echo $monthName($m); ?>"><input type="checkbox" name="get_month[]" value="<?php echo $m; ?>" <?php echo in_array($m, $months, true) ? 'checked' : ''; ?>><span><?php echo $monthShort($m); ?></span></label>
+                            <?php endfor; ?>
+                        </div>
+                    </div>
+                    <div>
+                        <button type="submit" name="search_by_id" class="btn btn-primary"><i class="bi bi-search"></i> Show</button>
+                    </div>
+                </form>
+            </div>
+
+            <!-- Payslips -->
+            <div class="pd-card">
+                <div class="list-h">
+                    <div>
+                        <div class="t"><?php echo $isAdmin ? 'Payslips issued' : 'My payslips'; ?></div>
+                        <div class="s"><?php echo $h($periodLabel); ?><?php echo $isAdmin && $id !== '' ? ' · ' . $h($id) : ''; ?></div>
+                    </div>
+                    <?php if ($isAdmin && $resultArr): ?>
+                        <form method="POST" action="export_function.php" class="ms-auto">
+                            <input type="hidden" value="paydetails" name="export_type" />
+                            <input type="hidden" value="<?php echo $h($id); ?>" name="id" />
+                            <input type="hidden" value="<?php echo $h($year); ?>" name="year" />
+                            <?php foreach ($months as $month): ?>
+                                <input type="hidden" value="<?php echo (int)$month; ?>" name="months[]" />
+                            <?php endforeach; ?>
+                            <button type="submit" id="export" name="export" class="btn btn-light border btn-sm" title="Export the payslips shown as CSV"><i class="bi bi-file-earmark-excel"></i> Export</button>
+                        </form>
+                    <?php endif; ?>
+                </div>
+
+                <?php if ($resultArr): ?>
+                    <div class="table-responsive">
+                        <table class="table" id="table-id">
+                            <thead>
+                                <tr>
+                                    <th>Pay month</th>
+                                    <?php if ($isAdmin): ?><th>Associate</th><?php endif; ?>
+                                    <th class="text-end">Days paid</th>
+                                    <th class="text-end">Gross pay</th>
+                                    <th class="text-end">Net pay</th>
+                                    <th>HR comments</th>
+                                    <th></th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                <?php foreach ($resultArr as $array):
+                                    $ref = $array['payslip_entry_id'];
+                                    $sortKey = sprintf('%04d%02d', (int)$array['payyear'], (int)$array['paymonth']); ?>
+                                    <tr>
+                                        <td data-order="<?php echo $sortKey; ?>">
+                                            <div class="mon">
+                                                <div class="cal"><div class="m"><?php echo $monthShort($array['paymonth']); ?></div><div class="y"><?php echo $h(substr((string)$array['payyear'], -2)); ?></div></div>
+                                                <div>
+                                                    <div class="t"><?php echo $monthName($array['paymonth']) . ' ' . $h($array['payyear']); ?></div>
+                                                    <div class="meta">Ref <?php echo $h($ref); ?><?php if ($array['payslip_issued_on'] !== null): ?> · issued <?php echo date('d M Y', strtotime($array['payslip_issued_on'])); ?><?php endif; ?></div>
+                                                </div>
+                                            </div>
+                                        </td>
+                                        <?php if ($isAdmin): ?>
+                                            <td><?php echo $h($array['fullname'] ?: '—'); ?><div class="meta"><?php echo $h($array['employeeid']); ?></div></td>
+                                        <?php endif; ?>
+                                        <td class="text-end"><?php echo $h($array['dayspaid']); ?></td>
+                                        <td class="text-end amt" data-order="<?php echo (float)$array['gross_pay']; ?>"><?php echo $inr($array['gross_pay']); ?>
+                                            <?php if ((float)$array['deductions'] > 0): ?><div class="meta">− <?php echo $inr($array['deductions']); ?> deductions</div><?php endif; ?></td>
+                                        <td class="text-end amt net" data-order="<?php echo (float)$array['net_pay']; ?>"><?php echo $inr($array['net_pay']); ?>
+                                            <?php if ((float)$array['bonus_pay'] > 0): ?><div><span class="tag">incl. <?php echo $inr($array['bonus_pay']); ?> bonus</span></div><?php endif; ?></td>
+                                        <td class="cmt" data-ref="<?php echo $h($ref); ?>">
+                                            <div class="view d-flex align-items-start gap-1">
+                                                <span class="flex-grow-1"><?php echo trim((string)$array['comment']) !== '' ? '<span class="txt">' . $h($array['comment']) . '</span>' : '<span class="none">—</span>'; ?></span>
+                                                <?php if ($isAdmin): ?><button type="button" class="ic-btn js-edit" title="Edit comment" aria-label="Edit comment"><i class="bi bi-pencil"></i></button><?php endif; ?>
+                                            </div>
+                                            <?php if ($isAdmin): ?>
+                                                <div class="edit" hidden>
+                                                    <textarea class="form-control" rows="2" maxlength="1000"><?php echo $h($array['comment']); ?></textarea>
+                                                    <div class="d-flex gap-1 mt-1 justify-content-end">
+                                                        <button type="button" class="btn btn-light border btn-sm js-cancel">Cancel</button>
+                                                        <button type="button" class="btn btn-primary btn-sm js-save">Save</button>
+                                                    </div>
+                                                </div>
+                                            <?php endif; ?>
+                                        </td>
+                                        <td class="text-end text-nowrap">
+                                            <a class="btn btn-light border btn-sm" href="payslip.php?ref=<?php echo urlencode($ref); ?>" target="_blank" title="Download payslip"><i class="bi bi-file-earmark-pdf"></i> Payslip</a>
+                                            <?php if ($isAdmin && !empty($array['phone'])):
+                                                $message = "Dear {$array['fullname']} ({$array['associatenumber']}),\n\n" .
+                                                    "Your salary slip for the month of " . $monthName($array['paymonth']) . " {$array['payyear']} has been issued.\n\n" .
+                                                    "Please check your email for more details. Your salary payment has been processed. It may take standard time for it to be reflected in your account.\n\n" .
+                                                    "Need help? Call us at +91 7980168159 or contact us at info@rssi.in.\n\n" .
+                                                    "--RSSI\n\n**This is an automatically generated SMS";
+                                                $whatsapp_url = "https://api.whatsapp.com/send?phone=91" . urlencode($array['phone']) . "&text=" . urlencode($message); ?>
+                                                <a class="btn btn-light border btn-sm" href="<?php echo $h($whatsapp_url); ?>" target="_blank" rel="noopener" title="Send on WhatsApp"><i class="bi bi-whatsapp"></i></a>
+                                            <?php endif; ?>
+                                        </td>
+                                    </tr>
+                                <?php endforeach; ?>
+                            </tbody>
+                        </table>
+                    </div>
+                <?php else: ?>
+                    <div class="empty"><i class="bi bi-inbox"></i>
+                        No payslips found for <?php echo $h($periodLabel); ?>.
+                        <?php if (!$isAdmin): ?><div class="small mt-1">If you think this is wrong, or you are not on the payroll, please contact HR.</div><?php endif; ?>
+                    </div>
+                <?php endif; ?>
             </div>
         </section>
 
-    </main><!-- End #main -->
+    </main>
 
     <a href="#" class="back-to-top d-flex align-items-center justify-content-center"><i class="bi bi-arrow-up-short"></i></a>
 
-    <!-- Vendor JS Files -->
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.2.3/dist/js/bootstrap.bundle.min.js" integrity="sha384-kenU1KFdBIe4zVF0s0G1M5b4hcpxyD9F7jL+jjXkk+Q2h455rYXK/7HAuoJl+0I4" crossorigin="anonymous"></script>
-
-    <!-- Template Main JS File -->
-      <script src="../assets_new/js/main.js"></script>
-  
+    <script src="../assets_new/js/main.js"></script>
     <script>
-        var data = <?php echo json_encode($resultArr) ?>;
+        (function () {
+            'use strict';
+            const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
-        data.forEach(item => {
+            // months: a "Clear" link appears once any month is picked
+            const boxes = [...document.querySelectorAll('.months input')], clear = document.getElementById('clearMonths');
+            const sync = () => { clear.hidden = !boxes.some((b) => b.checked); };
+            boxes.forEach((b) => b.addEventListener('change', sync));
+            clear.addEventListener('click', () => { boxes.forEach((b) => { b.checked = false; }); sync(); });
 
-            const form = document.getElementById('edit_' + item.payslip_entry_id);
-
-            form.addEventListener('click', function() {
-                document.getElementById('inp_' + item.payslip_entry_id).disabled = false;
+            <?php if ($resultArr): ?>
+            $('#table-id').DataTable({
+                order: [], pageLength: 25, lengthMenu: [10, 25, 50, 100],
+                columnDefs: [{ orderable: false, targets: [-1, -2] }],
+                language: { search: '', searchPlaceholder: 'Search payslips…' },
             });
-        })
-
-        //For form submission - to update Remarks
-        const scriptURL = 'payment-api.php'
-
-        data.forEach(item => {
-            const form = document.forms['comment_' + item.payslip_entry_id]
-            form.addEventListener('submit', e => {
-                e.preventDefault()
-                fetch(scriptURL, {
-                        method: 'POST',
-                        body: new FormData(document.forms['comment_' + item.payslip_entry_id])
-                    })
-                    .then(response => alert("Comment has been updated.") +
-                        location.reload())
-                    .catch(error => console.error('Error!', error.message))
-            })
-
-            console.log(item)
-        })
-    </script>
-    <script>
-        $(document).ready(function() {
-            // Check if resultArr is empty
-            <?php if (!empty($resultArr)) : ?>
-                // Initialize DataTables only if resultArr is not empty
-                $('#table-id').DataTable({
-                    // paging: false,
-                    "order": [] // Disable initial sorting
-                    // other options...
-                });
             <?php endif; ?>
-        });
-    </script>
-    <script>
-        $(document).ready(function() {
-            $('#get_month').select2({
-                placeholder: 'Select months',
-                allowClear: false,
+
+            <?php if ($isAdmin): ?>
+            // HR comments: edit in place and save without reloading
+            document.addEventListener('click', (e) => {
+                const cell = e.target.closest('.cmt');
+                if (!cell) return;
+                const view = cell.querySelector('.view'), edit = cell.querySelector('.edit'), ta = edit.querySelector('textarea');
+                if (e.target.closest('.js-edit')) { view.hidden = true; edit.hidden = false; ta.dataset.was = ta.value; ta.focus(); }
+                if (e.target.closest('.js-cancel')) { ta.value = ta.dataset.was || ''; edit.hidden = true; view.hidden = false; }
+                const save = e.target.closest('.js-save');
+                if (save) {
+                    save.disabled = true; save.textContent = 'Saving…';
+                    const fd = new FormData();
+                    fd.append('form-type', 'pay_comment'); fd.append('payslip_entry_id', cell.dataset.ref); fd.append('comment', ta.value);
+                    fetch(location.pathname, { method: 'POST', body: fd, credentials: 'same-origin' }).then((r) => r.json()).then((d) => {
+                        if (!d.ok) throw new Error(d.error || 'The comment could not be saved.');
+                        view.querySelector('.flex-grow-1').innerHTML = d.comment ? `<span class="txt">${esc(d.comment)}</span>` : '<span class="none">—</span>';
+                        edit.hidden = true; view.hidden = false;
+                    }).catch((err) => alert(err.message || 'The comment could not be saved.'))
+                        .finally(() => { save.disabled = false; save.textContent = 'Save'; });
+                }
             });
-        });
+            <?php endif; ?>
+        })();
     </script>
 </body>
 
