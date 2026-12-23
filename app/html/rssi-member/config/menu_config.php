@@ -587,6 +587,7 @@ class MenuConfig
                 'sidebar_id' => 'peoplePlus',
                 'pages' => [
                     'talent_pool.php' => ['title' => 'Talent Pool', 'show_in_menu' => true],
+                    'interview_slots.php' => ['title' => 'Interview Slots', 'show_in_menu' => true],
                     'applicant_profile.php' => ['title' => 'Applicant Profile', 'show_in_menu' => false]
                 ]
             ],

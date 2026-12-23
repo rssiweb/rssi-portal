@@ -35,6 +35,45 @@ if (!$result) {
     exit;
 }
 
+/* ---------------------------------------------------------------- Interview preferences
+ * Mode (interns: in-person / online with a college ID) and 3 preferred interview times.
+ * The applicant can change them until the technical interview is scheduled. */
+require_once __DIR__ . "/../../util/interview_slots_util.php";
+$iRow = $resultArr[0] ?? [];
+$iReady = isl_ready($con);
+$iLocked = !empty($iRow['tech_interview_schedule']) || !empty($iRow['hr_interview_schedule']);
+$iFlash = $_SESSION['interview_prefs_flash'] ?? null;
+unset($_SESSION['interview_prefs_flash']);
+if ($iReady && $_SERVER["REQUEST_METHOD"] == "POST" && ($_POST["form-type"] ?? '') === 'interview_prefs') {
+    $flash = ['icon' => 'success', 'title' => 'Saved', 'text' => 'Your interview preferences have been updated.'];
+    if ($iLocked) {
+        $flash = ['icon' => 'info', 'title' => 'Interview already scheduled', 'text' => 'Your interview has been scheduled, so these preferences can no longer be changed.'];
+    } else {
+        $iBranch = ($iRow['branch'] ?? '') !== '' ? (int)$iRow['branch'] : null;
+        [$picked, $err] = isl_check_choice($con, $iBranch, $_POST['interview_slots'] ?? []);
+        $mode = $iRow['interview_mode'] ?? null;
+        $collegeDoc = $iRow['college_id_document'] ?? null;
+        if (!$err && ($iRow['association'] ?? '') === 'Intern') {
+            $mode = ($_POST['interview_mode'] ?? '') === 'Online' ? 'Online' : 'In-person';
+            if ($mode === 'Online' && !empty($_FILES['college_id']['name'])) {
+                $collegeDoc = uploadeToDrive($_FILES['college_id'], '1wxt6Q2lIvgWyP0fzMx8cjY5iVImmoxVA', "collegeid_{$application_number}_" . time());
+            }
+            if ($mode === 'Online' && empty($collegeDoc)) $err = 'For an online interview, please upload your college ID card or college letter.';
+        }
+        if ($err) {
+            $flash = ['icon' => 'warning', 'title' => 'Not saved', 'text' => $err];
+        } else {
+            pg_query_params($con, "UPDATE signup SET interview_mode = $1, college_id_document = $2 WHERE application_number = $3", [$mode, $collegeDoc, $application_number]);
+            isl_save_prefs($con, $application_number, $picked);
+        }
+    }
+    $_SESSION['interview_prefs_flash'] = $flash;
+    if (!headers_sent()) header('Location: ' . strtok($_SERVER['REQUEST_URI'], '?') . '#interview-prefs');
+    else echo '<script>location.href = location.pathname + "#interview-prefs";</script>';
+    exit;
+}
+$iPrefs = $iReady ? isl_get_prefs($con, $application_number) : [];
+
 // Handle form submission
 if ($_SERVER["REQUEST_METHOD"] == "POST" && isset($_POST["form-type"]) && $_POST["form-type"] == "signup") {
     // Initialize variables
@@ -259,6 +298,59 @@ if ($_SERVER["REQUEST_METHOD"] == "POST") {
 
         <section class="section dashboard">
             <div class="row">
+
+                <!-- Interview preferences -->
+                <?php if ($iReady): ?>
+                <div class="col-12" id="interview-prefs">
+                    <div class="card">
+                        <div class="card-body">
+                            <h5 class="card-title mb-1"><i class="bi bi-calendar-check"></i> Interview preferences</h5>
+                            <?php if ($iLocked): ?>
+                                <div class="alert alert-success py-2 small mb-3"><i class="bi bi-lock"></i>
+                                    Your interview has been scheduled<?php echo !empty($iRow['tech_interview_schedule']) ? ' for <b>' . htmlspecialchars(date('D, d M Y, g:i A', strtotime($iRow['tech_interview_schedule']))) . '</b>' : ''; ?>.
+                                    These preferences can no longer be changed.</div>
+                            <?php else: ?>
+                                <p class="small text-muted mb-3">You can change these until your interview is scheduled. We will try to fit your interview into one of
+                                    your preferred times, but the final schedule depends on our requirements and will be confirmed by email.</p>
+                            <?php endif; ?>
+                            <form method="post" enctype="multipart/form-data" id="interviewPrefsForm">
+                                <input type="hidden" name="form-type" value="interview_prefs">
+                                <fieldset <?php echo $iLocked ? 'disabled' : ''; ?>>
+                                    <?php if (($iRow['association'] ?? '') === 'Intern'): $iMode = $iRow['interview_mode'] ?: 'In-person'; ?>
+                                        <div class="mb-3">
+                                            <label class="form-label fw-semibold d-block">Interview mode</label>
+                                            <div class="form-check form-check-inline">
+                                                <input class="form-check-input" type="radio" name="interview_mode" id="im-in" value="In-person" <?php echo $iMode !== 'Online' ? 'checked' : ''; ?>>
+                                                <label class="form-check-label" for="im-in">In-person at the branch</label>
+                                            </div>
+                                            <div class="form-check form-check-inline">
+                                                <input class="form-check-input" type="radio" name="interview_mode" id="im-on" value="Online" <?php echo $iMode === 'Online' ? 'checked' : ''; ?>>
+                                                <label class="form-check-label" for="im-on">Online (outstation students only)</label>
+                                            </div>
+                                            <div class="form-text">You can choose an online interview if you live outside the city of your preferred branch and are currently
+                                                studying at a college outside that city. You will need to upload your college ID card or a letter from your college.</div>
+                                            <div id="im-college" class="mt-2" style="<?php echo $iMode === 'Online' ? '' : 'display:none'; ?>">
+                                                <label class="form-label small mb-1" for="college_id">College ID / college letter</label>
+                                                <?php if (!empty($iRow['college_id_document'])): ?>
+                                                    <div class="small mb-1"><i class="bi bi-check-circle text-success"></i> Uploaded:
+                                                        <a href="<?php echo htmlspecialchars($iRow['college_id_document']); ?>" target="_blank">view</a> – upload again only to replace it.</div>
+                                                <?php endif; ?>
+                                                <input type="file" class="form-control" id="college_id" name="college_id" accept="image/*,application/pdf" style="max-width:420px"
+                                                    data-has="<?php echo empty($iRow['college_id_document']) ? '0' : '1'; ?>">
+                                            </div>
+                                        </div>
+                                    <?php endif; ?>
+                                    <label class="form-label fw-semibold d-block">When can you attend the interview?</label>
+                                    <div id="slotPicker"></div>
+                                    <?php if (!$iLocked): ?>
+                                        <button type="submit" class="btn btn-primary mt-3"><i class="bi bi-check2"></i> Save interview preferences</button>
+                                    <?php endif; ?>
+                                </fieldset>
+                            </form>
+                        </div>
+                    </div>
+                </div>
+                <?php endif; ?>
 
                 <!-- Reports -->
                 <div class="col-12">
@@ -730,6 +822,36 @@ if ($_SERVER["REQUEST_METHOD"] == "POST") {
 
     <!-- Template Main JS File -->
     <script src="../assets_new/js/main.js"></script>
+    <?php if ($iReady): ?>
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/sweetalert2@11/dist/sweetalert2.min.css">
+    <script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
+    <script src="../assets_new/js/interview-slot-picker.js?v=1.0.0"></script>
+    <script>
+        (function () {
+            var picker = InterviewSlotPicker.mount(document.getElementById('slotPicker'), {
+                api: '../api/interview_slots.php',
+                branch: <?php echo json_encode(($iRow['branch'] ?? '') === '' ? null : (string)$iRow['branch']); ?>,
+                name: 'interview_slots[]',
+                readOnly: <?php echo $iLocked ? 'true' : 'false'; ?>,
+                selected: <?php echo json_encode(array_map(fn($p) => ['id' => (int)$p['slot_id'], 'start' => date('Y-m-d H:i', strtotime($p['slot_start'])), 'end' => date('Y-m-d H:i', strtotime($p['slot_end']))], $iPrefs)); ?>
+            });
+            var col = document.getElementById('im-college');
+            document.querySelectorAll('input[name="interview_mode"]').forEach(function (r) {
+                r.addEventListener('change', function () {
+                    var online = document.getElementById('im-on').checked;
+                    col.style.display = online ? '' : 'none';
+                    var f = document.getElementById('college_id');
+                    f.required = online && f.dataset.has !== '1';
+                });
+            });
+            var on = document.getElementById('im-on');
+            if (on) { var f = document.getElementById('college_id'); f.required = on.checked && f.dataset.has !== '1'; }
+            <?php if ($iFlash): ?>
+            Swal.fire(<?php echo json_encode($iFlash); ?>);
+            <?php endif; ?>
+        })();
+    </script>
+    <?php endif; ?>
     <script>
         function checkTelephoneLength() {
             var telephone = document.getElementById('telephone').value;
@@ -847,4 +969,4 @@ if ($_SERVER["REQUEST_METHOD"] == "POST") {
     </script>
 </body>
 
-</html>
+</html>

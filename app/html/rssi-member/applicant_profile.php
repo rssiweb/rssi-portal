@@ -38,6 +38,10 @@ if (!$result) {
     exit;
 }
 
+// Interview preferences given by the applicant (rssi.in/signup or the applicant portal)
+require_once __DIR__ . "/../../util/interview_slots_util.php";
+$interviewPrefs = $application_number ? isl_get_prefs($con, $application_number) : [];
+
 if ($_SERVER["REQUEST_METHOD"] == "POST") {
     // Initialize an array to store field updates
     $updates = [];
@@ -819,6 +823,43 @@ $isFormDisabled = null;
                                                             </td>
                                                         </tr>
 
+                                                        <!-- Applicant's interview preferences: mode (interns), college ID, 3 preferred times -->
+                                                        <tr>
+                                                            <td><label>Interview preference:</label></td>
+                                                            <td>
+                                                                <?php if (!empty($array['interview_mode'])): ?>
+                                                                    <div class="mb-1">
+                                                                        Mode: <b><?php echo htmlspecialchars($array['interview_mode']); ?></b>
+                                                                        <?php if ($array['interview_mode'] === 'Online'): ?>
+                                                                            <span class="badge bg-info text-dark ms-1">Outstation student</span>
+                                                                            <?php if (!empty($array['college_id_document'])): ?>
+                                                                                · <a href="<?php echo htmlspecialchars($array['college_id_document']); ?>" target="_blank"><i class="bi bi-person-vcard"></i> College ID / letter</a>
+                                                                            <?php else: ?>
+                                                                                · <span class="text-danger">College ID not uploaded</span>
+                                                                            <?php endif; ?>
+                                                                        <?php endif; ?>
+                                                                    </div>
+                                                                <?php endif; ?>
+                                                                <?php if ($interviewPrefs): ?>
+                                                                    <div class="small text-muted mb-1">Preferred times (in order):</div>
+                                                                    <ol class="mb-1 ps-3">
+                                                                        <?php foreach ($interviewPrefs as $p):
+                                                                            $val = date('Y-m-d\TH:i', strtotime($p['slot_start'])); ?>
+                                                                            <li class="mb-1">
+                                                                                <?php echo htmlspecialchars(isl_label($p['slot_start'], $p['slot_end'])); ?>
+                                                                                <?php if (!empty($p['holiday'])): ?><span class="badge border ms-1" style="background:#fdecea;color:#b02a37" title="This day became a holiday after the applicant picked it">holiday: <?php echo htmlspecialchars($p['holiday']); ?></span><?php elseif ($p['available'] !== 't'): ?><span class="badge bg-light text-secondary border ms-1" title="This slot was closed or deleted after the applicant picked it">slot closed</span><?php endif; ?>
+                                                                                <button type="button" class="btn btn-link btn-sm p-0 ms-2 align-baseline use-pref-time" data-time="<?php echo $val; ?>">Use this time</button>
+                                                                            </li>
+                                                                        <?php endforeach; ?>
+                                                                    </ol>
+                                                                    <small class="text-muted">Updated <?php echo date('d/m/Y g:i a', strtotime($interviewPrefs[0]['updated_on'])); ?> · <a href="interview_slots.php?week=<?php echo date('Y-m-d', strtotime($interviewPrefs[0]['slot_start'])); ?>" target="_blank">Interview slots</a></small>
+                                                                <?php else: ?>
+                                                                    <span class="text-muted">No preferred times given.</span>
+                                                                    <small class="ms-1"><a href="interview_slots.php" target="_blank">Interview slots</a></small>
+                                                                <?php endif; ?>
+                                                            </td>
+                                                        </tr>
+
                                                         <!-- Technical Interview Schedule & Online Interview Initiated (Merged) -->
                                                         <tr>
                                                             <td>
@@ -1148,6 +1189,22 @@ $isFormDisabled = null;
         });
     </script>
     <script>
+        // "Use this time": copy an applicant's preferred time into "Schedule Technical Interview"
+        document.querySelectorAll('.use-pref-time').forEach(function (b) {
+            b.addEventListener('click', function () {
+                var f = document.getElementById('tech_interview_schedule');
+                if (!f) return;
+                if (f.disabled) {
+                    Swal.fire({ icon: 'info', title: 'Scheduling is not open', text: 'The technical interview can be scheduled once identity verification is completed (or use the edit button if it is already scheduled).' });
+                    return;
+                }
+                f.value = b.dataset.time;
+                f.dispatchEvent(new Event('change', { bubbles: true }));
+                f.classList.add('border-success');
+                f.focus();
+            });
+        });
+
         function enableBothFields() {
             const dateField = document.getElementById('tech_interview_schedule');
             const checkboxField = document.getElementById('online_interview_initiated');
@@ -1173,4 +1230,4 @@ $isFormDisabled = null;
     </script>
 </body>
 
-</html>
+</html>

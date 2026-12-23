@@ -3,6 +3,10 @@ require_once __DIR__ . "/../../bootstrap.php";
 
 include("../../util/email.php");
 include("../../util/drive.php");
+require_once __DIR__ . "/../../util/interview_slots_util.php";
+
+// Google Drive folder for college ID cards / letters (online interview requests). Change to a dedicated folder if you like.
+const COLLEGE_ID_FOLDER = '1wxt6Q2lIvgWyP0fzMx8cjY5iVImmoxVA';
 
 /* =======================
    STRICT JSON BOOTSTRAP
@@ -104,6 +108,22 @@ $consent = !empty($_POST['consent']) ? true : false;
 $timestamp = date('Y-m-d H:i:s');
 
 /* =======================
+   INTERVIEW: mode (interns), college ID, 3 preferred slots
+======================= */
+$interview_mode = null;
+if ($association === 'Intern') {
+    $interview_mode = ($_POST['interview-mode'] ?? '') === 'Online' ? 'Online' : 'In-person';
+    if ($interview_mode === 'Online' && empty($_FILES['college-id']['name'])) {
+        jsonResponse(['success' => false, 'message' => 'For an online interview, please upload your college ID card or college letter.'], 400);
+    }
+}
+$interview_slots = [];
+if (isl_ready($con)) {
+    [$interview_slots, $slotError] = isl_check_choice($con, $branch, $_POST['interview_slots'] ?? []);
+    if ($slotError) jsonResponse(['success' => false, 'message' => $slotError], 400);
+}
+
+/* =======================
    APPLICATION NUMBER
 ======================= */
 $q = "
@@ -203,6 +223,14 @@ try {
         SET payment_photo=$1, applicant_photo=$2, resume_upload=$3
         WHERE application_number=$4
     ", [$pay_doc, $photo_doc, $cv_doc, $application_number]);
+
+    /* INTERVIEW PREFERENCES */
+    if (isl_ready($con)) {
+        $college_doc = $interview_mode === 'Online' ? uploadOrNull('college-id', COLLEGE_ID_FOLDER, "collegeid_$application_number") : null;
+        pg_query_params($con, "UPDATE signup SET interview_mode=$1, college_id_document=$2 WHERE application_number=$3",
+            [$interview_mode, $college_doc, $application_number]);
+        isl_save_prefs($con, $application_number, $interview_slots);
+    }
 
     pg_query($con, 'COMMIT');
 } catch (Throwable $e) {
