@@ -47,5 +47,5 @@ if ($user) {
 
 ok([
     'token' => start_login($user['id']),
-    'user' => user_out(row('SELECT id, name, email, profile_picture, is_admin FROM blog_users WHERE id = $1', [$user['id']])),
+    'user' => user_out(row('SELECT u.id, u.name, u.email, u.profile_picture, u.is_admin, ' . BIO . ' FROM blog_users u WHERE u.id = $1', [$user['id']])),
 ]);

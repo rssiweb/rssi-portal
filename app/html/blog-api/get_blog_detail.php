@@ -63,21 +63,27 @@ foreach ($replies as $parent => $list) {
     }
 }
 
-$related = rows(
-    "SELECT bp.title, bp.slug, bp.featured_image, bp.reading_time, bp.published_at, " . CATEGORY_NAME . " AS category_name, bu.name AS author_name
-     FROM blog_posts bp LEFT JOIN blog_users bu ON bu.id = bp.author_id LEFT JOIN blog_categories bc ON bc.slug = bp.category
-     WHERE " . IS_LIVE . " AND bp.id <> $1
-     ORDER BY (bp.category = $2) DESC NULLS LAST, bp.published_at DESC NULLS LAST LIMIT 3",
-    [$post['id'], $post['category']]
-);
-foreach ($related as &$r) {
-    $r['featured_image'] = image_url($r['featured_image']);
-}
-unset($r);
+/** Three more posts for the end of the page, without the ones that are already there. */
+$more = function (array $without, string $sql, array $params) {
+    $posts = rows(
+        "SELECT bp.id, bp.title, bp.slug, bp.featured_image, bp.reading_time, bp.published_at, " . CATEGORY_NAME . " AS category_name, bu.name AS author_name
+         FROM blog_posts bp LEFT JOIN blog_users bu ON bu.id = bp.author_id LEFT JOIN blog_categories bc ON bc.slug = bp.category
+         WHERE " . IS_LIVE . " AND bp.id::text <> ALL($1::text[]) $sql bp.published_at DESC NULLS LAST LIMIT 3",
+        [pg_list($without), ...$params]
+    );
+    foreach ($posts as &$p) {
+        $p['featured_image'] = image_url($p['featured_image']);
+    }
+    return $posts;
+};
+$byAuthor = $more([$post['id']], 'AND bp.author_id::text = $2 ORDER BY', [(string)$post['author_id']]);
+$related = $more([$post['id'], ...array_column($byAuthor, 'id')], 'ORDER BY (bp.author_id::text = $3), (bp.category = $2) DESC NULLS LAST,', [$post['category'], (string)$post['author_id']]);
 
 ok([
     'post' => $post,
     'likes' => ['count' => $likes['n'] + 0, 'mine' => yes($likes['mine'])],
     'comments' => array_reverse(array_values($comments)),
+    'author' => author_out($post['author_id']),
+    'author_posts' => $byAuthor,
     'related_posts' => $related,
 ]);

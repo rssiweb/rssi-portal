@@ -20,6 +20,8 @@ session_write_close();
 
 const DESIGNS = ['classic', 'cover', 'story'];
 const LOGIN_DAYS = 30;
+// Reads the bio without an error if migrations/blog_author_bio.sql has not been run yet.
+const BIO = "to_jsonb(u)->>'bio' AS bio";
 
 set_exception_handler(function (Throwable $e) {
     error_log('blog-api: ' . $e->getMessage() . ' at ' . $e->getFile() . ':' . $e->getLine());
@@ -137,7 +139,7 @@ function current_user(): ?array
         $user = null;
         if ($token = login_token()) {
             $user = row(
-                'SELECT u.id, u.name, u.email, u.profile_picture, u.is_admin
+                'SELECT u.id, u.name, u.email, u.profile_picture, u.is_admin, ' . BIO . '
                  FROM blog_sessions s JOIN blog_users u ON u.id::text = s.user_id
                  WHERE s.token_hash = $1 AND s.expires_at > NOW()',
                 [hash('sha256', $token)]
@@ -176,6 +178,7 @@ function user_out(array $u): array
         'email' => $u['email'],
         'picture' => image_url($u['profile_picture'], 200),
         'is_admin' => yes($u['is_admin']),
+        'bio' => $u['bio'] ?? '',
     ];
 }
 
@@ -284,6 +287,17 @@ function shorten(string $text, int $max): string
 
 const IS_LIVE = "bp.status = 'published' AND (bp.published_at IS NULL OR bp.published_at <= NOW())";
 const CATEGORY_NAME = "COALESCE(bc.name, INITCAP(REPLACE(bp.category, '-', ' ')))";
+
+/** What readers may see about an author. Never add the email address here. */
+function author_out($id): ?array
+{
+    $a = row(
+        'SELECT u.id, u.name, u.profile_picture, ' . BIO . ', (SELECT COUNT(*) FROM blog_posts bp WHERE bp.author_id = u.id AND ' . IS_LIVE . ') AS posts
+         FROM blog_users u WHERE u.id::text = $1',
+        [(string)$id]
+    );
+    return $a ? ['id' => $a['id'], 'name' => $a['name'], 'photo' => image_url($a['profile_picture'], 200), 'bio' => $a['bio'] ?? '', 'posts' => (int)$a['posts']] : null;
+}
 
 /** An address that no other post uses. */
 function free_slug(string $wanted, int $postId = 0): string

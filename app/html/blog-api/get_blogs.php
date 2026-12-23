@@ -62,6 +62,10 @@ unset($p);
 
 $answer = ['posts' => $posts, 'total' => $total, 'has_more' => $offset + $limit < $total];
 if ($offset === 0) {
+    if ($author !== '') {
+        $about = author_out($author);
+        $answer['author'] = $about && $about['posts'] ? $about : null;
+    }
     $answer['categories'] = rows(
         "SELECT bp.category AS slug, " . CATEGORY_NAME . " AS name, COUNT(*)::int AS post_count
          FROM blog_posts bp LEFT JOIN blog_categories bc ON bc.slug = bp.category
