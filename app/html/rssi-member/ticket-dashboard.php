@@ -13,6 +13,10 @@ if (!isLoggedIn("aid")) {
 
 validation();
 
+// Resolved tickets that nobody closed within the set number of days are closed automatically (ticket_util.php)
+require_once __DIR__ . '/ticket_util.php';
+tk_auto_close($con);
+
 $ticket_id = $_GET['ticket_id'] ?? '';
 $comment = $_POST['comment'] ?? '';
 $status = $_POST['status'] ?? '';
@@ -82,13 +86,33 @@ if ($ticket_id) {
             $comments = pg_fetch_all($result);
         }
 
-        // Handle status insertion
-        if ($status) {
+        // Status before this request (a Closed ticket takes no comments until it is reopened)
+        $statusBefore = tk_current_status($con, $ticket_id);
+        $comment_blocked = false;
+
+        // Handle status insertion (only real changes, unless it comes with a new assignment as before)
+        if ($status && in_array($status, ['Open', 'In Progress', 'Resolved', 'Closed'], true) && ($status !== $statusBefore || $assigned_to)) {
             $inserted_by = $associatenumber;
             handleInsertion($con, "
                 INSERT INTO support_ticket_status (ticket_id, status, updated_by) 
                 VALUES ($1, $2, $3)
             ", array($ticket_id, $status, $inserted_by));
+
+            // Status changed on its own (status menu): tell the assignee and the person who raised it when it is resolved or closed
+            if (!$assigned_to && in_array($status, ['Resolved', 'Closed'], true)) {
+                $ar = pg_query_params($con, "SELECT rm.email FROM support_ticket_assignment sta JOIN rssimyaccount_members rm ON rm.associatenumber = sta.assigned_to
+                    WHERE sta.ticket_id = $1 ORDER BY sta.timestamp DESC LIMIT 1", [$ticket_id]);
+                $to = array_filter([$ar && pg_num_rows($ar) ? pg_fetch_result($ar, 0, 0) : '', $ticket['raised_by_email'] ?? '']);
+                if ($to) {
+                    sendEmail("ticket_status", array(
+                        "ticket_id" => $ticket_id,
+                        "short_description" => $ticket['short_description'],
+                        "severity" => $ticket['severity'],
+                        "status" => $status,
+                        "category" => $ticket['category']
+                    ), implode(',', array_unique($to)));
+                }
+            }
         }
 
         // Handle assigned_to insertion
@@ -133,8 +157,10 @@ if ($ticket_id) {
         }
 
 
-        // Handle new comment submission
-        if ($comment) {
+        // Handle new comment submission (not on a Closed ticket)
+        if ($comment && $statusBefore === 'Closed') {
+            $comment_blocked = true;
+        } elseif ($comment) {
             $commented_by = $associatenumber;
             // Upload and insert passbook page if provided
             $doclink = null;
@@ -406,7 +432,8 @@ if ($ticket) {
         $ts = strtotime($s['timestamp']);
         $lastUpdate = max($lastUpdate, $ts);
         if ($s['status'] !== $prev) {
-            $events[] = ['type' => 'status', 'ts' => $ts, 'by' => $s['fullname'] ?: $s['updated_by'], 'from' => $prev, 'to' => $s['status']];
+            $events[] = ['type' => 'status', 'ts' => $ts, 'by' => $s['fullname'] ?: $s['updated_by'], 'from' => $prev, 'to' => $s['status'],
+                'auto' => $s['updated_by'] === TK_SYSTEM_USER];
             $statusSince = $ts;
         }
         $prev = $s['status'];
@@ -442,6 +469,15 @@ if ($ticket) {
     $categoryList = is_array($cat) ? array_values(array_filter($cat, 'strlen')) : array_filter([trim((string)$ticket['category'])], 'strlen');
 }
 $isDone = in_array($currentStatus, ['Resolved', 'Closed'], true);
+$isClosed = $currentStatus === 'Closed';
+// what the status menu offers from the current status: [new status, label, icon]
+$transitions = [
+    'Open'        => [['In Progress', 'Start progress', 'bi-play-circle'], ['Resolved', 'Resolve', 'bi-check2-circle'], ['Closed', 'Close', 'bi-x-circle']],
+    'In Progress' => [['Resolved', 'Resolve', 'bi-check2-circle'], ['Closed', 'Close', 'bi-x-circle']],
+    'Resolved'    => [['Closed', 'Close', 'bi-x-circle'], ['In Progress', 'Reopen', 'bi-arrow-counterclockwise']],
+    'Closed'      => [['In Progress', 'Reopen', 'bi-arrow-counterclockwise']],
+][$currentStatus] ?? [['In Progress', 'Start progress', 'bi-play-circle']];
+$autoCloseOn = ($currentStatus === 'Resolved' && $statusSince) ? $statusSince + TK_AUTO_CLOSE_DAYS * 86400 : null;
 $commentCount = count(array_filter($events, fn($e) => $e['type'] === 'comment'));
 $historyCount = count($events) - $commentCount;
 $flow = ['Open', 'In Progress', 'Resolved', 'Closed'];
@@ -503,9 +539,6 @@ $tkDesc = $ticket ? html_entity_decode((string)$ticket['long_description'], ENT_
         .tk-title { font-size: 24px; font-weight: 600; margin: 8px 0 12px; display: flex; gap: 10px; align-items: flex-start; word-break: break-word; }
         .tk-pen { color: #97a0af; font-size: 15px; cursor: pointer; margin-top: 7px; }
         .tk-pen:hover { color: var(--tk-blue); }
-        .tk-update { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; background: #f7f8fa; border: 1px solid var(--tk-line); border-radius: 10px; padding: 8px 10px; }
-        .tk-update .lbl { font-size: 12px; color: var(--tk-sub); font-weight: 600; }
-        .tk-update .form-select { width: auto; min-width: 150px; }
         .tk-sec { padding: 4px 24px 22px; }
         .tk-sec h3 { font-size: 12px; text-transform: uppercase; letter-spacing: .05em; color: var(--tk-sub); margin: 16px 0 8px; font-weight: 700; }
         .tk-desc { line-height: 1.6; color: #253858; position: relative; word-break: break-word; }
@@ -571,6 +604,20 @@ $tkDesc = $ticket ? html_entity_decode((string)$ticket['long_description'], ENT_
         .tk-empty { text-align: center; padding: 60px 20px; color: var(--tk-sub); }
         .tk-empty i { font-size: 40px; color: #c1c7d0; }
         @media (min-width: 992px) { .tk-side { position: sticky; top: 80px; } }
+        .tk-statusbar { padding-bottom: 12px !important; }
+        .tk-status-btn { border: 0; border-radius: 6px; padding: 7px 12px; font-size: 13px; font-weight: 700; text-transform: uppercase; display: inline-flex; align-items: center; gap: 8px; }
+        .tk-status-btn.new, .tk-status-btn.cl { background: #dfe1e6; color: #42526e; }
+        .tk-status-btn.prog { background: #deebff; color: #0747a6; }
+        .tk-status-btn.res { background: #e3fcef; color: #006644; }
+        .tk-status-btn:hover { filter: brightness(.96); }
+        .tk-statusbar .dropdown-menu { min-width: 230px; font-size: 13.5px; }
+        .tk-status-note { font-size: 12px; color: var(--tk-sub); margin-top: 8px; }
+        .tk-editable { display: inline-flex; align-items: center; gap: 6px; border-radius: 6px; padding: 2px 6px; margin: -2px -6px; cursor: pointer; }
+        .tk-editable:hover { background: #f4f5f7; }
+        .tk-edit-ic { color: #97a0af; font-size: 12px; opacity: 0; }
+        .tk-editable:hover .tk-edit-ic, .tk-editable:focus .tk-edit-ic { opacity: 1; }
+        .tk-closed { display: flex; align-items: center; gap: 10px; background: #f4f5f7; border: 1px dashed #c1c7d0; border-radius: 10px; padding: 10px 14px; margin-bottom: 20px; font-size: 13.5px; color: #42526e; }
+        .tk-closed > i { font-size: 18px; color: #7a869a; }
     </style>
 </head>
 
@@ -634,24 +681,7 @@ $tkDesc = $ticket ? html_entity_decode((string)$ticket['long_description'], ENT_
                                     </form>
                                 </div>
 
-                                <!-- Assign + status (same form as before) -->
-                                <form method="POST" class="tk-update">
-                                    <span class="lbl"><i class="bi bi-person-plus"></i> Assignee</span>
-                                    <select id="assigned_to" name="assigned_to" class="form-select form-select-sm" required>
-                                        <option value="">Clear Selection</option>
-                                        <?php if ($assignee): ?>
-                                            <option value="<?= $h($assignee['id']) ?>" selected><?= $h($assignee['name']) ?> (<?= $h($assignee['id']) ?>)</option>
-                                        <?php endif; ?>
-                                    </select>
-                                    <span class="lbl ms-1"><i class="bi bi-arrow-repeat"></i> Status</span>
-                                    <select id="status" name="status" class="form-select form-select-sm" required>
-                                        <option disabled <?= $latest_status === '' ? 'selected' : '' ?>>Select Status</option>
-                                        <?php foreach (['In Progress', 'Resolved', 'Closed'] as $st): ?>
-                                            <option value="<?= $st ?>" <?= $latest_status === $st ? 'selected' : '' ?>><?= $st ?></option>
-                                        <?php endforeach; ?>
-                                    </select>
-                                    <button type="submit" class="btn btn-primary btn-sm ms-auto"><i class="bi bi-check2"></i> Update</button>
-                                </form>
+
                             </div>
 
                             <div class="tk-sec">
@@ -683,6 +713,17 @@ $tkDesc = $ticket ? html_entity_decode((string)$ticket['long_description'], ENT_
                                     <a href="#" data-tk-filter="history">History (<?= $historyCount ?>)</a>
                                 </div>
 
+                                <?php if (!empty($comment_blocked)): ?>
+                                    <div class="alert alert-warning py-2 small"><i class="bi bi-lock"></i> Your comment was not posted because this ticket is closed. Reopen it first.</div>
+                                <?php endif; ?>
+                                <?php if ($isClosed): ?>
+                                    <div class="tk-closed">
+                                        <i class="bi bi-lock"></i>
+                                        <div class="flex-grow-1"><b>This ticket is closed.</b> Reopen it to add a comment.</div>
+                                        <form method="POST"><input type="hidden" name="status" value="In Progress">
+                                            <button type="submit" class="btn btn-sm btn-outline-primary"><i class="bi bi-arrow-counterclockwise"></i> Reopen</button></form>
+                                    </div>
+                                <?php else: ?>
                                 <!-- Add comment -->
                                 <form method="POST" enctype="multipart/form-data" class="tk-composer" id="tk-comment-form">
                                     <?= tk_avatar($fullname ?? '', $photo ?? '', $associatenumber, 34) ?>
@@ -696,6 +737,7 @@ $tkDesc = $ticket ? html_entity_decode((string)$ticket['long_description'], ENT_
                                         </div>
                                     </div>
                                 </form>
+                                <?php endif; ?>
 
                                 <div class="tk-tl" id="tk-timeline">
                                     <?php foreach ($events as $e): ?>
@@ -722,7 +764,7 @@ $tkDesc = $ticket ? html_entity_decode((string)$ticket['long_description'], ENT_
                                                             </form>
                                                         <?php endif; ?>
                                                     </div>
-                                                    <?php if ($c['commented_by'] == $associatenumber): ?>
+                                                    <?php if ($c['commented_by'] == $associatenumber && !$isClosed): ?>
                                                         <div class="tk-meta"><a onclick="editComment(<?= (int)$c['comment_id'] ?>)">Edit</a><a class="del" onclick="deleteComment(<?= (int)$c['comment_id'] ?>)">Delete</a></div>
                                                     <?php endif; ?>
                                                 </div>
@@ -730,7 +772,7 @@ $tkDesc = $ticket ? html_entity_decode((string)$ticket['long_description'], ENT_
                                         <?php elseif ($e['type'] === 'status'): ?>
                                             <div class="tk-ev" data-kind="history">
                                                 <span class="tk-dot <?= in_array($e['to'], ['Resolved', 'Closed'], true) ? 'ok' : 'st' ?>"><i class="bi <?= in_array($e['to'], ['Resolved', 'Closed'], true) ? 'bi-check2-circle' : 'bi-arrow-repeat' ?>"></i></span>
-                                                <div class="body"><div class="who"><b><?= $h($e['by']) ?></b> changed the status
+                                                <div class="body"><div class="who"><?= !empty($e['auto']) ? '<b>Closed automatically</b> (not closed within ' . TK_AUTO_CLOSE_DAYS . ' days of being resolved)' : '<b>' . $h($e['by']) . '</b> changed the status' ?>
                                                     <span class="tk-loz <?= tk_status_class($e['from']) ?>"><?= $h($e['from']) ?></span><span class="tk-arrow">&rarr;</span><span class="tk-loz <?= tk_status_class($e['to']) ?>"><?= $h($e['to']) ?></span>
                                                     <span class="when" title="<?= $h(date('d/m/Y h:i A', $e['ts'])) ?>"><?= $h(tk_ago($e['ts'])) ?></span></div></div>
                                             </div>
@@ -757,6 +799,29 @@ $tkDesc = $ticket ? html_entity_decode((string)$ticket['long_description'], ENT_
                     <!-- ================= Side panel ================= -->
                     <div class="col-lg-4">
                         <div class="tk-card tk-side">
+                            <div class="block tk-statusbar">
+                                <div class="dropdown">
+                                    <button type="button" class="tk-status-btn <?= tk_status_class($currentStatus) ?>" data-bs-toggle="dropdown" aria-expanded="false">
+                                        <?= $h($currentStatus) ?> <i class="bi bi-chevron-down"></i>
+                                    </button>
+                                    <ul class="dropdown-menu shadow-sm">
+                                        <?php foreach ($transitions as [$to, $label, $icon]): ?>
+                                            <li>
+                                                <form method="POST">
+                                                    <input type="hidden" name="status" value="<?= $h($to) ?>">
+                                                    <button type="submit" class="dropdown-item d-flex align-items-center gap-2"><i class="bi <?= $icon ?>"></i> <?= $h($label) ?>
+                                                        <span class="tk-loz <?= tk_status_class($to) ?> ms-auto"><?= $h($to) ?></span></button>
+                                                </form>
+                                            </li>
+                                        <?php endforeach; ?>
+                                    </ul>
+                                </div>
+                                <?php if ($autoCloseOn): ?>
+                                    <div class="tk-status-note"><i class="bi bi-hourglass-split"></i> Closes automatically on <?= $h(date('d M Y', $autoCloseOn)) ?> unless reopened.</div>
+                                <?php elseif ($isClosed): ?>
+                                    <div class="tk-status-note"><i class="bi bi-lock"></i> Closed tickets can't be commented on. Reopen to continue.</div>
+                                <?php endif; ?>
+                            </div>
                             <div class="block">
                                 <h4>Workflow</h4>
                                 <div class="tk-flow">
@@ -767,7 +832,22 @@ $tkDesc = $ticket ? html_entity_decode((string)$ticket['long_description'], ENT_
                             </div>
                             <div class="block">
                                 <h4>Details <a href="#" data-bs-toggle="modal" data-bs-target="#categoryModal"><i class="bi bi-tags"></i> Update category</a></h4>
-                                <div class="tk-row"><span class="k">Assignee</span><span class="v"><?php if ($assignee): ?><span class="tk-person"><?= tk_avatar($assignee['name'], $assignee['photo'], $assignee['id'], 24) ?><?= $h($assignee['name']) ?></span><?php else: ?><span class="text-muted">Unassigned</span><?php endif; ?></span></div>
+                                <div class="tk-row"><span class="k">Assignee</span>
+                                    <span class="v">
+                                        <span class="tk-editable" id="tk-assignee-view" role="button" tabindex="0" title="Change assignee">
+                                            <?php if ($assignee): ?><span class="tk-person"><?= tk_avatar($assignee['name'], $assignee['photo'], $assignee['id'], 24) ?><?= $h($assignee['name']) ?></span><?php else: ?><span class="text-muted">Unassigned</span><?php endif; ?>
+                                            <i class="bi bi-pencil tk-edit-ic"></i>
+                                        </span>
+                                        <form method="POST" id="tk-assignee-form" class="d-none">
+                                            <select id="assigned_to" name="assigned_to" class="form-select form-select-sm" required>
+                                                <?php if ($assignee): ?><option value="<?= $h($assignee['id']) ?>" selected><?= $h($assignee['name']) ?> (<?= $h($assignee['id']) ?>)</option><?php endif; ?>
+                                            </select>
+                                            <div class="d-flex gap-1 mt-1">
+                                                <button type="submit" class="btn btn-primary btn-sm"><i class="bi bi-check2"></i></button>
+                                                <button type="button" class="btn btn-light btn-sm border" id="tk-assignee-cancel"><i class="bi bi-x"></i></button>
+                                            </div>
+                                        </form>
+                                    </span></div>
                                 <div class="tk-row"><span class="k">Reporter</span><span class="v"><span class="tk-person"><?= tk_avatar($ticket['raised_by_name'], $ticket['raised_by_photo'], $ticket['raised_by'], 24) ?><?= $h($ticket['raised_by_name'] ?: $ticket['raised_by']) ?></span></span></div>
                                 <div class="tk-row"><span class="k">Concerned</span><span class="v">
                                         <?php if ($members): foreach ($members as $m): ?><div><?= $h($m['name']) ?> (<?= $h($m['id']) ?>)</div><?php endforeach;
@@ -1110,10 +1190,18 @@ $tkDesc = $ticket ? html_entity_decode((string)$ticket['long_description'], ENT_
                     cache: true
                 },
                 minimumInputLength: 2,
-                placeholder: 'Select associate',
+                placeholder: 'Search associate',
                 allowClear: true,
-                width: '260px'
+                width: '100%'
             });
+            // Assignee: click to change, like JIRA
+            const view = document.getElementById('tk-assignee-view'), form = document.getElementById('tk-assignee-form');
+            if (view && form) {
+                const open = () => { view.classList.add('d-none'); form.classList.remove('d-none'); $('#assigned_to').select2('open'); };
+                view.addEventListener('click', open);
+                view.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(); } });
+                document.getElementById('tk-assignee-cancel').addEventListener('click', () => { form.classList.add('d-none'); view.classList.remove('d-none'); });
+            }
         });
     </script>
 </body>

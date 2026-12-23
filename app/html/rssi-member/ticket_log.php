@@ -10,6 +10,10 @@ if (!isLoggedIn("aid")) {
 }
 validation();
 
+// Resolved tickets that nobody closed within the set number of days are closed automatically (ticket_util.php)
+require_once __DIR__ . '/ticket_util.php';
+tk_auto_close($con);
+
 // Handle filtering
 $filter_ticket_id = isset($_POST['ticket_id']) ? $_POST['ticket_id'] : '';
 $filter_type = isset($_POST['type']) ? $_POST['type'] : '';

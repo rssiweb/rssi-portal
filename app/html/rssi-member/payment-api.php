@@ -140,6 +140,14 @@ if ($formtype == "comment_edit" || $formtype == "comment_delete") {
   $formType = $_POST['form-type'];
   $commentId = $_POST['comment_id'];
 
+  // A closed ticket's comments can't be edited or deleted until the ticket is reopened
+  $tkStatus = pg_query_params($con, "SELECT COALESCE((SELECT status FROM support_ticket_status st WHERE st.ticket_id = c.ticket_id ORDER BY st.timestamp DESC LIMIT 1), 'Open')
+      FROM support_comment c WHERE c.comment_id = $1", [$commentId]);
+  if ($tkStatus && pg_num_rows($tkStatus) && pg_fetch_result($tkStatus, 0, 0) === 'Closed') {
+    echo json_encode(['success' => false, 'message' => 'This ticket is closed. Reopen it to change comments.']);
+    exit;
+  }
+
   if ($formType == 'comment_edit') {
     $comment = $_POST['comment'];
 
