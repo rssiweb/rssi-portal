@@ -21,6 +21,7 @@ SELECT
 FROM blog_posts bp
 WHERE bp.slug = $1
   AND bp.status = 'published'
+  AND (bp.published_at IS NULL OR bp.published_at <= NOW())
 LIMIT 1
 ";
 

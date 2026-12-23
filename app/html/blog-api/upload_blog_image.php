@@ -1,49 +1,41 @@
 <?php
-require_once __DIR__ . "/../../bootstrap.php";
-include("../../util/drive.php");
+/** Uploads a photo or a short video to the blog folder in Google Drive. */
+require_once __DIR__ . '/_lib.php';
+require_once __DIR__ . '/../../util/drive.php';
 
-header('Content-Type: application/json');
-header('Access-Control-Allow-Origin: *');
-header('Access-Control-Allow-Methods: POST');
+const BLOG_FOLDER = '1lhVTEMKD7ItMjPjYCow-cWboq0jOo-Ut';
+const TYPES = [
+    'image/jpeg' => ['jpg', 10], 'image/png' => ['png', 10], 'image/gif' => ['gif', 10], 'image/webp' => ['webp', 10],
+    'video/mp4' => ['mp4', 25], 'video/webm' => ['webm', 25], 'video/quicktime' => ['mov', 25],
+];
 
-// Check if image was uploaded
-if (!isset($_FILES['image'])) {
-    echo json_encode(['success' => false, 'message' => 'No image uploaded']);
-    exit;
+need_user();
+$file = $_FILES['file'] ?? null;
+if (!$file || is_array($file['error'])) {
+    fail('No file arrived. It may be too large.');
+}
+if (in_array($file['error'], [UPLOAD_ERR_INI_SIZE, UPLOAD_ERR_FORM_SIZE], true)) {
+    fail('This file is too large.', 413);
+}
+if ($file['error'] !== UPLOAD_ERR_OK) {
+    fail('The upload stopped before it finished. Please try again.');
 }
 
-$uploadedFile = $_FILES['image'];
-
-// Validate file
-$allowed_types = ['image/jpeg', 'image/png', 'image/gif', 'image/webp', 'image/jpg'];
-$max_size = 10 * 1024 * 1024; // 10MB
-
-if ($uploadedFile['size'] > $max_size) {
-    echo json_encode(['success' => false, 'message' => 'File too large. Max 10MB']);
-    exit;
+// Look inside the file: the name and type sent by the browser can be wrong.
+$type = (new finfo(FILEINFO_MIME_TYPE))->file($file['tmp_name']);
+if (!isset(TYPES[$type])) {
+    fail('Please use a JPG, PNG, WebP or GIF photo, or an MP4, WebM or MOV video.', 415);
+}
+[$extension, $limit] = TYPES[$type];
+if ($file['size'] > $limit * 1024 * 1024) {
+    fail("This file is too large. The limit is $limit MB.", 413);
 }
 
-if (!in_array($uploadedFile['type'], $allowed_types)) {
-    echo json_encode(['success' => false, 'message' => 'Invalid file type. Only JPG, PNG, GIF, WebP allowed']);
-    exit;
+$name = 'blog_' . date('Ymd_His') . '_' . bin2hex(random_bytes(4));
+$link = uploadeToDrive(['name' => "$name.$extension", 'type' => $type, 'tmp_name' => $file['tmp_name']], BLOG_FOLDER, $name);
+if (!$link) {
+    throw new RuntimeException('Drive upload returned no link');
 }
-
-// Generate filename
-$extension = pathinfo($uploadedFile['name'], PATHINFO_EXTENSION);
-$filename = 'blog_' . time() . '_' . uniqid() . '.' . $extension;
-
-// Upload to Google Drive
-// Replace with your actual Drive folder ID for blog content images
-$parent_folder_id = '1lhVTEMKD7ItMjPjYCow-cWboq0jOo-Ut';
-
-$drive_url = uploadeToDrive($uploadedFile, $parent_folder_id, $filename);
-
-if ($drive_url) {
-    // Return URL for Summernote editor
-    echo json_encode([
-        'success' => true,
-        'url' => $drive_url
-    ]);
-} else {
-    echo json_encode(['success' => false, 'message' => 'Failed to upload image to Drive']);
-}
+ok(str_starts_with($type, 'video/')
+    ? ['kind' => 'video', 'url' => str_replace('/view', '/preview', $link)]
+    : ['kind' => 'image', 'url' => image_url($link, 1600)]);

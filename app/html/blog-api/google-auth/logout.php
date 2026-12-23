@@ -1,18 +1,13 @@
 <?php
-require_once __DIR__ . '/config.php';
+/** Ends this login. With {"everywhere": true} it also signs the person out on all other devices. */
+require_once __DIR__ . '/../_lib.php';
 
-// Clear session
-$_SESSION = array();
-
-if (ini_get("session.use_cookies")) {
-    $params = session_get_cookie_params();
-    setcookie(session_name(), '', time() - 42000,
-        $params["path"], $params["domain"],
-        $params["secure"], $params["httponly"]
-    );
+$data = input();
+if ($user = current_user()) {
+    if (!empty($data['everywhere'])) {
+        q('DELETE FROM blog_sessions WHERE user_id = $1', [$user['id']]);
+    } else {
+        q('DELETE FROM blog_sessions WHERE token_hash = $1', [hash('sha256', login_token())]);
+    }
 }
-
-session_destroy();
-
-echo json_encode(['success' => true, 'message' => 'Logged out']);
-?>
+ok();

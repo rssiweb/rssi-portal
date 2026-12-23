@@ -1,163 +1,83 @@
 <?php
-require_once __DIR__ . "/../../bootstrap.php";
-require_once __DIR__ . "/../blog-api/google-auth/config.php";
-header('Content-Type: application/json');
-include(__DIR__ . "/../image_functions.php");
+/** One post with its comments and related posts. Drafts are shown only to their author and to admins. */
+require_once __DIR__ . '/_lib.php';
 
-// At the top of your PHP file, after header('Content-Type: application/json');
-header('Access-Control-Allow-Origin: *');
-header('Access-Control-Allow-Methods: GET, POST, OPTIONS');
-header('Access-Control-Allow-Headers: Content-Type');
-
-$slug = isset($_GET['slug']) ? pg_escape_string($con, $_GET['slug']) : '';
-$id = isset($_GET['id']) ? (int)$_GET['id'] : 0;
-$userId = isset($_GET['user_id']) ? $_GET['user_id'] : null;
-$isAdmin = isset($_GET['is_admin']) && ($_GET['is_admin'] === 'true' || $_GET['is_admin'] === '1');
-
-if (!$slug && !$id) {
-    echo json_encode(['success' => false, 'message' => 'Post identifier required']);
-    exit;
+$user = current_user();
+$id = (int)($_GET['id'] ?? 0);
+$slug = text($_GET['slug'] ?? '', 300);
+if (!$id && $slug === '') {
+    fail('Which post? The address is not complete.');
 }
 
-$where = $id ? "id = $1" : "slug = $1";
-$param = $id ? [$id] : [$slug];
-
-// Check if user is admin or author
-$isAuthorOrAdmin = false;
-
-if ($userId) {
-    // First, check if this user is the author of the post
-    $checkSql = "SELECT author_id FROM blog_posts WHERE $where";
-    $checkResult = pg_query_params($con, $checkSql, $param);
-
-    if ($checkResult && pg_num_rows($checkResult) > 0) {
-        $postData = pg_fetch_assoc($checkResult);
-        $authorId = $postData['author_id'];
-
-        // User is author or admin
-        if ($userId == $authorId || $isAdmin === true) {
-            $isAuthorOrAdmin = true;
-        }
-    }
+$post = row(
+    "SELECT bp.id, bp.title, bp.slug, bp.excerpt, bp.content, bp.featured_image, bp.design, bp.category, " . CATEGORY_NAME . " AS category_name,
+            to_json(bp.tags) AS tags, bp.status, bp.views, bp.created_at, bp.updated_at, bp.published_at, bp.author_id,
+            bu.name AS author_name, bu.profile_picture AS author_photo, (" . IS_LIVE . ") AS is_live
+     FROM blog_posts bp
+     LEFT JOIN blog_users bu ON bu.id = bp.author_id
+     LEFT JOIN blog_categories bc ON bc.slug = bp.category
+     WHERE " . ($id ? 'bp.id = $1' : 'bp.slug = $1'),
+    [$id ?: $slug]
+);
+$canEdit = $post && $user && ($user['is_admin'] || $post['author_id'] === $user['id']);
+if (!$post || (!yes($post['is_live']) && !$canEdit)) {
+    fail('We could not find this post. It may have been moved or taken down.', 404);
 }
 
-// Choose query based on user type
-if ($isAuthorOrAdmin) {
-    // Query for Admin or Author - shows all posts (including drafts)
-    $sql = "SELECT *, bp.id, bu.name AS author_name, bu.profile_picture AS author_photo 
-            FROM blog_posts bp
-            LEFT JOIN blog_users bu ON bp.author_id = bu.id 
-            WHERE $where";
-} else {
-    // Query for Guest or regular user - shows only published posts
-    $sql = "SELECT *, bp.id, bu.name AS author_name, bu.profile_picture AS author_photo 
-            FROM blog_posts bp
-            LEFT JOIN blog_users bu ON bp.author_id = bu.id 
-            WHERE $where AND status = 'published'";
+if (yes($post['is_live']) && !$canEdit) {
+    q('UPDATE blog_posts SET views = COALESCE(views, 0) + 1 WHERE id = $1', [$post['id']]);
+    $post['views']++;
 }
 
-$result = pg_query_params($con, $sql, $param);
+$post['is_live'] = yes($post['is_live']);
+$post['can_edit'] = $canEdit;
+$post['views'] = (int)$post['views'];
+$post['tags'] = json_decode($post['tags'] ?? '[]', true) ?: [];
+$post['reading_time'] = minutes($post['content']);
+$post['show_excerpt'] = (string)$post['excerpt'] !== ''; // a summary made from the text would only repeat it
+$post['excerpt'] = $post['excerpt'] ?: shorten(plain($post['content']), 160);
+$post['content'] = html_out($post['content']);
+$post['featured_image'] = image_url($post['featured_image'], 1600);
+$post['author_photo'] = image_url($post['author_photo'], 200);
 
-if (!$result || pg_num_rows($result) === 0) {
-    echo json_encode(['success' => false, 'message' => 'Post not found']);
-    exit;
-}
-
-$post = pg_fetch_assoc($result);
-$post['featured_image'] = processImageUrl($post['featured_image']) ?? null;
-$post['author_photo'] = processImageUrl($post['author_photo']) ?? null;
-$dom = new DOMDocument();
-libxml_use_internal_errors(true); // ignore warnings for HTML5 tags
-$dom->loadHTML(mb_convert_encoding($post['content'], 'HTML-ENTITIES', 'UTF-8'));
-libxml_clear_errors();
-
-// Update all <img> src attributes
-foreach ($dom->getElementsByTagName('img') as $img) {
-    $src = $img->getAttribute('src');
-    $img->setAttribute('src', processImageUrl($src) ?? null);
-}
-
-// Save back the updated HTML without <html> and <body> wrappers
-$body = $dom->getElementsByTagName('body')->item(0);
-$innerHTML = '';
-foreach ($body->childNodes as $child) {
-    $innerHTML .= $dom->saveHTML($child);
-}
-$post['content'] = $innerHTML;
-
-// Add reading time calculation in your PHP:
-function calculateReadingTime($content)
-{
-    $word_count = str_word_count(strip_tags($content));
-    $reading_time = ceil($word_count / 200); // 200 words per minute
-    return $reading_time;
-}
-
-// Update the post array to include these:
-$post['reading_time'] = calculateReadingTime($post['content']);
-$post['word_count'] = str_word_count(strip_tags($post['content']));
-
-// Then ensure your JSON response includes these fields:
-
-// Increment view count
-$viewSql = "UPDATE blog_posts SET views = views + 1 WHERE id = $1";
-pg_query_params($con, $viewSql, [$post['id']]);
-
-// Get likes
-$likeSql = "SELECT COUNT(*) as like_count, 
-                   ARRAY_AGG(user_id) as liked_users 
-            FROM blog_likes 
-            WHERE post_id = $1";
-$likeResult = pg_query_params($con, $likeSql, [$post['id']]);
-$likes = pg_fetch_assoc($likeResult);
-
-// Get comments
-$commentSql = "SELECT bc.*, bu.name AS user_name, bu.profile_picture AS user_photo,
-                      (SELECT COUNT(*) FROM blog_comments WHERE parent_id = bc.id) as replies_count
-               FROM blog_comments bc 
-               LEFT JOIN blog_users bu ON bc.user_id = bu.id
-               WHERE bc.post_id = $1 AND bc.status = 'approved' AND bc.parent_id IS NULL
-               ORDER BY bc.created_at DESC";
-$commentResult = pg_query_params($con, $commentSql, [$post['id']]);
+$likes = row('SELECT COUNT(*)::int AS n, BOOL_OR(user_id::text = $2) AS mine FROM blog_likes WHERE post_id = $1', [$post['id'], $user['id'] ?? '']);
 
 $comments = [];
-while ($comment = pg_fetch_assoc($commentResult)) {
-    // Get replies
-    $replySql = "SELECT *, bu.name AS user_name, bu.profile_picture AS user_photo FROM blog_comments bc
-                 LEFT JOIN blog_users bu ON bc.user_id = bu.id
-                 WHERE parent_id = $1 AND status = 'approved'
-                 ORDER BY bc.created_at ASC";
-    $replyResult = pg_query_params($con, $replySql, [$comment['id']]);
-
-    $replies = [];
-    while ($reply = pg_fetch_assoc($replyResult)) {
-        $replies[] = $reply;
+$replies = [];
+foreach (
+    rows(
+        "SELECT c.id, c.parent_id, c.user_id, c.content, c.created_at, u.name AS user_name, u.profile_picture AS user_photo
+         FROM blog_comments c LEFT JOIN blog_users u ON u.id = c.user_id
+         WHERE c.post_id = $1 AND c.status = 'approved' ORDER BY c.created_at, c.id",
+        [$post['id']]
+    ) as $c
+) {
+    $c['content'] = htmlspecialchars_decode($c['content'], ENT_QUOTES);
+    $c['user_photo'] = image_url($c['user_photo'], 100);
+    $c['can_delete'] = $user && ($user['is_admin'] || $c['user_id'] === $user['id']);
+    $c['parent_id'] ? $replies[$c['parent_id']][] = $c : $comments[$c['id']] = $c + ['replies' => []];
+}
+foreach ($replies as $parent => $list) {
+    if (isset($comments[$parent])) {
+        $comments[$parent]['replies'] = $list;
     }
-
-    $comment['replies'] = $replies;
-    $comments[] = $comment;
 }
 
-// Get related posts
-$relatedSql = "SELECT id, title, slug, excerpt, featured_image, created_at
-               FROM blog_posts 
-               WHERE category = $1 AND id != $2 AND status = 'published'
-               ORDER BY published_at DESC
-               LIMIT 3";
-$relatedResult = pg_query_params($con, $relatedSql, [$post['category'], $post['id']]);
-
-$related_posts = [];
-while ($related = pg_fetch_assoc($relatedResult)) {
-    $related['featured_image'] = processImageUrl($related['featured_image']) ?? null;
-    $related_posts[] = $related;
+$related = rows(
+    "SELECT bp.title, bp.slug, bp.featured_image, bp.reading_time, bp.published_at, " . CATEGORY_NAME . " AS category_name, bu.name AS author_name
+     FROM blog_posts bp LEFT JOIN blog_users bu ON bu.id = bp.author_id LEFT JOIN blog_categories bc ON bc.slug = bp.category
+     WHERE " . IS_LIVE . " AND bp.id <> $1
+     ORDER BY (bp.category = $2) DESC NULLS LAST, bp.published_at DESC NULLS LAST LIMIT 3",
+    [$post['id'], $post['category']]
+);
+foreach ($related as &$r) {
+    $r['featured_image'] = image_url($r['featured_image']);
 }
+unset($r);
 
-echo json_encode([
-    'success' => true,
+ok([
     'post' => $post,
-    'likes' => $likes,
-    'comments' => $comments,
-    'related_posts' => $related_posts,
-    'current_user_id' => $userId,
-    'is_admin' => $isAdmin
+    'likes' => ['count' => $likes['n'] + 0, 'mine' => yes($likes['mine'])],
+    'comments' => array_reverse(array_values($comments)),
+    'related_posts' => $related,
 ]);

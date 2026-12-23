@@ -1,141 +1,51 @@
 <?php
-require_once __DIR__ . '/config.php';
+/** Checks the Google sign-in and starts a login. Returns the token that the browser sends with later requests. */
+require_once __DIR__ . '/../_lib.php';
 
-// Add CORS headers if needed
-header('Content-Type: application/json');
-header('Access-Control-Allow-Origin: ' . (isset($_SERVER['HTTP_ORIGIN']) ? $_SERVER['HTTP_ORIGIN'] : '*'));
-header('Access-Control-Allow-Credentials: true');
+// The public ID that js/blog.js uses too. Without this check, sign-ins made for other websites would be accepted.
+$clientId = getenv('GOOGLE_OAUTH_CLIENT_ID') ?: '880893711562-48c591om401pva696dnk9ffnqb9it4mm.apps.googleusercontent.com';
 
-$data = json_decode(file_get_contents('php://input'), true);
-$idToken = $data['id_token'] ?? '';
-
-if (empty($idToken)) {
-    echo json_encode(['success' => false, 'message' => 'No token provided']);
-    exit;
+$credential = input()['id_token'] ?? '';
+if (!is_string($credential) || $credential === '') {
+    fail('Google did not send a sign-in. Please try again.');
 }
 
-// Verify the Google ID token
-$tokenInfo = verifyGoogleToken($idToken);
-
-if (!$tokenInfo || isset($tokenInfo['error'])) {
-    error_log('Google token verification failed: ' . ($tokenInfo['error'] ?? 'Unknown error'));
-    echo json_encode(['success' => false, 'message' => 'Invalid Google token. Please try again.']);
-    exit;
+try {
+    $google = (new Google_Client(['client_id' => $clientId]))->verifyIdToken($credential);
+} catch (Throwable $e) {
+    error_log('blog login: ' . $e->getMessage());
+    $google = false;
+}
+if (!$google) {
+    fail('Google could not confirm this sign-in. Please try again.', 401);
+}
+if (empty($google['email']) || !filter_var($google['email_verified'] ?? false, FILTER_VALIDATE_BOOLEAN)) {
+    fail('This Google account has no confirmed email address.', 403);
 }
 
-// Check if email is verified
-if (empty($tokenInfo['email_verified']) || $tokenInfo['email_verified'] !== true) {
-    echo json_encode(['success' => false, 'message' => 'Email not verified by Google']);
-    exit;
-}
+$name = text($google['name'] ?? '', 100) ?: strstr($google['email'], '@', true);
+$picture = $google['picture'] ?? '';
 
-// Extract user data
-$googleId = $tokenInfo['sub'];
-$email = $tokenInfo['email'];
-$name = $tokenInfo['name'] ?? ($tokenInfo['given_name'] ?? 'User');
-$picture = $tokenInfo['picture'] ?? '';
+$user = row('SELECT id FROM blog_users WHERE google_id = $1', [$google['sub']])
+    ?? row('SELECT id FROM blog_users WHERE LOWER(email) = LOWER($1) ORDER BY id LIMIT 1', [$google['email']]);
 
-// Validate email
-if (empty($email) || !filter_var($email, FILTER_VALIDATE_EMAIL)) {
-    echo json_encode(['success' => false, 'message' => 'Invalid email address']);
-    exit;
-}
-
-// Check if user exists in database
-$sql = "SELECT id, name, email, profile_picture, google_id,is_admin FROM blog_users WHERE google_id = $1 OR email = $2 LIMIT 1";
-$result = pg_query_params($con, $sql, [$googleId, $email]);
-
-if (!$result) {
-    error_log('Database query failed: ' . pg_last_error($con));
-    echo json_encode(['success' => false, 'message' => 'Database error']);
-    exit;
-}
-
-if ($row = pg_fetch_assoc($result)) {
-    // Existing user
-    $userId = $row['id'];
-
-    // Update user info if needed
-    $updateSql = "UPDATE blog_users SET 
-                 name = $1, 
-                 profile_picture = $2,
-                 last_login = NOW(),
-                 google_id = COALESCE(google_id, $3)
-                 WHERE id = $4 
-                 AND (google_id IS NULL OR google_id = $3)";
-
-    $updateResult = pg_query_params($con, $updateSql, [
-        $name,
-        $picture,
-        $googleId,
-        $userId
-    ]);
-
-    if (!$updateResult) {
-        error_log('Update failed: ' . pg_last_error($con));
-    }
+if ($user) {
+    // Keep the name and photo that the person chose in the blog profile.
+    q(
+        "UPDATE blog_users SET google_id = $2, last_login = NOW(),
+                name = COALESCE(NULLIF(name, ''), $3), profile_picture = COALESCE(NULLIF(profile_picture, ''), $4)
+         WHERE id = $1",
+        [$user['id'], $google['sub'], $name, $picture]
+    );
 } else {
-    // New user - check if email exists with different google_id
-    $checkSql = "SELECT id FROM blog_users WHERE email = $1 AND google_id IS NOT NULL AND google_id != $2";
-    $checkResult = pg_query_params($con, $checkSql, [$email, $googleId]);
-
-    if (pg_num_rows($checkResult) > 0) {
-        echo json_encode([
-            'success' => false,
-            'message' => 'Email already registered with different Google account'
-        ]);
-        exit;
-    }
-
-    // Insert new user
-    $insertSql = "INSERT INTO blog_users (google_id, name, email, profile_picture, created_at, last_login) 
-                 VALUES ($1, $2, $3, $4, NOW(), NOW()) 
-                 RETURNING id";
-
-    $result = pg_query_params($con, $insertSql, [$googleId, $name, $email, $picture]);
-
-    if (!$result) {
-        error_log('Insert failed: ' . pg_last_error($con));
-        echo json_encode(['success' => false, 'message' => 'Failed to create user account']);
-        exit;
-    }
-
-    $row = pg_fetch_assoc($result);
-    $userId = $row['id'];
+    $user = row(
+        'INSERT INTO blog_users (google_id, name, email, profile_picture, created_at, last_login)
+         VALUES ($1, $2, $3, $4, NOW(), NOW()) RETURNING id',
+        [$google['sub'], $name, $google['email'], $picture]
+    );
 }
 
-// Regenerate session ID for security
-session_regenerate_id(true);
-
-// Store in session
-$_SESSION['user_id'] = $userId;
-$_SESSION['google_id'] = $googleId;
-$_SESSION['user_name'] = $name;
-$_SESSION['user_email'] = $email;
-$_SESSION['user_picture'] = $picture;
-$_SESSION['logged_in'] = true;
-$_SESSION['login_time'] = time();
-$_SESSION['is_admin'] = $row['is_admin'] ?? false;
-
-// Set session cookie with secure parameters
-// setcookie(session_name(), session_id(), [
-//     'expires' => time() + (24 * 3600), // 24 hours
-//     'path' => '/',
-//     'domain' => $_SERVER['HTTP_HOST'],
-//     'secure' => isset($_SERVER['HTTPS']),
-//     'httponly' => true,
-//     'samesite' => 'Lax'
-// ]);
-
-// Return user data
-echo json_encode([
-    'success' => true,
-    'user' => [
-        'id' => $userId,
-        'name' => $name,
-        'email' => $email,
-        'picture' => $picture,
-        'google_id' => $googleId,
-        'is_admin' => $_SESSION['is_admin'] ?? false
-    ]
+ok([
+    'token' => start_login($user['id']),
+    'user' => user_out(row('SELECT id, name, email, profile_picture, is_admin FROM blog_users WHERE id = $1', [$user['id']])),
 ]);

@@ -1,79 +1,45 @@
 <?php
-require_once __DIR__ . "/../../bootstrap.php";
-header('Content-Type: application/json');
+/** Adds a comment or a reply, or deletes one: {"delete": id}. */
+require_once __DIR__ . '/_lib.php';
 
-if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
-    echo json_encode(['success' => false, 'message' => 'Invalid request']);
-    exit;
+$user = need_user();
+$data = input();
+
+if ($delete = (int)($data['delete'] ?? 0)) {
+    $c = row('SELECT user_id FROM blog_comments WHERE id = $1', [$delete]);
+    if (!$c || ($c['user_id'] !== $user['id'] && !$user['is_admin'])) {
+        fail('You cannot delete this comment.', 403);
+    }
+    remove_comment($delete);
+    ok(['message' => 'Comment deleted.']);
 }
 
-$post_id = (int)$_POST['post_id'];
-$parent_id = isset($_POST['parent_id']) ? (int)$_POST['parent_id'] : null;
-$content = trim($_POST['content']);
-$user_id = $_SESSION['user_id'] ?? $_POST['user_id'];
-
-if (!$post_id || empty($content) || !$user_id) {
-    echo json_encode(['success' => false, 'message' => 'Missing parameters']);
-    exit;
+$postId = (int)($data['post_id'] ?? 0);
+$content = text($data['content'] ?? '', 2000);
+if ($content === '') {
+    fail('Please write a comment first.');
+}
+if (!row('SELECT 1 FROM blog_posts bp WHERE bp.id = $1 AND ' . IS_LIVE, [$postId])) {
+    fail('This post is not published.', 404);
+}
+if ((int)row("SELECT COUNT(*) AS n FROM blog_comments WHERE user_id = $1 AND created_at > NOW() - INTERVAL '1 minute'", [$user['id']])['n'] >= 5) {
+    fail('That is a lot of comments at once. Please wait a minute.', 429);
 }
 
-// Clean content
-$content = htmlspecialchars($content, ENT_QUOTES, 'UTF-8');
-
-$sql = "WITH inserted_comment AS (
-    INSERT INTO blog_comments (
-        post_id,
-        parent_id,
-        user_id,
-        content,
-        status
-    )
-    VALUES ($1, $2, $3, $4, 'approved')
-    RETURNING
-        id,
-        post_id,
-        parent_id,
-        user_id,
-        content,
-        status,
-        created_at
-)
-SELECT
-    ic.id,
-    ic.post_id,
-    ic.parent_id,
-    ic.user_id,
-    bu.name  AS user_name,
-    bu.email AS user_email,
-    ic.content,
-    ic.status,
-    ic.created_at
-FROM inserted_comment ic
-LEFT JOIN blog_users bu
-    ON bu.id = ic.user_id;
-";
-
-$result = pg_query_params($con, $sql, [
-    $post_id,
-    $parent_id,
-    $user_id,
-    $content
-]);
-
-if ($result) {
-    $row = pg_fetch_assoc($result);
-    echo json_encode([
-        'success' => true,
-        'message' => 'Comment posted successfully',
-        'comment_id' => $row['id'],
-        'comment' => [
-            'id' => $row['id'],
-            'user_name' => $row['user_name'],
-            'content' => $row['content'],
-            'created_at' => $row['created_at'],
-            'replies' => []
-        ]
-    ]);
-} else {
-    echo json_encode(['success' => false, 'message' => 'Failed to submit comment']);
+// A reply to a reply joins the same conversation.
+$parent = null;
+if ($wanted = (int)($data['parent_id'] ?? 0)) {
+    $c = row('SELECT id, parent_id FROM blog_comments WHERE id = $1 AND post_id = $2', [$wanted, $postId]);
+    if (!$c) {
+        fail('The comment you are answering was deleted.', 404);
+    }
+    $parent = $c['parent_id'] ?: $c['id'];
 }
+$new = row(
+    "INSERT INTO blog_comments (post_id, parent_id, user_id, content, status) VALUES ($1, $2, $3, $4, 'approved') RETURNING id, parent_id, created_at",
+    [$postId, $parent, $user['id'], htmlspecialchars($content, ENT_QUOTES, 'UTF-8')]
+);
+ok(['comment' => $new + [
+    'user_id' => $user['id'], 'user_name' => $user['name'], 'user_photo' => image_url($user['profile_picture'], 100),
+    'content' => $content, 'can_delete' => true, 'replies' => [],
+]]);
