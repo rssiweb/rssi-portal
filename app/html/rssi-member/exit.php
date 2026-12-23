@@ -2,6 +2,18 @@
 require_once __DIR__ . "/../../bootstrap.php";
 
 include("../../util/login_util.php");
+
+/** Deputed branch as "id - location name" (depb holds the office_locations id); the raw value if not found */
+if (!function_exists('depb_label')) {
+    function depb_label($con, $depb)
+    {
+        $depb = trim((string)$depb);
+        if ($depb === '') return '';
+        $r = @pg_query_params($con, "SELECT name FROM office_locations WHERE id::text = $1", [$depb]);
+        $name = ($r && pg_num_rows($r)) ? (string)pg_fetch_result($r, 0, 0) : '';
+        return $name !== '' ? $depb . ' - ' . $name : $depb;
+    }
+}
 include("../../util/drive.php");
 include(__DIR__ . "/../image_functions.php");
 
@@ -223,7 +235,7 @@ if (@$_POST['form-type'] == "exit") {
                                                                 <div class="col-md-6">
                                                                     <p><strong>Engagement:</strong> <?php echo $array['engagement']; ?></p>
                                                                     <p><strong>Position:</strong> <?php echo implode('-', array_slice(explode('-',  $array['position']), 0, 2)); ?></p>
-                                                                    <p><strong>Deputed Branch:</strong> <?php echo $array['depb']; ?></p>
+                                                                    <p><strong>Deputed Branch:</strong> <?php echo htmlspecialchars(depb_label($con, $array['depb']), ENT_QUOTES, 'UTF-8'); ?></p>
                                                                     <!-- Add any additional information you want to display here -->
                                                                 </div>
                                                             </div>

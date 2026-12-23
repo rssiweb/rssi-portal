@@ -814,6 +814,8 @@ class MenuConfig
                 'sidebar_id' => 'work',
                 'pages' => [
                     'student.php' => ['title' => 'RSSI Student', 'show_in_menu' => true],
+                    'student_export_settings.php' => ['title' => 'Student Export Fields', 'show_in_menu' => false],
+                    'student_export.php' => ['title' => 'Student Export', 'show_in_menu' => false],
                     'admission_admin.php' => ['title' => 'Admission Admin', 'show_in_menu' => false],
                     'sps.php' => ['title' => 'SPS', 'show_in_menu' => false]
                 ]

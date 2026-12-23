@@ -9,6 +9,13 @@ if (!isLoggedIn("aid")) {
 }
 validation();
 
+// Student export: who can export is set in the Access Panel (student_export.php); which fields, per role, on student_export_settings.php
+require_once __DIR__ . '/config/menu_config.php';
+require_once __DIR__ . '/student_export_util.php';
+$canExport = MenuConfig::canAccessPage('student_export.php') && $filterstatus === 'Active';
+$exportFields = $canExport ? sef_allowed($con, (string)$role) : [];
+$canExportSettings = MenuConfig::canAccessPage('student_export_settings.php');
+
 // Initialize variables
 $module = $_POST['get_module'] ?? null;
 $id = $_POST['get_id'] ?? null;
@@ -496,36 +503,23 @@ function formatContact($role, $contact)
                     Record count:&nbsp;<?php echo count($resultArr); ?>
                   </div>
 
-                  <?php if ($role === 'Admin' || $role === 'Offline Manager') { ?>
+                  <?php if ($canExport || $role === 'Admin' || $role === 'Offline Manager') { ?>
                     <div class="col" style="display:inline-block; width:47%; text-align:right;">
 
-                      <form method="POST" action="export_function.php" target="_blank" style="display:inline-block;">
-                        <input type="hidden" name="export_type" value="student">
-
-                        <input type="hidden" name="get_module" value="<?= htmlspecialchars($module ?? '') ?>">
-                        <input type="hidden" name="get_id" value="<?= htmlspecialchars($id ?? '') ?>">
-                        <input type="hidden" name="get_category"
-                          value="<?= is_array($category) ? htmlspecialchars(implode(',', $category)) : htmlspecialchars($category ?? '') ?>">
-                        <input type="hidden" name="get_class"
-                          value="<?= is_array($class) ? htmlspecialchars(implode(',', $class)) : htmlspecialchars($class ?? '') ?>">
-                        <input type="hidden" name="get_stid" value="<?= htmlspecialchars($stid ?? '') ?>">
-                        <input type="hidden" name="search_by_id_only" value="<?= $searchByIdOnly ? '1' : '0' ?>">
-                        <input type="hidden" name="get_location" value="<?= htmlspecialchars($selected_location ?? '') ?>">
-
-                        <button type="submit"
-                          id="export"
-                          name="export"
-                          title="Export CSV"
+                      <?php if ($canExport) { ?>
+                        <button type="button" id="export" title="Export students (choose the fields)" data-bs-toggle="modal" data-bs-target="#studentExportModal"
                           style="background:none;border:none;padding:0;outline:none;">
                           <i class="bi bi-file-earmark-excel" style="font-size:large;"></i>
                         </button>
-                      </form>
+                      <?php } ?>
 
+                    <?php if ($role === 'Admin' || $role === 'Offline Manager') { ?>
                       <span style="margin: 0 6px;">|</span>
 
                       <a href="sps.php" title="Sync class and plan with active plan">
                         Sync Profile with Active Plan
                       </a>
+                    <?php } ?>
 
                     </div>
                   <?php } ?>
@@ -990,6 +984,109 @@ function formatContact($role, $contact)
       <?php endif; ?>
     });
   </script>
+  <?php if ($canExport) {
+    $expGroups = [];
+    foreach ($exportFields as $k => $f) $expGroups[$f['group']][$k] = $f;
+  ?>
+    <!-- Student export: pick the fields (student_export.php) -->
+    <div class="modal fade" id="studentExportModal" tabindex="-1" aria-labelledby="studentExportTitle" aria-hidden="true">
+      <div class="modal-dialog modal-lg modal-dialog-scrollable">
+        <form method="POST" action="student_export.php" target="_blank" class="modal-content" id="studentExportForm">
+          <div class="modal-header">
+            <div>
+              <h5 class="modal-title" id="studentExportTitle">Export students</h5>
+              <div class="small text-muted"><?= count($resultArr ?: []) ?> student(s) from the current search &middot; CSV file</div>
+            </div>
+            <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+          </div>
+          <div class="modal-body">
+            <input type="hidden" name="get_module" value="<?= htmlspecialchars($module ?? '') ?>">
+            <input type="hidden" name="get_id" value="<?= htmlspecialchars($id ?? '') ?>">
+            <input type="hidden" name="get_category" value="<?= is_array($category) ? htmlspecialchars(implode(',', $category)) : htmlspecialchars($category ?? '') ?>">
+            <input type="hidden" name="get_class" value="<?= is_array($class) ? htmlspecialchars(implode(',', $class)) : htmlspecialchars($class ?? '') ?>">
+            <input type="hidden" name="get_stid" value="<?= htmlspecialchars($stid ?? '') ?>">
+            <input type="hidden" name="search_by_id_only" value="<?= $searchByIdOnly ? '1' : '0' ?>">
+            <input type="hidden" name="get_location" value="<?= htmlspecialchars($selected_location ?? '') ?>">
+
+            <?php if (!$exportFields) { ?>
+              <div class="alert alert-warning mb-0">No export fields are set up for your role (<?= htmlspecialchars($role) ?>). Please contact the Admin.</div>
+            <?php } elseif (empty($resultArr)) { ?>
+              <div class="alert alert-info mb-0">Search for students first. The export uses the same filters as the list.</div>
+            <?php } else { ?>
+              <div class="d-flex flex-wrap gap-2 align-items-center mb-3">
+                <span class="small">Choose the fields to include:</span>
+                <a href="#" class="small" data-exp-all="1">Select all</a>
+                <a href="#" class="small" data-exp-all="0">Clear all</a>
+                <span class="small text-muted ms-auto" id="expCount"></span>
+              </div>
+              <div class="row g-3">
+                <?php foreach ($expGroups as $g => $list) { ?>
+                  <div class="col-md-6">
+                    <div class="border rounded p-2 h-100">
+                      <div class="d-flex justify-content-between align-items-center mb-1">
+                        <strong class="small text-uppercase" style="letter-spacing:.05em"><?= htmlspecialchars($g) ?></strong>
+                        <a href="#" class="small exp-group" data-group="<?= htmlspecialchars($g) ?>">all / none</a>
+                      </div>
+                      <?php foreach ($list as $k => $f) { ?>
+                        <div class="form-check">
+                          <input class="form-check-input exp-field" type="checkbox" name="fields[]" value="<?= htmlspecialchars($k) ?>" id="exp_<?= htmlspecialchars($k) ?>" data-group="<?= htmlspecialchars($g) ?>">
+                          <label class="form-check-label small" for="exp_<?= htmlspecialchars($k) ?>"><?= htmlspecialchars($f['label']) ?>
+                            <?php if ($f['masked']) { ?><span class="badge bg-light text-dark border" title="Only the last 4 characters are exported">masked</span><?php } ?>
+                          </label>
+                        </div>
+                      <?php } ?>
+                    </div>
+                  </div>
+                <?php } ?>
+              </div>
+              <div class="alert alert-danger small mt-3 mb-0 d-none" id="expErr">Please select at least one field.</div>
+            <?php } ?>
+          </div>
+          <div class="modal-footer">
+            <?php if ($canExportSettings) { ?><a href="student_export_settings.php" class="btn btn-link me-auto"><i class="bi bi-gear"></i> Manage export fields</a><?php } ?>
+            <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+            <button type="submit" class="btn btn-primary" id="expSubmit" <?= ($exportFields && !empty($resultArr)) ? '' : 'disabled' ?>><i class="bi bi-download"></i> Download CSV</button>
+          </div>
+        </form>
+      </div>
+    </div>
+    <script>
+      (function() {
+        const form = document.getElementById('studentExportForm');
+        if (!form) return;
+        const key = 'studentExportFields_<?= preg_replace('/[^A-Za-z0-9]/', '', (string)$role) ?>';
+        const boxes = () => Array.from(form.querySelectorAll('.exp-field'));
+        const count = () => {
+          const n = boxes().filter(b => b.checked).length, c = document.getElementById('expCount');
+          if (c) c.textContent = n + ' of ' + boxes().length + ' fields selected';
+        };
+        // last selection on this browser, otherwise everything except the photo URL
+        let saved = null;
+        try { saved = JSON.parse(localStorage.getItem(key) || 'null'); } catch (e) {}
+        boxes().forEach(b => b.checked = Array.isArray(saved) ? saved.includes(b.value) : b.value !== 'photourl');
+        count();
+        form.addEventListener('change', count);
+        form.addEventListener('click', e => {
+          const all = e.target.closest('[data-exp-all]'), grp = e.target.closest('.exp-group');
+          if (all) { e.preventDefault(); boxes().forEach(b => b.checked = all.dataset.expAll === '1'); count(); }
+          if (grp) {
+            e.preventDefault();
+            const list = boxes().filter(b => b.dataset.group === grp.dataset.group);
+            const on = !list.every(b => b.checked);
+            list.forEach(b => b.checked = on);
+            count();
+          }
+        });
+        form.addEventListener('submit', e => {
+          const picked = boxes().filter(b => b.checked).map(b => b.value);
+          if (!picked.length) { e.preventDefault(); document.getElementById('expErr').classList.remove('d-none'); return; }
+          document.getElementById('expErr').classList.add('d-none');
+          try { localStorage.setItem(key, JSON.stringify(picked)); } catch (e2) {}
+          setTimeout(() => bootstrap.Modal.getOrCreateInstance(document.getElementById('studentExportModal')).hide(), 300);
+        });
+      })();
+    </script>
+  <?php } ?>
 </body>
 
 </html>

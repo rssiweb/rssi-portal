@@ -171,15 +171,37 @@ include("../../util/email.php");
 ?>
 <?php
 $search_mode = isset($_GET['search_mode']) ? $_GET['search_mode'] : '';
-$get_certificate_no = isset($_GET['get_certificate_no']) ? strtoupper($_GET['get_certificate_no']) : '';
-$get_nomineeid = isset($_GET['get_nomineeid']) ? strtoupper($_GET['get_nomineeid']) : '';
+$get_certificate_no = isset($_GET['get_certificate_no']) ? strtoupper(trim($_GET['get_certificate_no'])) : '';
+$certLit = pg_escape_literal($con, $get_certificate_no);
+// Nominee: associate / student id, or "NR:<phone or name>" for a non-registered candidate (fetch_nominees.php)
+$rawNominee = trim((string)($_GET['get_nomineeid'] ?? ''));
+$nomineeIsNR = stripos($rawNominee, 'NR:') === 0;
+$get_nomineeid = $nomineeIsNR ? $rawNominee : strtoupper($rawNominee);
+$nomineeCond = '';
+$nomineeLabel = '';
+if ($get_nomineeid !== '') {
+    if ($nomineeIsNR) {
+        $nrKey = pg_escape_literal($con, trim(substr($rawNominee, 3)));
+        $nomineeCond = "(certificate.awarded_to_id = 'NA' OR certificate.out_flag::text IN ('1', 't', 'true'))
+            AND (certificate.out_phone::text = $nrKey OR lower(trim(certificate.awarded_to_name)) = lower(trim($nrKey)))";
+        $nn = @pg_query($con, "SELECT awarded_to_name FROM certificate WHERE awarded_to_id = 'NA' AND (out_phone::text = $nrKey OR lower(trim(awarded_to_name)) = lower(trim($nrKey))) ORDER BY issuedon DESC LIMIT 1");
+        $nrName = $nn && pg_num_rows($nn) ? trim((string)pg_fetch_result($nn, 0, 0)) : '';
+        $nrRest = trim(substr($rawNominee, 3));
+        $nomineeLabel = ($nrName !== '' && strcasecmp($nrName, $nrRest) !== 0 ? $nrName . ' - ' : '') . $nrRest . ' (non-registered)';
+    } else {
+        $nomineeCond = "certificate.awarded_to_id = " . pg_escape_literal($con, $get_nomineeid);
+        $nl = pg_query_params($con, "SELECT fullname AS n FROM rssimyaccount_members WHERE associatenumber = $1
+            UNION ALL SELECT studentname FROM rssimyprofile_student WHERE student_id = $1 LIMIT 1", [$get_nomineeid]);
+        $nomineeLabel = ($nl && pg_num_rows($nl) ? pg_fetch_result($nl, 0, 0) . ' - ' : '') . $get_nomineeid;
+    }
+}
 $is_user = isset($_GET['is_user']) ? $_GET['is_user'] : '';
-$academic_year = isset($_GET['academic_year']) ? $_GET['academic_year'] : '';
+$academic_year = (isset($_GET['academic_year']) && preg_match('/^\d{4}$/', $_GET['academic_year'])) ? $_GET['academic_year'] : '';
 $user_associatenumber = $associatenumber; // Get the user's associate number
 
 // Base query
 $query = "SELECT certificate.*,
-faculty.fullname AS awarded_to_name, faculty.email AS awarded_to_email, faculty.phone AS awarded_to_phone,
+COALESCE(faculty.fullname, certificate.awarded_to_name) AS awarded_to_name, faculty.email AS awarded_to_email, faculty.phone AS awarded_to_phone,
 student.studentname AS awarded_to_student_name, student.emailaddress AS awarded_to_student_email, student.contact AS awarded_to_student_phone,
 nominator.fullname AS nominated_by_name
 FROM certificate
@@ -208,22 +230,22 @@ if ($role == 'Admin') {
         switch ($search_mode) {
             case 'certificate_no':
                 if (!empty($get_certificate_no)) {
-                    $conditions[] = "certificate_no='$get_certificate_no'";
+                    $conditions[] = "certificate_no=$certLit";
                 }
                 break;
             case 'nominee_id':
                 if (!empty($get_nomineeid)) {
-                    $conditions[] = "awarded_to_id='$get_nomineeid'";
+                    $conditions[] = $nomineeCond;
                 }
                 break;
             case 'academic_year':
             case 'combo':
             case 'view_all':
                 if (!empty($get_certificate_no)) {
-                    $conditions[] = "certificate_no='$get_certificate_no'";
+                    $conditions[] = "certificate_no=$certLit";
                 }
                 if (!empty($get_nomineeid)) {
-                    $conditions[] = "awarded_to_id='$get_nomineeid'";
+                    $conditions[] = $nomineeCond;
                 }
                 if (!empty($academic_year) && $search_mode != 'view_all') {
                     $start_date = $academic_year . '-04-01';
@@ -238,7 +260,7 @@ if ($role == 'Admin') {
     switch ($search_mode) {
         case 'certificate_no':
             if (!empty($get_certificate_no)) {
-                $conditions[] = "certificate_no='$get_certificate_no' AND awarded_to_id='$user_associatenumber'";
+                $conditions[] = "certificate_no=$certLit AND awarded_to_id=" . pg_escape_literal($con, (string)$user_associatenumber);
             } else {
                 $conditions[] = "awarded_to_id='$user_associatenumber'";
             }
@@ -253,7 +275,7 @@ if ($role == 'Admin') {
         case 'combo':
             $conditions[] = "awarded_to_id='$user_associatenumber'";
             if (!empty($get_certificate_no)) {
-                $conditions[] = "certificate_no='$get_certificate_no'";
+                $conditions[] = "certificate_no=$certLit";
             }
             if (!empty($academic_year)) {
                 $start_date = $academic_year . '-04-01';
@@ -361,6 +383,31 @@ $resultArr = pg_fetch_all($result);
                 },
                 minimumInputLength: 1 // Require at least 1 character to start searching
             });
+
+            // Nominee search: associates, students and non-registered candidates from earlier certificates
+            const nomineeAjax = {
+                url: 'fetch_nominees.php',
+                dataType: 'json',
+                delay: 250,
+                data: params => ({ q: params.term }),
+                processResults: data => ({ results: data.results }),
+                cache: true
+            };
+            $('#awarded_to_id').select2({ ajax: nomineeAjax, minimumInputLength: 2, placeholder: 'Search name, ID, phone or email', allowClear: true })
+                .on('select2:select', function(e) {
+                    const d = e.params.data;
+                    if (!d.nr) return;
+                    // a non-registered candidate: switch to non-registered and fill in their details
+                    $('#out_name').val(d.name);
+                    $('#out_email').val(d.email);
+                    $('#out_phone').val(d.phone);
+                    $('#out_scode').val(d.scode);
+                    $(this).val(null).trigger('change');
+                    const nrBox = document.getElementById('is_users');
+                    nrBox.checked = true;
+                    nrBox.dispatchEvent(new Event('change'));   // runs applyNonRegistered()
+                });
+            $('#get_nomineeid').select2({ ajax: nomineeAjax, minimumInputLength: 2, placeholder: 'Nominee (name, ID, phone)', allowClear: true });
         });
     </script>
     <script src="https://cdn.datatables.net/2.1.4/js/dataTables.js"></script>
@@ -432,8 +479,12 @@ $resultArr = pg_fetch_all($result);
                                 <form autocomplete="off" name="cms" id="cms" action="my_certificate.php" method="POST" enctype="multipart/form-data">
                                     <div class="form-group">
                                         <div class="input-help">
-                                            <input type="text" name="awarded_to_id" id="awarded_to_id" class="form-control" style="width: max-content; display: inline-block" placeholder="Nominee id" value="<?php echo @$_GET['awarded_to_id']; ?>" required>
-                                            <small id="passwordHelpBlock_awarded_to_id" class="form-text text-muted">Nominee id*</small>
+                                            <span id="nomineeWrap" style="display:inline-block; min-width:320px">
+                                                <select name="awarded_to_id" id="awarded_to_id" class="form-select" required style="width:100%">
+                                                    <?php if (!empty($_GET['awarded_to_id'])) { ?><option value="<?= htmlspecialchars($_GET['awarded_to_id']) ?>" selected><?= htmlspecialchars($_GET['awarded_to_id']) ?></option><?php } ?>
+                                                </select>
+                                            </span>
+                                            <small id="passwordHelpBlock_awarded_to_id" class="form-text text-muted">Nominee* (search associate, student or a non-registered candidate)</small>
                                         </div>
                                         <div class="input-help">
                                             <input type="text" name="out_name" id="out_name" class="form-control" style="width: max-content; display: inline-block" placeholder="Nominee name" value="<?php echo @$_GET['awarded_to_name']; ?>" required>
@@ -536,77 +587,23 @@ $resultArr = pg_fetch_all($result);
 
 
                                 <script>
-                                    if ($('#is_users').not(':checked').length > 0) {
-                                        document.getElementById("awarded_to_id").disabled = false;
-                                        $('#awarded_to_id').get(0).type = 'text';
-                                        document.getElementById("passwordHelpBlock_awarded_to_id").style.display = 'block';
-                                        document.getElementById("out_name").disabled = true;
-                                        document.getElementById("out_phone").disabled = true;
-                                        document.getElementById("out_email").disabled = true;
-                                        document.getElementById("out_scode").disabled = true;
-                                        $('#out_name').get(0).type = 'hidden';
-                                        $('#out_phone').get(0).type = 'hidden';
-                                        $('#out_email').get(0).type = 'hidden';
-                                        $('#out_scode').get(0).type = 'hidden';
-                                        document.getElementById("passwordHelpBlock_out_name").style.display = 'none';
-                                        document.getElementById("passwordHelpBlock_out_phone").style.display = 'none';
-                                        document.getElementById("passwordHelpBlock_out_email").style.display = 'none';
-                                        document.getElementById("passwordHelpBlock_out_scode").style.display = 'none';
-                                    } else {
-                                        document.getElementById("awarded_to_id").disabled = true;
-                                        $('#awarded_to_id').get(0).type = 'hidden';
-                                        document.getElementById("passwordHelpBlock_awarded_to_id").style.display = 'none';
-                                        document.getElementById("out_name").disabled = false;
-                                        document.getElementById("out_phone").disabled = false;
-                                        document.getElementById("out_email").disabled = false;
-                                        document.getElementById("out_scode").disabled = false;
-                                        $('#out_name').get(0).type = 'text';
-                                        $('#out_phone').get(0).type = 'number';
-                                        $('#out_email').get(0).type = 'email';
-                                        $('#out_scode').get(0).type = 'text';
-                                        document.getElementById("passwordHelpBlock_out_name").style.display = 'block';
-                                        document.getElementById("passwordHelpBlock_out_phone").style.display = 'block';
-                                        document.getElementById("passwordHelpBlock_out_email").style.display = 'block';
-                                        document.getElementById("passwordHelpBlock_out_scode").style.display = 'block';
+                                    // Non-registered candidate: hide the nominee search, show name / email / phone / scode
+                                    function applyNonRegistered() {
+                                        const nr = document.getElementById('is_users').checked;
+                                        const sel = document.getElementById('awarded_to_id');
+                                        sel.disabled = nr;
+                                        sel.required = !nr;
+                                        document.getElementById('nomineeWrap').style.display = nr ? 'none' : 'inline-block';
+                                        document.getElementById('passwordHelpBlock_awarded_to_id').style.display = nr ? 'none' : 'block';
+                                        [['out_name', 'text'], ['out_phone', 'number'], ['out_email', 'email'], ['out_scode', 'text']].forEach(([id, type]) => {
+                                            const el = document.getElementById(id);
+                                            el.disabled = !nr;
+                                            el.type = nr ? type : 'hidden';
+                                            document.getElementById('passwordHelpBlock_' + id).style.display = nr ? 'block' : 'none';
+                                        });
                                     }
-
-                                    const checkboxs = document.getElementById('is_users');
-
-                                    checkboxs.addEventListener('change', (event) => {
-                                        if (event.target.checked) {
-                                            document.getElementById("awarded_to_id").disabled = true;
-                                            $('#awarded_to_id').get(0).type = 'hidden';
-                                            document.getElementById("passwordHelpBlock_awarded_to_id").style.display = 'none';
-                                            document.getElementById("out_name").disabled = false;
-                                            document.getElementById("out_phone").disabled = false;
-                                            document.getElementById("out_email").disabled = false;
-                                            document.getElementById("out_scode").disabled = false;
-                                            $('#out_name').get(0).type = 'text';
-                                            $('#out_phone').get(0).type = 'number';
-                                            $('#out_email').get(0).type = 'email';
-                                            $('#out_scode').get(0).type = 'text';
-                                            document.getElementById("passwordHelpBlock_out_name").style.display = 'block';
-                                            document.getElementById("passwordHelpBlock_out_phone").style.display = 'block';
-                                            document.getElementById("passwordHelpBlock_out_email").style.display = 'block';
-                                            document.getElementById("passwordHelpBlock_out_scode").style.display = 'block';
-                                        } else {
-                                            document.getElementById("awarded_to_id").disabled = false;
-                                            $('#awarded_to_id').get(0).type = 'text';
-                                            document.getElementById("passwordHelpBlock_awarded_to_id").style.display = 'block';
-                                            document.getElementById("out_name").disabled = true;
-                                            document.getElementById("out_phone").disabled = true;
-                                            document.getElementById("out_email").disabled = true;
-                                            document.getElementById("out_scode").disabled = true;
-                                            $('#out_name').get(0).type = 'hidden';
-                                            $('#out_phone').get(0).type = 'hidden';
-                                            $('#out_email').get(0).type = 'hidden';
-                                            $('#out_scode').get(0).type = 'hidden';
-                                            document.getElementById("passwordHelpBlock_out_name").style.display = 'none';
-                                            document.getElementById("passwordHelpBlock_out_phone").style.display = 'none';
-                                            document.getElementById("passwordHelpBlock_out_email").style.display = 'none';
-                                            document.getElementById("passwordHelpBlock_out_scode").style.display = 'none';
-                                        }
-                                    });
+                                    document.getElementById('is_users').addEventListener('change', applyNonRegistered);
+                                    applyNonRegistered();
                                 </script>
 
                                 <div style="display: inline-block; width:100%; text-align:right;">Record count:&nbsp;<?php echo sizeof($resultArr) ?>
@@ -643,7 +640,11 @@ $resultArr = pg_fetch_all($result);
                                     <!-- Nominee ID (Admin Only) -->
                                     <?php if ($role == 'Admin') { ?>
                                         <div class="col2" style="display: inline-block;">
-                                            <input name="get_nomineeid" id="get_nomineeid" class="form-control" style="width: auto;" placeholder="Nominee ID" value="<?php echo $get_nomineeid; ?>">
+                                            <span style="display:inline-block; min-width:300px">
+                                                <select name="get_nomineeid" id="get_nomineeid" class="form-select" style="width:100%">
+                                                    <?php if ($get_nomineeid !== '') { ?><option value="<?= htmlspecialchars($get_nomineeid) ?>" selected><?= htmlspecialchars($nomineeLabel) ?></option><?php } ?>
+                                                </select>
+                                            </span>
                                         </div>
                                     <?php } ?>
 

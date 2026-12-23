@@ -50,6 +50,7 @@ $form_submitted = !empty($_POST) && (
     $filter_raised_by ||
     $filter_assigned_to ||
     !empty($filter_status) ||
+    !empty($_POST['show_all']) ||
     (isset($_POST['academic_year']) && $_POST['academic_year'] != $filter_academic_year)
 );
 
@@ -87,7 +88,7 @@ $query = "
         t.timestamp AS ticket_timestamp,
         COALESCE(a.assigned_to, '') AS assigned_to,
         COALESCE(a.timestamp, NULL) AS latest_assignment_timestamp,
-        COALESCE(s.status, '') AS latest_status_description,
+        COALESCE(s.status, 'Open') AS latest_status_description,
         COALESCE(s.timestamp, NULL) AS latest_status_timestamp,
         m1.fullname AS raised_by_name,
         m2.fullname AS assigned_to_name
@@ -170,7 +171,7 @@ if (!empty($filter_status_for_query)) {
         return "'" . pg_escape_string($con, $status) . "'";
     }, $filter_status_for_query);
 
-    $query .= " AND s.status IN (" . implode(", ", $escapedStatuses) . ")";
+    $query .= " AND COALESCE(s.status, 'Open') IN (" . implode(", ", $escapedStatuses) . ")";
 }
 
 // Order by ticket timestamp in descending order
@@ -190,7 +191,7 @@ $resultArr = pg_fetch_all($result);
 $metrics_query = "
     SELECT 
         COUNT(*) as total_tickets,
-        SUM(CASE WHEN s.status IN ('Open') THEN 1 ELSE 0 END) as open_tickets,
+        SUM(CASE WHEN COALESCE(s.status, 'Open') = 'Open' THEN 1 ELSE 0 END) as open_tickets,
         SUM(CASE WHEN s.status = 'In Progress' THEN 1 ELSE 0 END) as inprogress_tickets,
         SUM(CASE WHEN s.status IN ('Closed', 'Resolved') THEN 1 ELSE 0 END) as closed_tickets,
         AVG(CASE WHEN s.status IN ('Closed', 'Resolved') THEN 
@@ -228,6 +229,45 @@ if ($role !== 'Admin') {
 
 $metrics_result = pg_query($con, $metrics_query);
 $metrics = pg_fetch_assoc($metrics_result);
+
+/*
+ * Resolution time, shown as the TYPICAL time (median): half of the resolved tickets were sorted out faster than this.
+ * For each ticket that is Resolved or Closed now: time from when it was raised to when it was FIRST marked Resolved or Closed
+ * (later status updates, e.g. Resolved -> Closed, don't count). Same year and visibility rules as the cards above.
+ */
+$res_query = "
+    WITH done AS (
+        SELECT ticket_id, MIN(timestamp) AS done_at FROM support_ticket_status
+        WHERE status IN ('Resolved', 'Closed') GROUP BY ticket_id
+    ), latest AS (
+        SELECT DISTINCT ON (ticket_id) ticket_id, status FROM support_ticket_status ORDER BY ticket_id, timestamp DESC
+    )
+    SELECT COUNT(*) AS n,
+           percentile_cont(0.5) WITHIN GROUP (ORDER BY EXTRACT(EPOCH FROM (d.done_at - t.timestamp))) AS median_sec,
+           percentile_cont(0.9) WITHIN GROUP (ORDER BY EXTRACT(EPOCH FROM (d.done_at - t.timestamp))) AS p90_sec,
+           SUM(CASE WHEN d.done_at - t.timestamp <= INTERVAL '2 days' THEN 1 ELSE 0 END) AS within_2d
+    FROM support_ticket t
+    JOIN done d ON d.ticket_id = t.ticket_id
+    JOIN latest l ON l.ticket_id = t.ticket_id AND l.status IN ('Resolved', 'Closed')
+    WHERE d.done_at >= t.timestamp
+      AND t.timestamp >= '" . pg_escape_string($con, $academic_year_start) . "'
+      AND t.timestamp <= '" . pg_escape_string($con, $academic_year_end) . " 23:59:59'";
+if ($role !== 'Admin') {
+    $me = pg_escape_string($con, $associatenumber);
+    $res_query .= " AND (t.raised_by = '$me' OR EXISTS (SELECT 1 FROM support_ticket_assignment sa WHERE sa.ticket_id = t.ticket_id AND sa.assigned_to = '$me'))";
+}
+$res_result = @pg_query($con, $res_query);
+$resolution = $res_result ? pg_fetch_assoc($res_result) : ['n' => 0];
+
+/** 3 hrs / 2.5 days / 40 min */
+function tl_human($sec)
+{
+    if ($sec === null || $sec === '') return 'N/A';
+    $sec = (float)$sec;
+    if ($sec < 3600) return max(1, round($sec / 60)) . ' min';
+    if ($sec < 48 * 3600) return rtrim(rtrim(number_format($sec / 3600, 1), '0'), '.') . ' hrs';
+    return rtrim(rtrim(number_format($sec / 86400, 1), '0'), '.') . ' days';
+}
 ?>
 <?php
 // Collect all unique selected associate numbers
@@ -259,6 +299,27 @@ if (count($selected_associates) > 0) {
 }
 ?>
 
+<?php
+$h = fn($v) => htmlspecialchars((string)$v, ENT_QUOTES, 'UTF-8');
+$dec = fn($v) => html_entity_decode((string)$v, ENT_QUOTES, 'UTF-8');   // subjects are stored HTML-escaped
+$tlInitials = function ($name) {
+    $i = '';
+    foreach (preg_split('/\s+/', trim((string)$name)) as $p) if ($p !== '') $i .= mb_strtoupper(mb_substr($p, 0, 1));
+    return mb_substr($i, 0, 2) ?: '?';
+};
+$tlColor = fn($seed) => sprintf('hsl(%d,55%%,45%%)', (int)(hexdec(substr(md5((string)$seed), 0, 2)) * 360 / 255));
+$tlAgo = function ($ts) {
+    $d = time() - $ts;
+    if ($d < 3600) return max(1, floor($d / 60)) . ' min ago';
+    if ($d < 86400) return floor($d / 3600) . ' hrs ago';
+    if ($d < 30 * 86400) return floor($d / 86400) . ' days ago';
+    return date('d M Y', $ts);
+};
+$statusClass = ['Open' => 'new', 'In Progress' => 'prog', 'Resolved' => 'res', 'Closed' => 'cl'];
+$typeLabel = ['support_ticket' => 'Support', 'incident' => 'Incident', 'memo' => 'Memo', 'escalation' => 'Escalation'];
+$typeIcon = ['support_ticket' => 'bi-life-preserver', 'incident' => 'bi-exclamation-octagon', 'memo' => 'bi-file-earmark-text', 'escalation' => 'bi-arrow-up-right-circle'];
+$resolvedCount = (int)($resolution['n'] ?? 0);
+?>
 <!doctype html>
 <html lang="en">
 
@@ -266,7 +327,7 @@ if (count($selected_associates) > 0) {
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <?php include 'includes/meta.php' ?>
-    
+
     <!-- Favicons -->
     <link href="../img/favicon.ico" rel="icon">
     <!-- Vendor CSS Files -->
@@ -283,49 +344,56 @@ if (count($selected_associates) > 0) {
     <script>
         glowCookies.start('en', {
             analytics: 'G-S25QWTFJ2S',
-            //facebookPixel: '',
             policyLink: 'https://www.rssi.in/disclaimer'
         });
     </script>
     <style>
-        .filter-form {
-            margin-bottom: 20px;
-        }
-
-        .dashboard-card {
-            border-radius: 8px;
-            box-shadow: 0 4px 8px rgba(0, 0, 0, 0.05);
-            transition: transform 0.3s;
-            position: relative;
-            overflow: hidden;
-            border: 1px solid #f0f0f0;
-        }
-
-        .dashboard-card:hover {
-            transform: translateY(-5px);
-            box-shadow: 0 6px 12px rgba(0, 0, 0, 0.1);
-        }
-
-        .stats-number {
-            font-size: 1.8rem;
-            font-weight: bold;
-        }
-
-        .card-border-left {
-            position: absolute;
-            left: 0;
-            top: 0;
-            height: 100%;
-            width: 5px;
-        }
-
-        .card-icon {
-            opacity: 0.7;
-        }
-
-        .select2-container--bootstrap-5 {
-            width: 100% !important;
-        }
+        :root { --tk-blue: #0052cc; --tk-text: #172b4d; --tk-sub: #5e6c84; --tk-line: #ebecf0; --tk-border: #dfe1e6; }
+        .tl { color: var(--tk-text); }
+        .tk-top { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+        .tk-find { position: relative; display: flex; align-items: center; width: 240px; height: 36px; background: #fff; border: 1px solid var(--tk-border); border-radius: 999px; padding: 0 12px 0 34px; transition: all .15s; box-shadow: 0 1px 2px rgba(9, 30, 66, .06); }
+        .tk-find:focus-within { border-color: #4c9aff; box-shadow: 0 0 0 3px #deebff; width: 280px; }
+        .tk-find > i { position: absolute; left: 13px; color: #7a869a; font-size: 14px; }
+        .tk-find input { border: 0; outline: 0; background: transparent; flex: 1; min-width: 0; font-size: 13.5px; color: var(--tk-text); }
+        .tk-new { border-radius: 8px; font-weight: 600; }
+        .tl-card { background: #fff; border-radius: 12px; box-shadow: 0 1px 2px rgba(9, 30, 66, .12); }
+        .tl-stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)) minmax(0, 1.6fr); gap: 14px; margin-bottom: 16px; }
+        @media (max-width: 1199px) { .tl-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); } .tl-stat.res { grid-column: 1 / -1; } }
+        .tl-stat { padding: 14px 16px; position: relative; cursor: default; }
+        .tl-stat[data-status] { cursor: pointer; transition: box-shadow .15s, transform .15s; }
+        .tl-stat[data-status]:hover { box-shadow: 0 4px 12px rgba(9, 30, 66, .15); transform: translateY(-1px); }
+        .tl-stat .k { font-size: 12px; font-weight: 700; color: var(--tk-sub); text-transform: uppercase; letter-spacing: .04em; display: flex; justify-content: space-between; align-items: center; }
+        .tl-stat .k i { font-size: 18px; }
+        .tl-stat .n { font-size: 28px; font-weight: 700; margin-top: 4px; line-height: 1.1; }
+        .tl-stat .s { font-size: 12px; color: var(--tk-sub); margin-top: 2px; }
+        .tl-stat.res .n { font-size: 26px; }
+        .tl-stat.res .help { font-size: 12.5px; color: #42526e; margin-top: 4px; line-height: 1.45; }
+        .tl-stat::before { content: ""; position: absolute; left: 0; top: 14px; bottom: 14px; width: 3px; border-radius: 0 3px 3px 0; }
+        .tl-stat.c-all::before { background: #0052cc; } .tl-stat.c-open::before { background: #8993a4; } .tl-stat.c-prog::before { background: #2684ff; }
+        .tl-stat.c-done::before { background: #36b37e; } .tl-stat.res::before { background: #6554c0; }
+        .tl-filters { padding: 14px 16px; margin-bottom: 16px; }
+        .tl-filters .form-label { font-size: 12px; font-weight: 600; color: var(--tk-sub); margin-bottom: 4px; }
+        .tl-hint { font-size: 12px; color: var(--tk-sub); }
+        .tl-table { padding: 6px 12px 12px; }
+        #table-id { font-size: 13.5px; }
+        #table-id thead th { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--tk-sub); font-weight: 700; border-bottom: 2px solid var(--tk-line); white-space: nowrap; }
+        #table-id td { vertical-align: middle; border-color: var(--tk-line); }
+        #table-id tbody tr:hover td { background: #f7f8fa; }
+        .tl-key { font-weight: 600; color: var(--tk-blue); text-decoration: none; white-space: nowrap; }
+        .tl-key:hover { text-decoration: underline; }
+        .tl-sum { font-weight: 600; color: var(--tk-text); text-decoration: none; display: block; max-width: 420px; }
+        .tl-sum:hover { color: var(--tk-blue); }
+        .tl-sub { font-size: 12px; color: var(--tk-sub); margin-top: 2px; }
+        .tl-sub i { margin-right: 3px; }
+        .tk-loz { display: inline-block; font-size: 11px; font-weight: 700; text-transform: uppercase; border-radius: 3px; padding: 2px 6px; white-space: nowrap; }
+        .tk-loz.new { background: #dfe1e6; color: #42526e; } .tk-loz.prog { background: #deebff; color: #0747a6; }
+        .tk-loz.res { background: #e3fcef; color: #006644; } .tk-loz.cl { background: #dfe1e6; color: #42526e; }
+        .tl-pri { white-space: nowrap; font-weight: 600; }
+        .tl-pri.Critical, .tl-pri.High { color: #de350b; } .tl-pri.Medium { color: #ff8b00; } .tl-pri.Low { color: #00875a; }
+        .tl-person { display: inline-flex; align-items: center; gap: 7px; white-space: nowrap; }
+        .tl-av { width: 24px; height: 24px; border-radius: 50%; color: #fff; font-size: 10px; font-weight: 700; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; }
+        .tl-when { white-space: nowrap; }
+        .select2-container--bootstrap-5 { width: 100% !important; }
     </style>
 
     <!-- CSS Library Files -->
@@ -343,303 +411,193 @@ if (count($selected_associates) > 0) {
 
     <main id="main" class="main">
 
-        <div class="pagetitle">
-            <h1><?php echo getPageTitle(); ?></h1>
-            <?php echo generateDynamicBreadcrumb(); ?>
+        <div class="pagetitle d-flex flex-wrap align-items-center gap-3">
+            <div>
+                <h1><?php echo getPageTitle(); ?></h1>
+                <?php echo generateDynamicBreadcrumb(); ?>
+            </div>
+            <div class="tk-top ms-auto">
+                <form method="GET" action="ticket-dashboard.php" class="tk-find" role="search">
+                    <i class="bi bi-search"></i>
+                    <input type="text" name="ticket_id" placeholder="Go to ticket ID" aria-label="Go to ticket ID" required>
+                </form>
+                <a href="create_ticket.php" class="btn btn-primary btn-sm tk-new"><i class="bi bi-plus-lg"></i> Create ticket</a>
+            </div>
         </div><!-- End Page Title -->
 
-        <section class="section dashboard">
-            <!-- Reports -->
-            <div class="row mt-4">
-                <div class="col-12">
-                    <div class="card">
-                        <div class="card-body">
-                            <br>
-                            <!-- Dashboard metrics - Updated design -->
-                            <div class="row">
-                                <!-- Total Tickets -->
-                                <div class="col-lg-2 col-md-6 mb-3">
-                                    <div class="card dashboard-card">
-                                        <div class="card-body">
-                                            <div class="d-flex justify-content-between">
-                                                <div class="card-content">
-                                                    <h5 class="card-title text-muted">Total Tickets</h5>
-                                                    <div class="stats-number"><?php echo $metrics['total_tickets'] ?? 0; ?></div>
-                                                </div>
-                                                <div class="card-icon">
-                                                    <i class="bi bi-ticket-detailed fs-1 text-primary"></i>
-                                                </div>
-                                            </div>
-                                        </div>
-                                        <div class="card-border-left bg-primary"></div>
-                                    </div>
-                                </div>
+        <section class="section tl">
+            <!-- ===== Summary for the academic year ===== -->
+            <div class="tl-stats">
+                <div class="tl-card tl-stat c-all" data-status="">
+                    <div class="k">All tickets <i class="bi bi-ticket-detailed text-primary"></i></div>
+                    <div class="n"><?= (int)($metrics['total_tickets'] ?? 0) ?></div>
+                    <div class="s"><?= $h($filter_academic_year) ?></div>
+                </div>
+                <div class="tl-card tl-stat c-open" data-status="Open">
+                    <div class="k">Open <i class="bi bi-inbox text-secondary"></i></div>
+                    <div class="n"><?= (int)($metrics['open_tickets'] ?? 0) ?></div>
+                    <div class="s">Not picked up yet</div>
+                </div>
+                <div class="tl-card tl-stat c-prog" data-status="In Progress">
+                    <div class="k">In progress <i class="bi bi-arrow-repeat text-primary"></i></div>
+                    <div class="n"><?= (int)($metrics['inprogress_tickets'] ?? 0) ?></div>
+                    <div class="s">Being worked on</div>
+                </div>
+                <div class="tl-card tl-stat c-done" data-status="Resolved,Closed">
+                    <div class="k">Resolved / closed <i class="bi bi-check2-circle text-success"></i></div>
+                    <div class="n"><?= (int)($metrics['closed_tickets'] ?? 0) ?></div>
+                    <div class="s">Done</div>
+                </div>
+                <div class="tl-card tl-stat res">
+                    <div class="k">Typical time to resolve
+                        <i class="bi bi-info-circle" style="font-size:15px;color:#6554c0" data-bs-toggle="tooltip" data-bs-placement="left"
+                            title="For each resolved or closed ticket: the time from when it was raised to when it was first marked Resolved or Closed. The typical time is the middle value (median), so one very old ticket does not distort it."></i></div>
+                    <?php if ($resolvedCount > 0): ?>
+                        <div class="n"><?= $h(tl_human($resolution['median_sec'])) ?></div>
+                        <div class="help">Half of the <?= $resolvedCount ?> ticket<?= $resolvedCount === 1 ? '' : 's' ?> resolved in <?= $h($filter_academic_year) ?> were sorted out within this time.
+                            <?php if ($resolvedCount >= 5): ?>9 in 10 within <b><?= $h(tl_human($resolution['p90_sec'])) ?></b>.<?php endif; ?></div>
+                    <?php else: ?>
+                        <div class="n">&mdash;</div>
+                        <div class="help">No tickets have been resolved in <?= $h($filter_academic_year) ?> yet.</div>
+                    <?php endif; ?>
+                </div>
+            </div>
 
-                                <!-- Open Tickets -->
-                                <div class="col-lg-2 col-md-6 mb-3">
-                                    <div class="card dashboard-card">
-                                        <div class="card-body">
-                                            <div class="d-flex justify-content-between">
-                                                <div class="card-content">
-                                                    <h5 class="card-title text-muted">Open Tickets</h5>
-                                                    <div class="stats-number"><?php echo $metrics['open_tickets'] ?? 0; ?></div>
-                                                </div>
-                                                <div class="card-icon">
-                                                    <i class="bi bi-folder2-open fs-1 text-warning"></i>
-                                                </div>
-                                            </div>
-                                        </div>
-                                        <div class="card-border-left bg-warning"></div>
-                                    </div>
-                                </div>
-
-                                <!-- In Progress -->
-                                <div class="col-lg-2 col-md-6 mb-3">
-                                    <div class="card dashboard-card">
-                                        <div class="card-body">
-                                            <div class="d-flex justify-content-between">
-                                                <div class="card-content">
-                                                    <h5 class="card-title text-muted">In Progress</h5>
-                                                    <div class="stats-number"><?php echo $metrics['inprogress_tickets'] ?? 0; ?></div>
-                                                </div>
-                                                <div class="card-icon">
-                                                    <i class="bi bi-arrow-clockwise fs-1 text-info"></i>
-                                                </div>
-                                            </div>
-                                        </div>
-                                        <div class="card-border-left bg-info"></div>
-                                    </div>
-                                </div>
-
-                                <!-- Closed Tickets -->
-                                <div class="col-lg-2 col-md-6 mb-3">
-                                    <div class="card dashboard-card">
-                                        <div class="card-body">
-                                            <div class="d-flex justify-content-between">
-                                                <div class="card-content">
-                                                    <h5 class="card-title text-muted">Closed Tickets</h5>
-                                                    <div class="stats-number"><?php echo $metrics['closed_tickets'] ?? 0; ?></div>
-                                                </div>
-                                                <div class="card-icon">
-                                                    <i class="bi bi-check-circle fs-1 text-success"></i>
-                                                </div>
-                                            </div>
-                                        </div>
-                                        <div class="card-border-left bg-success"></div>
-                                    </div>
-                                </div>
-
-                                <!-- Average Resolution Time - Now in the same row -->
-                                <div class="col-lg-3 col-md-6 mb-3">
-                                    <div class="card dashboard-card">
-                                        <div class="card-body">
-                                            <div class="d-flex justify-content-between">
-                                                <div class="card-content">
-                                                    <h5 class="card-title text-muted">Avg. Resolution Time</h5>
-                                                    <div class="stats-number">
-                                                        <?php
-                                                        if (isset($metrics['avg_hours_to_resolve']) && $metrics['avg_hours_to_resolve'] > 0) {
-                                                            $avg_hours = floatval($metrics['avg_hours_to_resolve']);
-                                                            if ($avg_hours < 24) {
-                                                                echo number_format($avg_hours, 1) . " hrs";
-                                                            } else {
-                                                                echo number_format($avg_hours / 24, 1) . " days";
-                                                            }
-                                                        } else {
-                                                            echo "N/A";
-                                                        }
-                                                        ?>
-                                                    </div>
-                                                </div>
-                                                <div class="card-icon">
-                                                    <i class="bi bi-clock-history fs-1 text-secondary"></i>
-                                                </div>
-                                            </div>
-                                        </div>
-                                        <div class="card-border-left bg-secondary"></div>
-                                    </div>
-                                </div>
-                            </div>
-                            <form method="POST" class="filter-form row g-3">
-                                <div class="col-md-2">
-                                    <select id="academic_year" name="academic_year" class="form-control select2" required>
-                                        <?php
-                                        // Get current academic year (April to March)
-                                        $current_year = date('Y');
-                                        $current_month = date('n');
-
-                                        // Generate academic year options (current + 4 previous years)
-                                        for ($i = 0; $i < 5; $i++) {
-                                            $year_offset = $i;
-                                            if ($current_month < 4) {
-                                                $start_year = $current_year - 1 - $year_offset;
-                                                $end_year = $current_year - $year_offset;
-                                            } else {
-                                                $start_year = $current_year - $year_offset;
-                                                $end_year = $current_year + 1 - $year_offset;
-                                            }
-                                            $academic_year_value = $start_year . '-' . $end_year;
-                                            $is_selected = ($filter_academic_year == $academic_year_value) ? 'selected' : '';
-                                            echo "<option value='$academic_year_value' $is_selected>$academic_year_value</option>";
-                                        }
-                                        ?>
-                                    </select>
-                                    <div class="form-text">Academic Year</div>
-                                </div>
-
-                                <div class="col-md-2">
-                                    <input type="text" id="ticket_id" name="ticket_id" class="form-control" placeholder="Ticket ID" value="<?php echo htmlspecialchars($filter_ticket_id); ?>">
-                                    <div class="form-text">Exact match only</div>
-                                </div>
-
-                                <div class="col-md-2">
-                                    <select id="type" name="type" class="form-control select2">
-                                        <option value="">All Types</option>
-                                        <?php foreach ($types as $type): ?>
-                                            <option value="<?php echo htmlspecialchars($type['action']); ?>" <?php echo $filter_type == $type['action'] ? 'selected' : ''; ?>>
-                                                <?php echo htmlspecialchars($type['action']); ?>
-                                            </option>
-                                        <?php endforeach; ?>
-                                    </select>
-                                    <div class="form-text">Select Type</div>
-                                </div>
-
-                                <div class="col-md-2">
-                                    <select id="category" name="category" class="form-control select2">
-                                        <option value="">All Categories</option>
-                                        <?php foreach ($categories as $category):
-                                            // Decode JSON if needed
-                                            $catData = json_decode($category['category'], true);
-                                            $catName = is_array($catData) && count($catData) > 0 ? $catData[0] : $category['category'];
-                                        ?>
-                                            <option value="<?php echo htmlspecialchars($catName); ?>" <?php echo $filter_category == $catName ? 'selected' : ''; ?>>
-                                                <?php echo htmlspecialchars($catName); ?>
-                                            </option>
-                                        <?php endforeach; ?>
-                                    </select>
-                                    <div class="form-text">Select Category</div>
-                                </div>
-
-                                <div class="col-md-2">
-                                    <select id="concerned_individual" name="concerned_individual" class="form-control select2">
-                                        <option value="<?php echo htmlspecialchars($filter_concerned_individual); ?>" <?php echo $filter_concerned_individual ? 'selected' : ''; ?>>
-                                            <?php
-                                            if ($filter_concerned_individual && isset($members_data[$filter_concerned_individual])) {
-                                                echo htmlspecialchars($members_data[$filter_concerned_individual]);
-                                            } elseif ($filter_concerned_individual) {
-                                                echo htmlspecialchars($filter_concerned_individual);
-                                            } else {
-                                                echo 'Select Concerned Individual';
-                                            }
-                                            ?>
-                                        </option>
-                                    </select>
-                                    <div class="form-text">Select Concerned Individual</div>
-                                </div>
-
-                                <div class="col-md-2">
-                                    <select id="raised_by" name="raised_by" class="form-control select2">
-                                        <option value="<?php echo htmlspecialchars($filter_raised_by); ?>" <?php echo $filter_raised_by ? 'selected' : ''; ?>>
-                                            <?php
-                                            if ($filter_raised_by && isset($members_data[$filter_raised_by])) {
-                                                echo htmlspecialchars($members_data[$filter_raised_by]);
-                                            } elseif ($filter_raised_by) {
-                                                echo htmlspecialchars($filter_raised_by);
-                                            } else {
-                                                echo 'Select Raised By';
-                                            }
-                                            ?>
-                                        </option>
-                                    </select>
-                                    <div class="form-text">Select Raised By</div>
-                                </div>
-
-                                <div class="col-md-2">
-                                    <select id="assigned_to" name="assigned_to" class="form-control select2">
-                                        <option value="<?php echo htmlspecialchars($filter_assigned_to); ?>" <?php echo $filter_assigned_to ? 'selected' : ''; ?>>
-                                            <?php
-                                            if ($filter_assigned_to && isset($members_data[$filter_assigned_to])) {
-                                                echo htmlspecialchars($members_data[$filter_assigned_to]);
-                                            } elseif ($filter_assigned_to) {
-                                                echo htmlspecialchars($filter_assigned_to);
-                                            } else {
-                                                echo 'Select Assigned To';
-                                            }
-                                            ?>
-                                        </option>
-                                    </select>
-                                    <div class="form-text">Select Assigned To</div>
-                                </div>
-
-                                <!-- In your HTML form -->
-                                <div class="col-md-6">
-                                    <!-- <label for="status" class="form-label">Status (Multi-select)</label> -->
-                                    <select class="form-select" id="status" name="status[]" multiple>
-                                        <option value="Open" <?php echo (in_array('Open', $filter_status)) ? 'selected' : ''; ?>>Open</option>
-                                        <option value="In Progress" <?php echo (in_array('In Progress', $filter_status)) ? 'selected' : ''; ?>>In Progress</option>
-                                        <option value="Resolved" <?php echo (in_array('Resolved', $filter_status)) ? 'selected' : ''; ?>>Resolved</option>
-                                        <option value="Closed" <?php echo (in_array('Closed', $filter_status)) ? 'selected' : ''; ?>>Closed</option>
-                                    </select>
-                                    <div class="form-text">
-                                        <?php if (empty($filter_status) && !$form_submitted): ?>
-                                            <em>Showing Open and In Progress tickets by default. Select specific statuses to filter.</em>
-                                        <?php elseif (empty($filter_status) && $form_submitted): ?>
-                                            <em>Showing all statuses. Select specific statuses to filter.</em>
-                                        <?php endif; ?>
-                                    </div>
-                                </div>
-
-                                <div class="col-md-2">
-                                    <button type="submit" class="btn btn-primary" style="outline: none;">
-                                        <i class="bi bi-search"></i>&nbsp;Filter
-                                    </button>
-                                    <a href="<?php echo $_SERVER['PHP_SELF']; ?>" class="btn btn-secondary">
-                                        <i class="bi bi-arrow-clockwise"></i>&nbsp;Reset
-                                    </a>
-                                </div>
-                            </form>
-                            <div class="table-responsive">
-                                <table class="table" id="table-id">
-                                    <thead>
-                                        <tr>
-                                            <th>Ticket Id</th>
-                                            <th>Description</th>
-                                            <th>Type</th>
-                                            <th>Category</th>
-                                            <th>Severity</th>
-                                            <th>Raised by</th>
-                                            <th>Tagged to</th>
-                                            <th>Ticket Timestamp</th>
-                                            <th>Latest Assignment Timestamp</th>
-                                            <th>Latest Status</th>
-                                        </tr>
-                                    </thead>
-                                    <tbody>
-                                        <?php if (empty($resultArr)) { ?>
-                                            <tr>
-                                                <td colspan="10">No records found</td>
-                                            </tr>
-                                        <?php } else { ?>
-                                            <?php foreach ($resultArr as $array) { ?>
-                                                <tr>
-                                                    <td><a href="ticket-dashboard.php?ticket_id=<?php echo urlencode($array['ticket_id']); ?>"><?php echo htmlspecialchars($array['ticket_id']); ?></a></td>
-                                                    <td><?php echo htmlspecialchars($array['short_description']); ?></td>
-                                                    <td><?php echo htmlspecialchars($array['action']); ?></td>
-                                                    <td><?php echo htmlspecialchars(json_decode($array['category'], true)[0] ?? ''); ?></td>
-                                                    <td><?php echo htmlspecialchars($array['severity']); ?></td>
-                                                    <td><?php echo htmlspecialchars($array['raised_by_name'] ?: $array['raised_by']); ?></td>
-                                                    <td><?php echo htmlspecialchars($array['assigned_to_name'] ?: $array['assigned_to']); ?></td>
-                                                    <td><?php echo htmlspecialchars(date("d/m/Y g:i a", strtotime($array['ticket_timestamp']))); ?></td>
-                                                    <td><?php echo !empty($array['latest_assignment_timestamp']) ? htmlspecialchars(date("d/m/Y g:i a", strtotime($array['latest_assignment_timestamp']))) : 'N/A'; ?></td>
-                                                    <td><?php echo htmlspecialchars($array['latest_status_description']); ?></td>
-                                                </tr>
-                                            <?php } ?>
-                                        <?php } ?>
-                                    </tbody>
-                                </table>
-                            </div>
-                        </div>
+            <!-- ===== Filters ===== -->
+            <form method="POST" class="tl-card tl-filters" id="tl-filter-form">
+                <input type="hidden" name="show_all" id="tl-show-all" value="">
+                <div class="row g-3">
+                    <div class="col-md-3 col-lg-2">
+                        <label class="form-label" for="academic_year">Academic year</label>
+                        <select id="academic_year" name="academic_year" class="form-control select2" required>
+                            <?php
+                            $current_year = date('Y');
+                            $current_month = date('n');
+                            for ($i = 0; $i < 5; $i++) {
+                                if ($current_month < 4) {
+                                    $start_year = $current_year - 1 - $i;
+                                    $end_year = $current_year - $i;
+                                } else {
+                                    $start_year = $current_year - $i;
+                                    $end_year = $current_year + 1 - $i;
+                                }
+                                $academic_year_value = $start_year . '-' . $end_year;
+                                $is_selected = ($filter_academic_year == $academic_year_value) ? 'selected' : '';
+                                echo "<option value='$academic_year_value' $is_selected>$academic_year_value</option>";
+                            }
+                            ?>
+                        </select>
                     </div>
+                    <div class="col-md-3 col-lg-2">
+                        <label class="form-label" for="ticket_id">Ticket ID</label>
+                        <input type="text" id="ticket_id" name="ticket_id" class="form-control" placeholder="Exact ID" value="<?= $h($filter_ticket_id) ?>">
+                    </div>
+                    <div class="col-md-3 col-lg-2">
+                        <label class="form-label" for="type">Type</label>
+                        <select id="type" name="type" class="form-control select2">
+                            <option value="">All types</option>
+                            <?php foreach ($types ?: [] as $type): ?>
+                                <option value="<?= $h($type['action']) ?>" <?= $filter_type == $type['action'] ? 'selected' : '' ?>><?= $h($typeLabel[$type['action']] ?? $type['action']) ?></option>
+                            <?php endforeach; ?>
+                        </select>
+                    </div>
+                    <div class="col-md-3 col-lg-2">
+                        <label class="form-label" for="category">Category</label>
+                        <select id="category" name="category" class="form-control select2">
+                            <option value="">All categories</option>
+                            <?php
+                            $catNames = [];
+                            foreach ($categories ?: [] as $category) {
+                                $catData = json_decode($category['category'], true);
+                                foreach (is_array($catData) ? $catData : [$category['category']] as $cn) if (trim((string)$cn) !== '') $catNames[$cn] = true;
+                            }
+                            ksort($catNames);
+                            foreach (array_keys($catNames) as $catName): ?>
+                                <option value="<?= $h($catName) ?>" <?= $filter_category == $catName ? 'selected' : '' ?>><?= $h($catName) ?></option>
+                            <?php endforeach; ?>
+                        </select>
+                    </div>
+                    <div class="col-md-6 col-lg-4">
+                        <label class="form-label" for="status">Status</label>
+                        <select class="form-select" id="status" name="status[]" multiple>
+                            <?php foreach (['Open', 'In Progress', 'Resolved', 'Closed'] as $st): ?>
+                                <option value="<?= $st ?>" <?= in_array($st, $filter_status) ? 'selected' : '' ?>><?= $st ?></option>
+                            <?php endforeach; ?>
+                        </select>
+                    </div>
+                    <?php
+                    $personSelect = function ($id, $label, $value) use ($members_data, $h) {
+                        echo '<div class="col-md-4 col-lg-3"><label class="form-label" for="' . $id . '">' . $label . '</label>';
+                        echo '<select id="' . $id . '" name="' . $id . '" class="form-control select2">';
+                        if ($value) echo '<option value="' . $h($value) . '" selected>' . $h(($members_data[$value] ?? '') ? $members_data[$value] . ' (' . $value . ')' : $value) . '</option>';
+                        echo '</select></div>';
+                    };
+                    $personSelect('concerned_individual', 'Concerned individual', $filter_concerned_individual);
+                    $personSelect('raised_by', 'Raised by', $filter_raised_by);
+                    $personSelect('assigned_to', 'Assigned to', $filter_assigned_to);
+                    ?>
+                    <div class="col-md-12 col-lg-3 d-flex align-items-end gap-2">
+                        <button type="submit" class="btn btn-primary"><i class="bi bi-funnel"></i> Apply</button>
+                        <a href="<?= $h($_SERVER['PHP_SELF']) ?>" class="btn btn-light border"><i class="bi bi-arrow-counterclockwise"></i> Reset</a>
+                    </div>
+                </div>
+                <div class="tl-hint mt-2">
+                    <?php if (empty($filter_status) && !$form_submitted): ?>
+                        <i class="bi bi-info-circle"></i> Showing <b>Open</b> and <b>In progress</b> tickets. Pick statuses above, or click a card, to see others.
+                    <?php elseif (empty($filter_status) && $form_submitted): ?>
+                        <i class="bi bi-info-circle"></i> Showing tickets in every status.
+                    <?php endif; ?>
+                </div>
+            </form>
+
+            <!-- ===== Ticket list ===== -->
+            <div class="tl-card tl-table">
+                <div class="table-responsive">
+                    <table class="table" id="table-id">
+                        <thead>
+                            <tr>
+                                <th>Key</th>
+                                <th>Summary</th>
+                                <th>Priority</th>
+                                <th>Reporter</th>
+                                <th>Assignee</th>
+                                <th>Status</th>
+                                <th>Created</th>
+                                <th>Last activity</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <?php foreach ($resultArr ?: [] as $r):
+                                $link = 'ticket-dashboard.php?ticket_id=' . urlencode($r['ticket_id']);
+                                $cats = json_decode((string)$r['category'], true);
+                                $cats = is_array($cats) ? array_filter($cats, 'strlen') : array_filter([(string)$r['category']], 'strlen');
+                                $st = $r['latest_status_description'] ?: 'Open';
+                                $created = strtotime($r['ticket_timestamp']);
+                                $last = max($created, $r['latest_status_timestamp'] ? strtotime($r['latest_status_timestamp']) : 0, $r['latest_assignment_timestamp'] ? strtotime($r['latest_assignment_timestamp']) : 0);
+                                $assigneeName = $r['assigned_to_name'] ?: $r['assigned_to'];
+                                $reporter = $r['raised_by_name'] ?: $r['raised_by'];
+                            ?>
+                                <tr>
+                                    <td><a class="tl-key" href="<?= $h($link) ?>"><?= $h($r['ticket_id']) ?></a></td>
+                                    <td>
+                                        <a class="tl-sum" href="<?= $h($link) ?>"><?= $h($dec($r['short_description'])) ?></a>
+                                        <div class="tl-sub"><i class="bi <?= $typeIcon[$r['action']] ?? 'bi-ticket' ?>"></i><?= $h($typeLabel[$r['action']] ?? $r['action']) ?><?= $cats ? ' · ' . $h(implode(', ', $cats)) : '' ?></div>
+                                    </td>
+                                    <td data-order="<?= ['Critical' => 4, 'High' => 3, 'Medium' => 2, 'Low' => 1][$r['severity']] ?? 0 ?>"><span class="tl-pri <?= $h(preg_replace('/\W/', '', (string)$r['severity'])) ?>"><i class="bi bi-flag-fill"></i> <?= $h($r['severity'] ?: '-') ?></span></td>
+                                    <td><span class="tl-person"><span class="tl-av" style="background:<?= $tlColor($r['raised_by']) ?>"><?= $h($tlInitials($reporter)) ?></span><?= $h($reporter) ?></span></td>
+                                    <td><?php if ($assigneeName): ?><span class="tl-person"><span class="tl-av" style="background:<?= $tlColor($r['assigned_to']) ?>"><?= $h($tlInitials($assigneeName)) ?></span><?= $h($assigneeName) ?></span><?php else: ?><span class="text-muted">Unassigned</span><?php endif; ?></td>
+                                    <td data-order="<?= array_search($st, ['Open', 'In Progress', 'Resolved', 'Closed']) ?>"><span class="tk-loz <?= $statusClass[$st] ?? 'new' ?>"><?= $h($st) ?></span></td>
+                                    <td class="tl-when" data-order="<?= $created ?>" title="<?= $h(date('d/m/Y g:i a', $created)) ?>"><?= $h(date('d M Y', $created)) ?><div class="tl-sub"><?= $h($tlAgo($created)) ?></div></td>
+                                    <td class="tl-when" data-order="<?= $last ?>" title="<?= $h(date('d/m/Y g:i a', $last)) ?>"><?= $h($tlAgo($last)) ?></td>
+                                </tr>
+                            <?php endforeach; ?>
+                        </tbody>
+                    </table>
+                    <?php if (empty($resultArr)): ?>
+                        <div class="text-center text-muted py-5"><i class="bi bi-inbox" style="font-size:32px"></i>
+                            <div class="mt-1">No tickets match these filters.</div>
+                        </div>
+                    <?php endif; ?>
                 </div>
             </div>
         </section>
@@ -650,58 +608,36 @@ if (count($selected_associates) > 0) {
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.2.3/dist/js/bootstrap.bundle.min.js" integrity="sha384-kenU1KFdBIe4zVF0s0G1M5b4hcpxyD9F7jL+jjXkk+Q2h455rYXK/7HAuoJl+0I4" crossorigin="anonymous"></script>
 
     <!-- Template Main JS File -->
-      <script src="../assets_new/js/main.js"></script>
-  
+    <script src="../assets_new/js/main.js"></script>
+
     <script>
         $(document).ready(function() {
-            // Map of select IDs to their placeholders
             const selects = {
-                'academic_year': 'Academic Year',
-                'type': 'Select Type',
-                'category': 'Select Category',
-                'status': 'Select Status (Multi-select)'
+                'academic_year': 'Academic year',
+                'type': 'All types',
+                'category': 'All categories',
+                'status': 'Open and In progress (default)'
             };
-
-            // Loop through each select and initialize Select2
             $.each(selects, function(id, placeholder) {
-                $('#' + id).select2({
-                    theme: 'bootstrap-5',
-                    placeholder: placeholder,
-                    allowClear: true,
-                    width: '100%'
-                });
+                $('#' + id).select2({ theme: 'bootstrap-5', placeholder: placeholder, allowClear: id !== 'academic_year', width: '100%' });
             });
 
-            // Check if resultArr is empty
             <?php if (!empty($resultArr)) : ?>
-                // Initialize DataTables only if resultArr is not empty
-                $('#table-id').DataTable({
-                    "order": [], // Disable initial sorting
-                    "pageLength": 25,
-                    "language": {
-                        "search": "Search in table:",
-                        "lengthMenu": "Show _MENU_ entries"
-                    }
+                if ($.fn.DataTable) $('#table-id').DataTable({
+                    order: [],
+                    pageLength: 25,
+                    language: { search: "", searchPlaceholder: "Search in list", lengthMenu: "Show _MENU_" }
                 });
             <?php endif; ?>
 
-            // Initialize Select2 for associate numbers
-            function initializeSelect2WithAjax(selector, placeholderText) {
+            function personSelect(selector, placeholderText) {
                 $(selector).select2({
                     ajax: {
                         url: 'fetch_associates.php',
                         dataType: 'json',
                         delay: 250,
-                        data: function(params) {
-                            return {
-                                q: params.term
-                            };
-                        },
-                        processResults: function(data) {
-                            return {
-                                results: data.results
-                            };
-                        },
+                        data: params => ({ q: params.term }),
+                        processResults: data => ({ results: data.results }),
                         cache: true
                     },
                     theme: 'bootstrap-5',
@@ -710,13 +646,20 @@ if (count($selected_associates) > 0) {
                     allowClear: true
                 });
             }
+            personSelect('#concerned_individual', 'Anyone');
+            personSelect('#raised_by', 'Anyone');
+            personSelect('#assigned_to', 'Anyone');
 
-            // Initialize Select2 fields
-            $(document).ready(function() {
-                initializeSelect2WithAjax('#concerned_individual', 'Select Concerned Individual');
-                initializeSelect2WithAjax('#raised_by', 'Select Raised By');
-                initializeSelect2WithAjax('#assigned_to', 'Select Assigned To');
+            // Click a card to see those tickets
+            document.querySelectorAll('.tl-stat[data-status]').forEach(function(card) {
+                card.addEventListener('click', function() {
+                    const st = card.dataset.status ? card.dataset.status.split(',') : [];
+                    $('#status').val(st).trigger('change');
+                    document.getElementById('tl-show-all').value = st.length ? '' : '1';
+                    document.getElementById('tl-filter-form').submit();
+                });
             });
+            document.querySelectorAll('[data-bs-toggle="tooltip"]').forEach(el => new bootstrap.Tooltip(el));
         });
     </script>
 </body>

@@ -2,6 +2,12 @@
 require_once __DIR__ . "/../../bootstrap.php";
 include("../../util/login_util.php");
 
+// Every export here needs a logged-in user
+if (!isLoggedIn("aid")) {
+  http_response_code(401);
+  exit("Your session has expired. Please log in again.");
+}
+
 $today = date("YmdHis");
 
 //FEES EXPORT FUNTION
@@ -15,6 +21,12 @@ header("Expires: 0");
 if ($export_type == "donation") {
   donation_export();
 } else if ($export_type == "student") {
+  // The student export moved to student_export.php (field choice + Access Panel); keep this one for people with that access only
+  require_once __DIR__ . '/config/menu_config.php';
+  if (!MenuConfig::canAccessPage('student_export.php')) {
+    http_response_code(403);
+    exit("You don't have access to export student data.");
+  }
   student_export();
 } else if ($export_type == "gps") {
   gps_export();

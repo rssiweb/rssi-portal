@@ -237,72 +237,6 @@ if ($ticket_id) {
     }
 }
 
-// Fetch all assignment history from the support_ticket_assignment table
-$assignment_results = pg_query_params($con, "
-WITH assignment_status AS (
-    SELECT 
-        sta.ticket_id,
-        sta.assigned_to,
-        rm.fullname AS assigned_to_name,
-        sta.assigned_by,
-        sta.timestamp AS assigned_timestamp,
-        sts.status,
-        sts.updated_by,
-        sts.timestamp AS status_timestamp,
-        ABS(EXTRACT(EPOCH FROM (sts.timestamp - sta.timestamp))) AS time_diff
-    FROM 
-        support_ticket_assignment sta
-        LEFT JOIN 
-    rssimyaccount_members rm ON sta.assigned_to = rm.associatenumber -- Join to get assigned_to_name
-    LEFT JOIN 
-        support_ticket_status sts ON sta.ticket_id = sts.ticket_id
-        AND sts.timestamp >= sta.timestamp - INTERVAL '1 second'
-        AND sts.timestamp <= sta.timestamp + INTERVAL '1 second'
-    WHERE 
-        sta.ticket_id = $1
-),
-closest_status AS (
-    SELECT 
-        ticket_id,
-        assigned_to,
-        assigned_by,
-        assigned_timestamp,
-        status,
-        updated_by, -- Include updated_by here
-        status_timestamp,
-        assigned_to_name,
-        ROW_NUMBER() OVER (
-            PARTITION BY ticket_id, assigned_to, assigned_by, assigned_timestamp
-            ORDER BY time_diff ASC
-        ) AS rn
-    FROM 
-        assignment_status
-)
-SELECT 
-    sta.assigned_to,
-    cs.status,
-    cs.status_timestamp AS formatted_status_timestamp,
-    cs.assigned_to_name,
-    cs.updated_by -- Make sure updated_by is included in the final select
-FROM 
-    support_ticket_assignment sta
-LEFT JOIN 
-    closest_status cs ON sta.ticket_id = cs.ticket_id
-    AND sta.assigned_to = cs.assigned_to
-    AND sta.assigned_by = cs.assigned_by
-    AND sta.timestamp = cs.assigned_timestamp
-    AND cs.rn = 1
-WHERE 
-    sta.ticket_id = $1
-ORDER BY 
-    sta.timestamp DESC;
-", array($ticket_id));
-
-$assignments = [];
-if ($assignment_results) {
-    $assignments = pg_fetch_all($assignment_results);
-}
-
 // Assuming $con is your PostgreSQL connection resource
 // and $ticket['raised_for'] contains the JSON-encoded IDs
 
@@ -396,20 +330,128 @@ if (isset($_POST['category_update'])) {
 }
 ?>
 <?php
-if (!function_exists('makeClickableLinks')) {
-    function makeClickableLinks($text)
+/* ======================= Activity timeline (comments + status + assignment history) ======================= */
+if (!function_exists('tk_text')) {
+    /** Escaped text with clickable links and line breaks (comments, description) */
+    function tk_text($text)
     {
-        // Regular expression to identify URLs in the text
-        $text = preg_replace(
-            '~(https?://[^\s]+)~i', // Match URLs starting with http or https
-            '<a href="$1" target="_blank">$1</a>', // Replace with anchor tag
-            $text
-        );
-        return $text;
+        $safe = htmlspecialchars((string)$text, ENT_QUOTES, 'UTF-8');
+        $safe = preg_replace('~(https?://[^\s<]+)~i', '<a href="$1" target="_blank" rel="noopener">$1</a>', $safe);
+        return nl2br($safe);
+    }
+    function tk_initials($name)
+    {
+        $parts = preg_split('/\s+/', trim((string)$name));
+        $i = '';
+        foreach ($parts as $p) if ($p !== '') $i .= mb_strtoupper(mb_substr($p, 0, 1));
+        return mb_substr($i, 0, 2) ?: '?';
+    }
+    function tk_color($seed)
+    {
+        $h = hexdec(substr(md5((string)$seed), 0, 2)) * 360 / 255;
+        return sprintf('hsl(%d,55%%,45%%)', (int)$h);
+    }
+    /** Round photo, or coloured initials when there is no photo / it fails to load */
+    function tk_avatar($name, $photo, $seed, $size = 34)
+    {
+        $style = 'width:' . $size . 'px;height:' . $size . 'px;font-size:' . round($size * .36) . 'px;background:' . tk_color($seed);
+        $out = '<span class="tk-av" style="' . $style . '">' . htmlspecialchars(tk_initials($name), ENT_QUOTES, 'UTF-8');
+        if (!empty($photo)) $out .= '<img src="' . htmlspecialchars($photo, ENT_QUOTES, 'UTF-8') . '" alt="" loading="lazy" onerror="this.remove()">';
+        return $out . '</span>';
+    }
+    function tk_ago($ts)
+    {
+        $d = time() - $ts;
+        if ($d < 60) return 'just now';
+        if ($d < 3600) return floor($d / 60) . ' min ago';
+        if ($d < 86400) return floor($d / 3600) . ' hour' . (floor($d / 3600) == 1 ? '' : 's') . ' ago';
+        if ($d < 172800) return 'Yesterday, ' . date('g:i A', $ts);
+        if ($d < 7 * 86400) return floor($d / 86400) . ' days ago';
+        return date('d M Y, g:i A', $ts);
+    }
+    function tk_duration($secs)
+    {
+        $secs = max(0, (int)$secs);
+        $d = intdiv($secs, 86400);
+        $h = intdiv($secs % 86400, 3600);
+        $m = intdiv($secs % 3600, 60);
+        if ($d > 0) return $d . 'd ' . $h . 'h';
+        if ($h > 0) return $h . 'h ' . $m . 'm';
+        return $m . 'm';
+    }
+    function tk_status_class($s)
+    {
+        return ['In Progress' => 'prog', 'Resolved' => 'res', 'Closed' => 'cl'][$s] ?? 'new';
     }
 }
-?>
 
+$events = [];
+$currentStatus = $latest_status !== '' ? $latest_status : 'Open';
+$assignee = null;
+$assignedSince = null;
+$statusSince = null;
+$lastUpdate = null;
+$categoryList = [];
+if ($ticket) {
+    $createdTs = strtotime($ticket['timestamp']);
+    $lastUpdate = $createdTs;
+    $events[] = ['type' => 'created', 'ts' => $createdTs, 'by' => $ticket['raised_by_name'] ?: $ticket['raised_by']];
+
+    // status changes (each row compared with the one before; a new ticket starts as Open)
+    $sr = pg_query_params($con, "SELECT s.status, s.updated_by, s.timestamp, m.fullname
+        FROM support_ticket_status s LEFT JOIN rssimyaccount_members m ON m.associatenumber = s.updated_by
+        WHERE s.ticket_id = $1 ORDER BY s.timestamp ASC", [$ticket_id]);
+    $prev = 'Open';
+    if ($sr) while ($s = pg_fetch_assoc($sr)) {
+        $ts = strtotime($s['timestamp']);
+        $lastUpdate = max($lastUpdate, $ts);
+        if ($s['status'] !== $prev) {
+            $events[] = ['type' => 'status', 'ts' => $ts, 'by' => $s['fullname'] ?: $s['updated_by'], 'from' => $prev, 'to' => $s['status']];
+            $statusSince = $ts;
+        }
+        $prev = $s['status'];
+    }
+
+    // assignments (only when the assignee actually changes)
+    $ar = pg_query_params($con, "SELECT a.assigned_to, a.assigned_by, a.timestamp, t.fullname AS to_name, t.photo AS to_photo, b.fullname AS by_name
+        FROM support_ticket_assignment a
+        LEFT JOIN rssimyaccount_members t ON t.associatenumber = a.assigned_to
+        LEFT JOIN rssimyaccount_members b ON b.associatenumber = a.assigned_by
+        WHERE a.ticket_id = $1 ORDER BY a.timestamp ASC", [$ticket_id]);
+    $prevA = null;
+    if ($ar) while ($a = pg_fetch_assoc($ar)) {
+        $ts = strtotime($a['timestamp']);
+        $lastUpdate = max($lastUpdate, $ts);
+        if ($a['assigned_to'] !== $prevA) {
+            $events[] = ['type' => 'assign', 'ts' => $ts, 'by' => $a['by_name'] ?: $a['assigned_by'], 'to' => $a['to_name'] ?: $a['assigned_to'],
+                'to_id' => $a['assigned_to'], 'to_photo' => $a['to_photo'], 'reassign' => $prevA !== null];
+            $assignedSince = $ts;
+            $assignee = ['id' => $a['assigned_to'], 'name' => $a['to_name'] ?: $a['assigned_to'], 'photo' => $a['to_photo']];
+        }
+        $prevA = $a['assigned_to'];
+    }
+
+    foreach ($comments ?: [] as $c) {
+        $ts = strtotime($c['timestamp']);
+        $lastUpdate = max($lastUpdate, $ts);
+        $events[] = ['type' => 'comment', 'ts' => $ts, 'c' => $c];
+    }
+    usort($events, fn($x, $y) => $y['ts'] <=> $x['ts']);
+
+    $cat = json_decode((string)$ticket['category'], true);
+    $categoryList = is_array($cat) ? array_values(array_filter($cat, 'strlen')) : array_filter([trim((string)$ticket['category'])], 'strlen');
+}
+$isDone = in_array($currentStatus, ['Resolved', 'Closed'], true);
+$commentCount = count(array_filter($events, fn($e) => $e['type'] === 'comment'));
+$historyCount = count($events) - $commentCount;
+$flow = ['Open', 'In Progress', 'Resolved', 'Closed'];
+$flowIdx = array_search($currentStatus, $flow, true);
+if ($flowIdx === false) $flowIdx = 0;
+$h = fn($v) => htmlspecialchars((string)$v, ENT_QUOTES, 'UTF-8');
+// create_ticket.php stores the subject and description HTML-escaped: decode once so they are not shown as &#039; etc.
+$tkSubject = $ticket ? html_entity_decode((string)$ticket['short_description'], ENT_QUOTES, 'UTF-8') : '';
+$tkDesc = $ticket ? html_entity_decode((string)$ticket['long_description'], ENT_QUOTES, 'UTF-8') : '';
+?>
 <!DOCTYPE html>
 <html lang="en">
 
@@ -428,7 +470,7 @@ if (!function_exists('makeClickableLinks')) {
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <?php include 'includes/meta.php' ?>
-    
+
     <!-- Favicons -->
     <link href="../img/favicon.ico" rel="icon">
     <!-- Vendor CSS Files -->
@@ -438,14 +480,98 @@ if (!function_exists('makeClickableLinks')) {
     <link href="../assets_new/css/style.css?v=1.1.0" rel="stylesheet">
     <!-- Include jQuery -->
     <script src="https://code.jquery.com/jquery-3.7.1.min.js"></script>
-    <style>
-        .hidden-record {
-            display: none;
-        }
-    </style>
     <link href="https://cdn.jsdelivr.net/npm/select2@4.0.13/dist/css/select2.min.css" rel="stylesheet" />
     <!-- Include Select2 JS -->
     <script src="https://cdn.jsdelivr.net/npm/select2@4.0.13/dist/js/select2.min.js"></script>
+    <style>
+        :root { --tk-blue: #0052cc; --tk-text: #172b4d; --tk-sub: #5e6c84; --tk-line: #ebecf0; --tk-border: #dfe1e6; }
+        .tk { color: var(--tk-text); }
+        .tk-top { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+        .tk-find { position: relative; display: flex; align-items: center; width: 260px; height: 36px; background: #fff; border: 1px solid var(--tk-border); border-radius: 999px; padding: 0 10px 0 34px; transition: all .15s; box-shadow: 0 1px 2px rgba(9, 30, 66, .06); }
+        .tk-find:focus-within { border-color: #4c9aff; box-shadow: 0 0 0 3px #deebff; width: 300px; }
+        .tk-find > i { position: absolute; left: 13px; color: #7a869a; font-size: 14px; }
+        .tk-find input { border: 0; outline: 0; background: transparent; flex: 1; min-width: 0; font-size: 13.5px; color: var(--tk-text); }
+        .tk-find kbd { background: #f4f5f7; color: #7a869a; border: 1px solid var(--tk-border); border-radius: 4px; font-size: 10.5px; padding: 1px 5px; box-shadow: none; opacity: 0; transition: opacity .15s; }
+        .tk-find:focus-within kbd { opacity: 1; }
+        .tk-link { font-size: 13px; font-weight: 600; color: var(--tk-sub); text-decoration: none; }
+        .tk-link:hover { color: var(--tk-blue); }
+        .tk-new { border-radius: 8px; font-weight: 600; }
+        .tk-card { background: #fff; border-radius: 12px; box-shadow: 0 1px 2px rgba(9, 30, 66, .12); }
+        .tk-head { padding: 20px 24px 14px; }
+        .tk-key { display: flex; gap: 8px; align-items: center; font-size: 13px; color: var(--tk-sub); flex-wrap: wrap; }
+        .tk-key .ic { width: 20px; height: 20px; border-radius: 5px; background: #e5493a; color: #fff; display: inline-flex; align-items: center; justify-content: center; font-size: 12px; }
+        .tk-title { font-size: 24px; font-weight: 600; margin: 8px 0 12px; display: flex; gap: 10px; align-items: flex-start; word-break: break-word; }
+        .tk-pen { color: #97a0af; font-size: 15px; cursor: pointer; margin-top: 7px; }
+        .tk-pen:hover { color: var(--tk-blue); }
+        .tk-update { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; background: #f7f8fa; border: 1px solid var(--tk-line); border-radius: 10px; padding: 8px 10px; }
+        .tk-update .lbl { font-size: 12px; color: var(--tk-sub); font-weight: 600; }
+        .tk-update .form-select { width: auto; min-width: 150px; }
+        .tk-sec { padding: 4px 24px 22px; }
+        .tk-sec h3 { font-size: 12px; text-transform: uppercase; letter-spacing: .05em; color: var(--tk-sub); margin: 16px 0 8px; font-weight: 700; }
+        .tk-desc { line-height: 1.6; color: #253858; position: relative; word-break: break-word; }
+        .tk-file { display: inline-flex; gap: 8px; align-items: center; border: 1px solid var(--tk-border); border-radius: 8px; padding: 7px 12px; margin-top: 10px; font-size: 13px; color: var(--tk-text); text-decoration: none; }
+        .tk-file i { color: #de350b; font-size: 17px; }
+        .tk-file:hover { background: #f4f5f7; color: var(--tk-blue); }
+        .tk-tabs { display: flex; gap: 4px; border-bottom: 2px solid var(--tk-line); margin: 4px 0 16px; }
+        .tk-tabs a { padding: 7px 12px; font-size: 13px; font-weight: 600; color: var(--tk-sub); text-decoration: none; margin-bottom: -2px; border-bottom: 2px solid transparent; }
+        .tk-tabs a.on { color: var(--tk-blue); border-bottom-color: var(--tk-blue); }
+        .tk-av { position: relative; display: inline-flex; align-items: center; justify-content: center; border-radius: 50%; color: #fff; font-weight: 700; flex-shrink: 0; overflow: hidden; }
+        .tk-av img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+        .tk-composer { display: flex; gap: 10px; margin-bottom: 20px; }
+        .tk-composer textarea { border-radius: 8px; }
+        .tk-composer .tools { display: flex; flex-wrap: wrap; gap: 8px; justify-content: space-between; align-items: center; margin-top: 8px; font-size: 12px; color: #7a869a; }
+        .tk-tl { position: relative; }
+        .tk-tl::before { content: ""; position: absolute; left: 16px; top: 8px; bottom: 8px; width: 2px; background: var(--tk-line); }
+        .tk-ev { position: relative; display: flex; gap: 12px; margin-bottom: 16px; }
+        .tk-ev > .tk-av, .tk-dot { z-index: 1; }
+        .tk-dot { width: 34px; height: 34px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; background: #fff; border: 2px solid var(--tk-border); color: var(--tk-sub); flex-shrink: 0; font-size: 15px; }
+        .tk-dot.st { border-color: #4c9aff; color: var(--tk-blue); background: #deebff; }
+        .tk-dot.as { border-color: #79e2f2; color: #00a3bf; background: #e6fcff; }
+        .tk-dot.ok { border-color: #57d9a3; color: #00875a; background: #e3fcef; }
+        .tk-ev .body { flex: 1; min-width: 0; padding-top: 6px; }
+        .tk-ev .who { font-size: 13.5px; }
+        .tk-ev .who b { font-weight: 600; }
+        .tk-ev .when { color: #7a869a; font-size: 12px; margin-left: 6px; white-space: nowrap; }
+        .tk-ev.comment .body { padding-top: 2px; }
+        .tk-bubble { margin-top: 6px; background: #fff; border: 1px solid var(--tk-border); border-radius: 10px; padding: 10px 13px; line-height: 1.55; word-break: break-word; }
+        .tk-meta { font-size: 12px; margin-top: 4px; }
+        .tk-meta a { color: var(--tk-sub); margin-right: 12px; text-decoration: none; cursor: pointer; }
+        .tk-meta a:hover { color: var(--tk-blue); }
+        .tk-meta a.del:hover { color: #de350b; }
+        .tk-loz { display: inline-block; font-size: 11px; font-weight: 700; text-transform: uppercase; border-radius: 3px; padding: 1px 6px; vertical-align: 1px; }
+        .tk-loz.new { background: #dfe1e6; color: #42526e; }
+        .tk-loz.prog { background: #deebff; color: #0747a6; }
+        .tk-loz.res { background: #e3fcef; color: #006644; }
+        .tk-loz.cl { background: #dfe1e6; color: #42526e; }
+        .tk-arrow { color: #97a0af; margin: 0 4px; }
+        .tk-side .block { padding: 16px 18px; border-bottom: 1px solid var(--tk-line); }
+        .tk-side .block:last-child { border-bottom: 0; }
+        .tk-side h4 { margin: 0 0 12px; font-size: 12px; text-transform: uppercase; letter-spacing: .05em; color: var(--tk-sub); font-weight: 700; display: flex; justify-content: space-between; align-items: center; }
+        .tk-side h4 a { text-transform: none; letter-spacing: 0; font-weight: 600; font-size: 12px; }
+        .tk-row { display: grid; grid-template-columns: 110px 1fr; gap: 8px; padding: 6px 0; font-size: 13px; align-items: start; }
+        .tk-row .k { color: var(--tk-sub); }
+        .tk-row .v { word-break: break-word; }
+        .tk-person { display: inline-flex; align-items: center; gap: 8px; }
+        .tk-chip { display: inline-block; background: #f4f5f7; border: 1px solid var(--tk-border); border-radius: 4px; padding: 1px 7px; font-size: 12px; margin: 0 4px 4px 0; }
+        .tk-sev-High, .tk-sev-Critical { color: #de350b; font-weight: 600; }
+        .tk-sev-Medium { color: #ff8b00; font-weight: 600; }
+        .tk-sev-Low { color: #00875a; font-weight: 600; }
+        .tk-flow { display: flex; }
+        .tk-flow .s { flex: 1; text-align: center; font-size: 11px; color: #7a869a; position: relative; }
+        .tk-flow .s .c { width: 24px; height: 24px; border-radius: 50%; margin: 0 auto 5px; background: var(--tk-border); color: #fff; display: flex; align-items: center; justify-content: center; font-size: 12px; position: relative; z-index: 1; }
+        .tk-flow .s.done .c { background: #00875a; }
+        .tk-flow .s.now .c { background: var(--tk-blue); box-shadow: 0 0 0 4px #deebff; }
+        .tk-flow .s.now { color: var(--tk-blue); font-weight: 700; }
+        .tk-flow .s:not(:last-child)::after { content: ""; position: absolute; top: 12px; left: 50%; width: 100%; height: 2px; background: var(--tk-border); }
+        .tk-flow .s.done:not(:last-child)::after { background: #00875a; }
+        .tk-count { display: flex; gap: 10px; margin-top: 10px; }
+        .tk-count div { flex: 1; background: #f4f5f7; border-radius: 8px; padding: 8px 10px; }
+        .tk-count b { display: block; font-size: 17px; }
+        .tk-count span { font-size: 11px; color: var(--tk-sub); }
+        .tk-empty { text-align: center; padding: 60px 20px; color: var(--tk-sub); }
+        .tk-empty i { font-size: 40px; color: #c1c7d0; }
+        @media (min-width: 992px) { .tk-side { position: sticky; top: 80px; } }
+    </style>
 </head>
 
 <body>
@@ -453,417 +579,266 @@ if (!function_exists('makeClickableLinks')) {
     <?php include 'inactive_session_expire_check.php'; ?>
     <main id="main" class="main">
 
-        <div class="pagetitle">
-            <h1><?php echo getPageTitle(); ?></h1>
-            <?php echo generateDynamicBreadcrumb(); ?>
-        </div><!-- End Page Title -->
+        <div class="pagetitle d-flex flex-wrap align-items-center gap-3">
+            <div>
+                <h1><?php echo getPageTitle(); ?></h1>
+                <?php echo generateDynamicBreadcrumb(); ?>
+            </div>
+            <div class="tk-top ms-auto">
+                <form method="GET" class="tk-find" role="search">
+                    <i class="bi bi-search"></i>
+                    <input type="text" name="ticket_id" placeholder="Go to ticket ID" value="" aria-label="Go to ticket ID" required>
+                    <kbd>Enter</kbd>
+                </form>
+                <a href="ticket_log.php" class="tk-link"><i class="bi bi-list-ul"></i> All tickets</a>
+                <a href="create_ticket.php" class="btn btn-primary btn-sm tk-new"><i class="bi bi-plus-lg"></i> Create</a>
+            </div>
+        </div>
 
-        <section class="section dashboard">
-            <div class="row">
+        <section class="section tk">
+            <?php if (!$ticket_id): ?>
+                <div class="tk-card tk-empty"><i class="bi bi-ticket-perforated"></i>
+                    <div class="mt-2">Enter a ticket ID above to open the ticket.</div>
+                </div>
+            <?php elseif (!$ticket): ?>
+                <div class="tk-card tk-empty"><i class="bi bi-search"></i>
+                    <div class="mt-2">We could not find ticket <b><?= $h($ticket_id) ?></b>. It may not exist, or you may not have access to it.</div>
+                </div>
+            <?php else: ?>
+                <div class="row g-4">
+                    <!-- ================= Main ================= -->
+                    <div class="col-lg-8">
+                        <div class="tk-card">
+                            <div class="tk-head">
+                                <div class="tk-key">
+                                    <span class="ic"><i class="bi bi-ticket-detailed"></i></span>
+                                    <span><?= $h($ticket['ticket_id']) ?></span> &middot;
+                                    <span>Raised <?= $h(tk_ago($createdTs)) ?> by <?= $h($ticket['raised_by_name']) ?></span>
+                                    <span class="tk-loz <?= tk_status_class($currentStatus) ?> ms-1"><?= $h($currentStatus) ?></span>
+                                </div>
 
-                <!-- Ticket Details and Commenting -->
-                <div class="col-12">
-                    <div class="card">
+                                <!-- Subject (editable by the person who raised it) -->
+                                <div class="tk-title">
+                                    <span id="subject-text"><?= $h($tkSubject) ?></span>
+                                    <?php if ($ticket['raised_by'] == $associatenumber): ?>
+                                        <i class="bi bi-pencil tk-pen" id="edit-subject" title="Edit subject"></i>
+                                    <?php endif; ?>
+                                </div>
+                                <div id="subject-edit-container" class="d-none mb-3">
+                                    <form id="subject-form" method="POST" action="payment-api.php" class="d-flex gap-2">
+                                        <input type="hidden" name="form-type" value="short_description">
+                                        <input type="hidden" name="ticket_id" value="<?= $h($ticket['ticket_id']) ?>">
+                                        <input type="text" id="subject-input" class="form-control" name="value" value="<?= $h($tkSubject) ?>">
+                                        <button type="submit" id="save-subject" class="btn btn-primary btn-sm">Save</button>
+                                        <button type="button" class="btn btn-light btn-sm" data-cancel="subject">Cancel</button>
+                                    </form>
+                                </div>
 
-                        <div class="card-body">
+                                <!-- Assign + status (same form as before) -->
+                                <form method="POST" class="tk-update">
+                                    <span class="lbl"><i class="bi bi-person-plus"></i> Assignee</span>
+                                    <select id="assigned_to" name="assigned_to" class="form-select form-select-sm" required>
+                                        <option value="">Clear Selection</option>
+                                        <?php if ($assignee): ?>
+                                            <option value="<?= $h($assignee['id']) ?>" selected><?= $h($assignee['name']) ?> (<?= $h($assignee['id']) ?>)</option>
+                                        <?php endif; ?>
+                                    </select>
+                                    <span class="lbl ms-1"><i class="bi bi-arrow-repeat"></i> Status</span>
+                                    <select id="status" name="status" class="form-select form-select-sm" required>
+                                        <option disabled <?= $latest_status === '' ? 'selected' : '' ?>>Select Status</option>
+                                        <?php foreach (['In Progress', 'Resolved', 'Closed'] as $st): ?>
+                                            <option value="<?= $st ?>" <?= $latest_status === $st ? 'selected' : '' ?>><?= $st ?></option>
+                                        <?php endforeach; ?>
+                                    </select>
+                                    <button type="submit" class="btn btn-primary btn-sm ms-auto"><i class="bi bi-check2"></i> Update</button>
+                                </form>
+                            </div>
 
-                            <div class="container my-5">
-                                <!-- Ticket ID Form -->
-                                <form method="GET" class="mb-4">
-                                    <div class="mb-3">
-                                        <label for="ticket_id" class="form-label">Enter Ticket ID</label>
-                                        <input type="text" class="form-control" id="ticket_id" name="ticket_id" placeholder="Enter Ticket ID" value="<?php echo htmlspecialchars($ticket_id); ?>" required>
+                            <div class="tk-sec">
+                                <h3>Description</h3>
+                                <div class="tk-desc" id="description-container">
+                                    <div id="description-text"><?= tk_text($tkDesc) ?>
+                                        <?php if ($ticket['raised_by'] == $associatenumber): ?>
+                                            <i class="bi bi-pencil tk-pen ms-1" id="edit-description" title="Edit description"></i>
+                                        <?php endif; ?>
                                     </div>
-                                    <button type="submit" class="btn btn-primary">View Ticket</button>
+                                    <div id="description-edit-container" class="d-none">
+                                        <form id="description-form" method="POST" action="payment-api.php">
+                                            <input type="hidden" name="form-type" value="long_description">
+                                            <input type="hidden" name="ticket_id" value="<?= $h($ticket['ticket_id']) ?>">
+                                            <textarea id="description-input" class="form-control mb-2" rows="4" name="value"><?= $h($tkDesc) ?></textarea>
+                                            <button type="submit" id="save-description" class="btn btn-primary btn-sm">Save</button>
+                                            <button type="button" class="btn btn-light btn-sm" data-cancel="description">Cancel</button>
+                                        </form>
+                                    </div>
+                                </div>
+                                <?php if (!empty($ticket['upload_file'])): ?>
+                                    <a class="tk-file" href="<?= $h($ticket['upload_file']) ?>" target="_blank" rel="noopener"><i class="bi bi-paperclip"></i> View attachment</a>
+                                <?php endif; ?>
+
+                                <h3 style="margin-top:26px">Activity</h3>
+                                <div class="tk-tabs" role="tablist">
+                                    <a href="#" class="on" data-tk-filter="all">All</a>
+                                    <a href="#" data-tk-filter="comment">Comments (<?= $commentCount ?>)</a>
+                                    <a href="#" data-tk-filter="history">History (<?= $historyCount ?>)</a>
+                                </div>
+
+                                <!-- Add comment -->
+                                <form method="POST" enctype="multipart/form-data" class="tk-composer" id="tk-comment-form">
+                                    <?= tk_avatar($fullname ?? '', $photo ?? '', $associatenumber, 34) ?>
+                                    <div class="flex-grow-1">
+                                        <textarea class="form-control" id="comment" name="comment" rows="2" placeholder="Add a comment…" required></textarea>
+                                        <div class="tools">
+                                            <label class="mb-0" style="cursor:pointer"><i class="bi bi-paperclip"></i> <span id="tk-file-name">Attach a file</span>
+                                                <input type="file" id="attachment" name="attachment" class="d-none"></label>
+                                            <span class="d-flex align-items-center gap-2"><span class="d-none d-md-inline">Ctrl + Enter to post</span>
+                                                <button type="submit" class="btn btn-primary btn-sm" id="tk-post">Post comment</button></span>
+                                        </div>
+                                    </div>
                                 </form>
 
-                                <?php if ($ticket): ?>
-                                    <!-- Display Ticket Information -->
-                                    <div class="card mb-4">
-                                        <div class="card-header d-flex justify-content-between align-items-center">
-                                            <span>Ticket Details</span>
-                                            <!-- Form to update Assigned To and Status -->
-                                            <form method="POST" class="d-flex">
-                                                <!-- Assigned To -->
-                                                <div class="me-2">
-                                                    <select id="assigned_to" name="assigned_to" class="form-select" required>
-                                                        <option value="">Clear Selection</option>
-                                                        <?php if (!empty($ticket['assigned_to'])):
-                                                            // Fetch the specific assigned person's details
-                                                            $assigned_query = "SELECT associatenumber as id, fullname 
-                                                            FROM rssimyaccount_members 
-                                                            WHERE associatenumber = $1";
-                                                            $assigned_result = pg_query_params($con, $assigned_query, array($ticket['assigned_to']));
-                                                            if ($assigned_result && pg_num_rows($assigned_result) > 0):
-                                                                $assigned_person = pg_fetch_assoc($assigned_result);
-                                                        ?>
-                                                                <option value="<?php echo htmlspecialchars($assigned_person['id']); ?>" selected>
-                                                                    <?php echo htmlspecialchars($assigned_person['fullname']); ?> (<?php echo htmlspecialchars($assigned_person['id']); ?>)
-                                                                </option>
-                                                        <?php endif;
-                                                        endif; ?>
-                                                    </select>
-                                                </div>
-
-                                                <!-- Status -->
-                                                <div class="me-2">
-                                                    <select id="status" name="status" class="form-select" required>
-                                                        <option disabled>Select Status</option>
-                                                        <option value="In Progress" <?php echo $latest_status === 'In Progress' ? 'selected' : ''; ?>>In Progress</option>
-                                                        <option value="Resolved" <?php echo $latest_status === 'Resolved' ? 'selected' : ''; ?>>Resolved</option>
-                                                        <option value="Closed" <?php echo $latest_status === 'Closed' ? 'selected' : ''; ?>>Closed</option>
-                                                    </select>
-                                                </div>
-
-                                                <!-- Update Button -->
-                                                <button type="submit" class="btn btn-primary">Update</button>
-                                            </form>
-                                        </div>
-
-                                        <div class="card-body mt-2">
-                                            <div class="card-body mt-2">
-                                                <div class="row">
-                                                    <!-- Main Content (Left) -->
-                                                    <div class="col-md-8">
-                                                        <div class="row mb-4">
-                                                            <!-- Ticket Raiser Information -->
-                                                            <div class="col-md-12">
-                                                                <div class="d-flex justify-content-between align-items-start mb-3">
-                                                                    <div class="d-flex align-items-center">
-                                                                        <!-- Profile Image -->
-                                                                        <div class="me-3">
-                                                                            <img src="<?php echo htmlspecialchars($ticket['raised_by_photo']); ?>" alt="Profile Image" class="rounded-circle" style="width: 60px; height: 60px; object-fit: cover;">
-                                                                        </div>
-                                                                        <!-- Name and Timestamp -->
-                                                                        <div>
-                                                                            <h6 class="mb-1"><?php echo htmlspecialchars($ticket['raised_by_name']); ?></h6>
-                                                                            <p class="text-muted mb-0"><?php echo htmlspecialchars((new DateTime($ticket['timestamp']))->format('d/m/Y h:i A')); ?></p>
-                                                                        </div>
-                                                                    </div>
-                                                                    <!-- Tags -->
-                                                                    <div class="d-flex align-items-center flex-wrap">
-                                                                        <span class="badge bg-light text-dark border me-2">
-                                                                            <?php echo htmlspecialchars($ticket['action']); ?>
-                                                                        </span>
-                                                                        <span class="badge bg-light text-dark border">
-                                                                            <?php echo htmlspecialchars($ticket['severity']); ?>
-                                                                        </span>
-                                                                    </div>
+                                <div class="tk-tl" id="tk-timeline">
+                                    <?php foreach ($events as $e): ?>
+                                        <?php if ($e['type'] === 'comment'): $c = $e['c']; ?>
+                                            <div class="tk-ev comment" data-kind="comment" id="comment-<?= (int)$c['comment_id'] ?>">
+                                                <?= tk_avatar($c['commenter_name'], $c['commenter_photo'] ?? '', $c['commented_by'], 34) ?>
+                                                <div class="body">
+                                                    <div class="who"><b><?= $h($c['commenter_name'] ?: $c['commented_by']) ?></b>
+                                                        <span class="when" title="<?= $h(date('d/m/Y h:i A', $e['ts'])) ?>"><?= $h(tk_ago($e['ts'])) ?><?= in_array($c['edit_flag'], [true, 't', 'true', '1', 1], true) ? ' · edited' : '' ?></span></div>
+                                                    <div class="tk-bubble">
+                                                        <div id="comment-text-<?= (int)$c['comment_id'] ?>"><?= tk_text($c['comment']) ?></div>
+                                                        <?php if (!empty($c['attachment'])): ?>
+                                                            <a class="tk-file" href="<?= $h($c['attachment']) ?>" target="_blank" rel="noopener"><i class="bi bi-file-earmark"></i> <?= $h($c['attachment_name'] ?: 'Attachment') ?></a>
+                                                        <?php endif; ?>
+                                                        <?php if ($c['commented_by'] == $associatenumber): ?>
+                                                            <form id="comment-edit-form-<?= (int)$c['comment_id'] ?>" method="POST" action="payment-api.php">
+                                                                <input type="hidden" name="form-type" value="comment_edit">
+                                                                <input type="hidden" name="comment_id" value="<?= (int)$c['comment_id'] ?>">
+                                                                <div id="edit-container-<?= (int)$c['comment_id'] ?>" class="d-none">
+                                                                    <textarea class="form-control" id="comment-input-<?= (int)$c['comment_id'] ?>" name="comment"><?= $h(trim($c['comment'])) ?></textarea>
+                                                                    <button type="button" class="btn btn-sm btn-primary mt-2" onclick="saveCommentEdit(<?= (int)$c['comment_id'] ?>)">Save</button>
+                                                                    <button type="button" class="btn btn-sm btn-light mt-2" onclick="cancelEdit(<?= (int)$c['comment_id'] ?>)">Cancel</button>
                                                                 </div>
-                                                            </div>
-                                                        </div>
-                                                        <div class="row mb-4">
-                                                            <div class="mb-3 d-flex align-items-start" id="subject-container">
-                                                                <!-- Subject Text with Pencil Icon -->
-
-                                                                <h4 class="fw-bold mb-0" id="subject-text">
-                                                                    <?php echo $ticket['short_description']; ?>
-                                                                </h4>
-
-                                                                <!-- Edit Pencil Icon (Visible only to the raised_by user) -->
-                                                                <?php if ($ticket['raised_by'] == $associatenumber): ?>
-                                                                    <i class="bi bi-pencil edit-icon ms-2" id="edit-subject" style="cursor: pointer;"
-                                                                        onclick="editSubject()" title="Edit Subject"></i>
-                                                                <?php endif; ?>
-
-
-                                                                <!-- Editable Input - Hidden by default -->
-                                                                <div id="subject-edit-container" class="d-none mt-2 w-100">
-                                                                    <form id="subject-form" method="POST" action="payment-api.php">
-                                                                        <input type="hidden" name="form-type" value="short_description">
-                                                                        <input type="hidden" name="ticket_id" value="<?php echo $ticket['ticket_id']; ?>">
-                                                                        <input type="text" id="subject-input" class="form-control mb-2" name="value"
-                                                                            value="<?php echo $ticket['short_description']; ?>">
-                                                                        <!-- Submit Button to Save -->
-                                                                        <div class="d-flex">
-                                                                            <button type="submit" id="save-subject" class="btn">
-                                                                                <i class="bi bi-save save-icon"></i>
-                                                                            </button>
-                                                                        </div>
-                                                                    </form>
-                                                                </div>
-                                                            </div>
-
-                                                            <script>
-                                                                // Function to toggle between the subject text and editable input
-                                                                function editSubject() {
-                                                                    // Hide the text and show the input field
-                                                                    document.getElementById('subject-text').classList.add('d-none');
-                                                                    document.getElementById('edit-subject').classList.add('d-none');
-                                                                    document.getElementById('subject-edit-container').classList.remove('d-none');
-                                                                }
-                                                            </script>
-
-                                                            <div class="mb-3 align-items-start position-relative" id="description-container">
-                                                                <!-- Description Text -->
-                                                                <p class="mb-0 flex-grow-1" id="description-text">
-                                                                    <?php echo nl2br(makeClickableLinks($ticket['long_description'])); ?>
-                                                                </p>
-
-                                                                <!-- Edit Pencil Icon (Only visible if the user is allowed to edit) -->
-                                                                <?php if ($ticket['raised_by'] == $associatenumber): ?>
-                                                                    <i class="bi bi-pencil edit-icon position-absolute" id="edit-description" style="cursor: pointer; top: 0; right: 10px;" onclick="editDescription()" title="Edit Description"></i>
-                                                                <?php endif; ?>
-
-                                                                <!-- Editable Textarea - Hidden by default -->
-                                                                <div id="description-edit-container" class="d-none mt-2 w-100">
-                                                                    <form id="description-form" method="POST" action="payment-api.php">
-                                                                        <input type="hidden" name="form-type" value="long_description">
-                                                                        <input type="hidden" name="ticket_id" value="<?php echo $ticket['ticket_id']; ?>">
-                                                                        <textarea id="description-input" class="form-control mb-2 w-100" name="value"><?php echo $ticket['long_description']; ?></textarea>
-                                                                        <!-- Submit Button to Save -->
-                                                                        <div class="d-flex justify-content-start">
-                                                                            <button type="submit" id="save-description" class="btn">
-                                                                                <i class="bi bi-save save-icon"></i>
-                                                                            </button>
-                                                                        </div>
-                                                                    </form>
-                                                                </div>
-                                                            </div>
-
-                                                            <script>
-                                                                // Toggle description text and text area visibility
-                                                                function editDescription() {
-                                                                    // Hide the text and show the textarea
-                                                                    document.getElementById('description-text').classList.add('d-none');
-                                                                    document.getElementById('edit-description').classList.add('d-none');
-                                                                    document.getElementById('description-edit-container').classList.remove('d-none');
-                                                                }
-                                                            </script>
-
-
-                                                            <!-- Raised for -->
-                                                            <div class="mb-3">
-                                                                Concerned Individual:
-                                                                <?php if ($members): ?>
-                                                                    <?php foreach ($members as $member): ?>
-                                                                        <p class="mb-0"><?php echo htmlspecialchars($member['name']) . ' (' . htmlspecialchars($member['id']) . ')'; ?></p>
-                                                                    <?php endforeach; ?>
-                                                                <?php else: ?>
-                                                                    <p class="text-muted">No members found.</p>
-                                                                <?php endif; ?>
-                                                            </div>
-
-
-                                                            <!-- Supporting Documents -->
-                                                            <?php if (!empty($ticket['upload_file'])): ?>
-                                                                <div class="mb-3">
-                                                                    <a href="<?php echo htmlspecialchars($ticket['upload_file']); ?>" target="_blank">View Attachment</a>
-                                                                </div>
-                                                            <?php endif; ?>
-
-                                                            <!-- Link to open the category form modal -->
-                                                            <a href="#" data-bs-toggle="modal" data-bs-target="#categoryModal">Update Category</a>
-
-                                                            <!-- Modal for updating category -->
-                                                            <div class="modal fade" id="categoryModal" tabindex="-1" aria-labelledby="categoryModalLabel" aria-hidden="true">
-                                                                <div class="modal-dialog">
-                                                                    <div class="modal-content">
-                                                                        <div class="modal-header">
-                                                                            <h5 class="modal-title" id="categoryModalLabel">Update Category</h5>
-                                                                            <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
-                                                                        </div>
-                                                                        <div class="modal-body">
-                                                                            <form method="POST" id="categoryForm">
-                                                                                <input type="hidden" name="category_update" value="1">
-                                                                                <input type="hidden" name="ticket_id" value="<?php echo htmlspecialchars($ticket_id, ENT_QUOTES, 'UTF-8'); ?>">
-
-                                                                                <!-- Current Action Display -->
-                                                                                <div class="mb-3">
-                                                                                    <label class="form-label">Current Action</label>
-                                                                                    <input type="text" class="form-control" value="<?php echo htmlspecialchars($current_action); ?>" readonly>
-                                                                                    <div class="form-text">Categories are filtered based on the selected action</div>
-                                                                                </div>
-
-                                                                                <!-- Category -->
-                                                                                <div class="mb-3">
-                                                                                    <label for="category" class="form-label">Category</label>
-                                                                                    <select id="category" name="category[]" class="form-control" multiple="multiple" style="width:100%" disabled>
-                                                                                        <option value="">Loading categories...</option>
-                                                                                    </select>
-                                                                                    <!-- Loading indicator below the input field -->
-                                                                                    <div class="d-none mt-2" id="categoryLoading">
-                                                                                        <div class="d-flex align-items-center">
-                                                                                            <div class="spinner-border spinner-border-sm text-secondary me-2" role="status">
-                                                                                                <span class="visually-hidden">Loading...</span>
-                                                                                            </div>
-                                                                                            <span class="small text-muted">Loading categories...</span>
-                                                                                        </div>
-                                                                                    </div>
-                                                                                </div>
-                                                                            </form>
-                                                                        </div>
-                                                                        <div class="modal-footer">
-                                                                            <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Close</button>
-                                                                            <button type="submit" form="categoryForm" class="btn btn-primary" id="updateCategoryBtn" disabled>Update</button>
-                                                                        </div>
-                                                                    </div>
-                                                                </div>
-                                                            </div>
-                                                        </div>
+                                                            </form>
+                                                        <?php endif; ?>
                                                     </div>
-
-                                                    <div class="col-md-4">
-                                                        <h6 class="fw-bold">Workflow</h6>
-                                                        <ul class="list-unstyled" id="workflow-list">
-                                                            <!-- Ticket Raised -->
-                                                            <li class="mb-2">
-                                                                <div class="d-flex justify-content-between">
-                                                                    <span class="text-wrap" style="max-width: 50%; word-wrap: break-word;"><?php echo htmlspecialchars($ticket['raised_by_name']); ?> (Raised)</span>
-                                                                    <span class="text-muted" style="max-width: 50%; text-align: left;"><?php echo htmlspecialchars((new DateTime($ticket['timestamp']))->format('d/m/Y h:i A')); ?></span>
-                                                                </div>
-                                                            </li>
-
-                                                            <!-- Assigned To -->
-                                                            <?php foreach ($assignments as $index => $assignment): ?>
-                                                                <?php if ($index < 5): // Show only the first 5 assignments 
-                                                                ?>
-                                                                    <li class="mb-2">
-                                                                        <div class="d-flex justify-content-between">
-                                                                            <span class="text-wrap" style="max-width: 50%; word-wrap: break-word;"><?php echo htmlspecialchars($assignment['assigned_to_name']); ?>/<?php echo htmlspecialchars($assignment['status']); ?></span>
-                                                                            <span class="text-muted" style="max-width: 50%; text-align: left;"
-                                                                                data-bs-toggle="tooltip"
-                                                                                title="Updated by: <?php echo htmlspecialchars($assignment['updated_by']); ?>">
-                                                                                <?php echo htmlspecialchars((new DateTime($assignment['formatted_status_timestamp']))->format('d/m/Y h:i A')); ?>
-                                                                            </span>
-                                                                        </div>
-                                                                    </li>
-                                                                <?php else: // Hide remaining assignments initially 
-                                                                ?>
-                                                                    <li class="mb-2 hidden-record">
-                                                                        <div class="d-flex justify-content-between">
-                                                                            <span class="text-wrap" style="max-width: 50%; word-wrap: break-word;"><?php echo htmlspecialchars($assignment['assigned_to_name']); ?>/<?php echo htmlspecialchars($assignment['status']); ?></span>
-                                                                            <span class="text-muted" style="max-width: 50%; text-align: left;"
-                                                                                data-bs-toggle="tooltip"
-                                                                                title="Updated by: <?php echo htmlspecialchars($assignment['updated_by']); ?>">
-                                                                                <?php echo htmlspecialchars((new DateTime($assignment['formatted_status_timestamp']))->format('d/m/Y h:i A')); ?>
-                                                                            </span>
-                                                                        </div>
-                                                                    </li>
-                                                                <?php endif; ?>
-                                                            <?php endforeach; ?>
-
-                                                            <!-- Show More/Show Less Option -->
-                                                            <?php if (count($assignments) > 5): ?>
-                                                                <li class="mb-2">
-                                                                    <a href="#" id="toggle-more" class="text-decoration-none">Show More...</a>
-                                                                </li>
-                                                            <?php endif; ?>
-                                                        </ul>
-                                                    </div>
-
-                                                    <script>
-                                                        // Enable Bootstrap tooltip
-                                                        var tooltipTriggerList = [].slice.call(document.querySelectorAll('[data-bs-toggle="tooltip"]'));
-                                                        tooltipTriggerList.forEach(function(tooltipTriggerEl) {
-                                                            new bootstrap.Tooltip(tooltipTriggerEl);
-                                                        });
-                                                    </script>
-
-
-
+                                                    <?php if ($c['commented_by'] == $associatenumber): ?>
+                                                        <div class="tk-meta"><a onclick="editComment(<?= (int)$c['comment_id'] ?>)">Edit</a><a class="del" onclick="deleteComment(<?= (int)$c['comment_id'] ?>)">Delete</a></div>
+                                                    <?php endif; ?>
                                                 </div>
                                             </div>
-                                        </div>
-
-
-                                        <!-- Comments Section -->
-                                        <div class="card">
-                                            <div class="card-body">
-                                                <h5 class="card-title">Comments</h5>
-
-                                                <ul class="list-group p-0">
-                                                    <?php foreach ($comments as $comment): ?>
-                                                        <li class="list-group-item d-flex align-items-start mb-3 p-0 border-0" id="comment-<?php echo $comment['comment_id']; ?>">
-                                                            <img src="<?php echo isset($comment['commenter_photo']) ? $comment['commenter_photo'] : 'https://res.cloudinary.com/hs4stt5kg/image/upload/v1609410219/faculties/blank.jpg'; ?>" alt="Commenter Image" class="rounded-circle me-2" style="width: 40px; height: 40px; object-fit: cover;">
-
-                                                            <div class="w-100">
-                                                                <div class="d-flex justify-content-between">
-                                                                    <div>
-                                                                        <strong class="me-2"><?php echo htmlspecialchars($comment['commenter_name']); ?></strong>
-                                                                        <small class="text-muted" style="white-space: nowrap;">
-                                                                            <?php
-                                                                            $commentTime = new DateTime($comment['timestamp']);
-                                                                            $now = new DateTime();
-                                                                            $interval = $now->diff($commentTime);
-
-                                                                            if ($interval->days > 0) {
-                                                                                echo htmlspecialchars($commentTime->format('d/m/Y h:i A'));
-                                                                            } elseif ($interval->h > 0) {
-                                                                                echo htmlspecialchars($interval->h . ' hours ago');
-                                                                            } elseif ($interval->i > 0) {
-                                                                                echo htmlspecialchars($interval->i . ' minutes ago');
-                                                                            } else {
-                                                                                echo htmlspecialchars($interval->s . ' seconds ago');
-                                                                            }
-                                                                            ?>
-                                                                        </small>
-                                                                        <?php if ($comment['edit_flag'] == true): ?>
-                                                                            &nbsp;<small class="text-muted">Edited</small>
-                                                                        <?php endif; ?>
-                                                                    </div>
-
-                                                                </div>
-
-                                                                <p class="mt-2 mb-0" id="comment-text-<?php echo $comment['comment_id']; ?>">
-                                                                    <?php echo nl2br(makeClickableLinks($comment['comment'])); ?>
-                                                                </p>
-                                                                <!-- Supporting Documents -->
-                                                                <?php if (!empty($comment['attachment'])): ?>
-                                                                    <div class="mb-3">
-                                                                        <a href="<?php echo htmlspecialchars($comment['attachment']); ?>" target="_blank">
-                                                                            <?php echo htmlspecialchars($comment['attachment_name']); ?>
-                                                                        </a>
-                                                                    </div>
-                                                                <?php endif; ?>
-                                                                <?php if ($comment['commented_by'] == $associatenumber): ?>
-                                                                    <!-- Hidden Textarea (Initially hidden) -->
-                                                                    <form id="comment-edit-form-<?php echo $comment['comment_id']; ?>" method="POST" action="payment-api.php">
-                                                                        <input type="hidden" name="form-type" value="comment_edit">
-                                                                        <input type="hidden" name="comment_id" value="<?php echo $comment['comment_id']; ?>">
-                                                                        <div id="edit-container-<?php echo $comment['comment_id']; ?>" class="d-none mt-2">
-                                                                            <textarea class="form-control" id="comment-input-<?php echo $comment['comment_id']; ?>" name="comment"><?php echo htmlspecialchars(trim($comment['comment'])); ?></textarea>
-                                                                            <button type="button" class="btn btn-sm btn-primary mt-2" onclick="saveCommentEdit(<?php echo $comment['comment_id']; ?>)">Save</button>
-                                                                            <button type="button" class="btn btn-sm btn-secondary mt-2" onclick="cancelEdit(<?php echo $comment['comment_id']; ?>)">Cancel</button>
-                                                                        </div>
-                                                                    </form>
-
-                                                                    <!-- Edit and Delete options -->
-                                                                    <div class="d-flex align-items-center mt-2">
-                                                                        <span class="text-muted" style="cursor: pointer;" onclick="editComment(<?php echo $comment['comment_id']; ?>)">Edit</span>
-                                                                        <span class="text-muted mx-2">.</span>
-                                                                        <span class="text-muted" style="cursor: pointer;" onclick="deleteComment(<?php echo $comment['comment_id']; ?>)">Delete</span>
-                                                                    </div>
-                                                                <?php endif; ?>
-                                                            </div>
-                                                        </li>
-                                                    <?php endforeach; ?>
-                                                </ul>
-
-
-                                                <!-- Add Comment -->
-                                                <form method="POST" enctype="multipart/form-data" class="mt-4">
-                                                    <div class="mb-3">
-                                                        <label for="comment" class="form-label">Add Comment</label>
-                                                        <textarea class="form-control" id="comment" name="comment" rows="3" required></textarea>
-                                                    </div>
-                                                    <div class="mb-3">
-                                                        <label for="attachment" class="form-label">Attachment</label>
-                                                        <input class="form-control" type="file" id="attachment" name="attachment">
-                                                    </div>
-                                                    <button type="submit" class="btn btn-primary">Submit Comment</button>
-                                                </form>
+                                        <?php elseif ($e['type'] === 'status'): ?>
+                                            <div class="tk-ev" data-kind="history">
+                                                <span class="tk-dot <?= in_array($e['to'], ['Resolved', 'Closed'], true) ? 'ok' : 'st' ?>"><i class="bi <?= in_array($e['to'], ['Resolved', 'Closed'], true) ? 'bi-check2-circle' : 'bi-arrow-repeat' ?>"></i></span>
+                                                <div class="body"><div class="who"><b><?= $h($e['by']) ?></b> changed the status
+                                                    <span class="tk-loz <?= tk_status_class($e['from']) ?>"><?= $h($e['from']) ?></span><span class="tk-arrow">&rarr;</span><span class="tk-loz <?= tk_status_class($e['to']) ?>"><?= $h($e['to']) ?></span>
+                                                    <span class="when" title="<?= $h(date('d/m/Y h:i A', $e['ts'])) ?>"><?= $h(tk_ago($e['ts'])) ?></span></div></div>
                                             </div>
-                                        </div>
-                                    </div>
-                                <?php else: ?>
-                                    <p class="text-danger">We could not locate the ticket with ID <?php echo htmlspecialchars($ticket_id); ?>. This may be because the ticket does not exist or you do not have permission to access it. Please verify the details and try again.</p>
-                                <?php endif; ?>
+                                        <?php elseif ($e['type'] === 'assign'): ?>
+                                            <div class="tk-ev" data-kind="history">
+                                                <span class="tk-dot as"><i class="bi bi-person-check"></i></span>
+                                                <div class="body"><div class="who"><b><?= $h($e['by']) ?></b> <?= $e['reassign'] ? 'reassigned' : 'assigned' ?> the ticket to
+                                                    <span class="tk-person"><?= tk_avatar($e['to'], $e['to_photo'], $e['to_id'], 22) ?><b><?= $h($e['to']) ?></b></span>
+                                                    <span class="when" title="<?= $h(date('d/m/Y h:i A', $e['ts'])) ?>"><?= $h(tk_ago($e['ts'])) ?></span></div></div>
+                                            </div>
+                                        <?php else: ?>
+                                            <div class="tk-ev" data-kind="history">
+                                                <span class="tk-dot"><i class="bi bi-plus-lg"></i></span>
+                                                <div class="body"><div class="who"><b><?= $h($e['by']) ?></b> raised this ticket
+                                                    <span class="when"><?= $h(date('d M Y, g:i A', $e['ts'])) ?></span></div></div>
+                                            </div>
+                                        <?php endif; ?>
+                                    <?php endforeach; ?>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- ================= Side panel ================= -->
+                    <div class="col-lg-4">
+                        <div class="tk-card tk-side">
+                            <div class="block">
+                                <h4>Workflow</h4>
+                                <div class="tk-flow">
+                                    <?php foreach ($flow as $i => $st): $cls = $i < $flowIdx ? 'done' : ($i === $flowIdx ? ($isDone ? 'done' : 'now') : ''); ?>
+                                        <div class="s <?= $cls ?>"><div class="c"><?= $cls === 'done' ? '<i class="bi bi-check"></i>' : $i + 1 ?></div><?= $h($st) ?></div>
+                                    <?php endforeach; ?>
+                                </div>
+                            </div>
+                            <div class="block">
+                                <h4>Details <a href="#" data-bs-toggle="modal" data-bs-target="#categoryModal"><i class="bi bi-tags"></i> Update category</a></h4>
+                                <div class="tk-row"><span class="k">Assignee</span><span class="v"><?php if ($assignee): ?><span class="tk-person"><?= tk_avatar($assignee['name'], $assignee['photo'], $assignee['id'], 24) ?><?= $h($assignee['name']) ?></span><?php else: ?><span class="text-muted">Unassigned</span><?php endif; ?></span></div>
+                                <div class="tk-row"><span class="k">Reporter</span><span class="v"><span class="tk-person"><?= tk_avatar($ticket['raised_by_name'], $ticket['raised_by_photo'], $ticket['raised_by'], 24) ?><?= $h($ticket['raised_by_name'] ?: $ticket['raised_by']) ?></span></span></div>
+                                <div class="tk-row"><span class="k">Concerned</span><span class="v">
+                                        <?php if ($members): foreach ($members as $m): ?><div><?= $h($m['name']) ?> (<?= $h($m['id']) ?>)</div><?php endforeach;
+                                        else: ?><span class="text-muted">None</span><?php endif; ?></span></div>
+                                <div class="tk-row"><span class="k">Action</span><span class="v"><?= $h($ticket['action'] ?: '-') ?></span></div>
+                                <div class="tk-row"><span class="k">Severity</span><span class="v tk-sev-<?= $h(preg_replace('/\W/', '', (string)$ticket['severity'])) ?>"><i class="bi bi-flag-fill"></i> <?= $h($ticket['severity'] ?: '-') ?></span></div>
+                                <div class="tk-row"><span class="k">Category</span><span class="v"><?php foreach ($categoryList as $cat): ?><span class="tk-chip"><?= $h($cat) ?></span><?php endforeach; ?><?= $categoryList ? '' : '<span class="text-muted">-</span>' ?></span></div>
+                            </div>
+                            <div class="block">
+                                <h4>Reporter contact</h4>
+                                <div class="tk-row"><span class="k">Phone</span><span class="v"><?= !empty($ticket['raised_by_contact']) ? '<a href="tel:' . $h($ticket['raised_by_contact']) . '">' . $h($ticket['raised_by_contact']) . '</a>' : '-' ?></span></div>
+                                <div class="tk-row"><span class="k">Email</span><span class="v"><?= !empty($ticket['raised_by_email']) ? '<a href="mailto:' . $h($ticket['raised_by_email']) . '">' . $h($ticket['raised_by_email']) . '</a>' : '-' ?></span></div>
+                            </div>
+                            <div class="block">
+                                <h4>Dates</h4>
+                                <div class="tk-row"><span class="k">Created</span><span class="v"><?= $h(date('d M Y, g:i A', $createdTs)) ?></span></div>
+                                <div class="tk-row"><span class="k">Updated</span><span class="v"><?= $h(date('d M Y, g:i A', $lastUpdate)) ?></span></div>
+                                <div class="tk-count">
+                                    <?php if ($isDone): ?>
+                                        <div title="From raised to <?= $h(strtolower($currentStatus)) ?>"><b><?= $h(tk_duration(($statusSince ?: time()) - $createdTs)) ?></b><span><?= $h($currentStatus) ?> in</span></div>
+                                    <?php else: ?>
+                                        <div title="Since the ticket was raised"><b><?= $h(tk_duration(time() - $createdTs)) ?></b><span>Open for</span></div>
+                                        <?php if ($assignedSince): ?>
+                                            <div title="Since it was assigned to <?= $h($assignee['name'] ?? '') ?>"><b><?= $h(tk_duration(time() - $assignedSince)) ?></b><span>With current assignee</span></div>
+                                        <?php endif; ?>
+                                    <?php endif; ?>
+                                </div>
                             </div>
                         </div>
                     </div>
                 </div>
-            </div>
+
+                <!-- Modal for updating category (unchanged behaviour) -->
+                <div class="modal fade" id="categoryModal" tabindex="-1" aria-labelledby="categoryModalLabel" aria-hidden="true">
+                    <div class="modal-dialog">
+                        <div class="modal-content">
+                            <div class="modal-header">
+                                <h5 class="modal-title" id="categoryModalLabel">Update Category</h5>
+                                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                            </div>
+                            <div class="modal-body">
+                                <form method="POST" id="categoryForm">
+                                    <input type="hidden" name="category_update" value="1">
+                                    <input type="hidden" name="ticket_id" value="<?= $h($ticket_id) ?>">
+                                    <div class="mb-3">
+                                        <label class="form-label">Current Action</label>
+                                        <input type="text" class="form-control" value="<?= $h($current_action) ?>" readonly>
+                                        <div class="form-text">Categories are filtered based on the selected action</div>
+                                    </div>
+                                    <div class="mb-3">
+                                        <label for="category" class="form-label">Category</label>
+                                        <select id="category" name="category[]" class="form-control" multiple="multiple" style="width:100%" disabled>
+                                            <option value="">Loading categories...</option>
+                                        </select>
+                                        <div class="d-none mt-2" id="categoryLoading">
+                                            <div class="d-flex align-items-center">
+                                                <div class="spinner-border spinner-border-sm text-secondary me-2" role="status"><span class="visually-hidden">Loading...</span></div>
+                                                <span class="small text-muted">Loading categories...</span>
+                                            </div>
+                                        </div>
+                                    </div>
+                                </form>
+                            </div>
+                            <div class="modal-footer">
+                                <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Close</button>
+                                <button type="submit" form="categoryForm" class="btn btn-primary" id="updateCategoryBtn" disabled>Update</button>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            <?php endif; ?>
         </section>
 
     </main><!-- End #main -->
@@ -876,36 +851,48 @@ if (!function_exists('makeClickableLinks')) {
     <script src="../assets_new/js/text-refiner.js?v=1.2.0"></script>
 
     <script>
+        // Activity tabs, comment shortcuts and edit toggles
         document.addEventListener('DOMContentLoaded', function() {
-            var toggleLink = document.getElementById('toggle-more');
-            var hiddenRecords = document.querySelectorAll('.hidden-record');
-
-            // Initially set the link text to "Show More"
-            var isShowingMore = false;
-
-            // Toggle Show More/Show Less functionality
-            toggleLink.addEventListener('click', function(event) {
-                event.preventDefault();
-                if (isShowingMore) {
-                    // Hide additional records and update the link text
-                    hiddenRecords.forEach(function(record) {
-                        record.style.display = 'none';
+            document.querySelectorAll('[data-tk-filter]').forEach(function(tab) {
+                tab.addEventListener('click', function(e) {
+                    e.preventDefault();
+                    document.querySelectorAll('[data-tk-filter]').forEach(t => t.classList.toggle('on', t === tab));
+                    const f = tab.dataset.tkFilter;
+                    document.querySelectorAll('#tk-timeline .tk-ev').forEach(function(ev) {
+                        ev.style.display = (f === 'all' || ev.dataset.kind === f) ? '' : 'none';
                     });
-                    toggleLink.textContent = 'Show More...';
-                } else {
-                    // Show additional records and update the link text
-                    hiddenRecords.forEach(function(record) {
-                        record.style.display = 'list-item';
-                    });
-                    toggleLink.textContent = 'Show Less...';
-                }
-                isShowingMore = !isShowingMore; // Toggle the state
+                });
+            });
+            const form = document.getElementById('tk-comment-form');
+            if (form) {
+                const ta = document.getElementById('comment');
+                ta.addEventListener('keydown', function(e) {
+                    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && ta.value.trim()) { e.preventDefault(); form.requestSubmit(); }
+                });
+                document.getElementById('attachment').addEventListener('change', function() {
+                    document.getElementById('tk-file-name').textContent = this.files.length ? this.files[0].name : 'Attach a file';
+                });
+                form.addEventListener('submit', function() {
+                    const b = document.getElementById('tk-post');
+                    b.disabled = true;
+                    b.innerHTML = '<span class="spinner-border spinner-border-sm"></span> Posting...';
+                });
+            }
+            const toggle = (show, hide) => { document.getElementById(show).classList.remove('d-none'); document.getElementById(hide).classList.add('d-none'); };
+            const es = document.getElementById('edit-subject'), ed = document.getElementById('edit-description');
+            if (es) es.addEventListener('click', () => toggle('subject-edit-container', 'subject-text') || es.classList.add('d-none'));
+            if (ed) ed.addEventListener('click', () => toggle('description-edit-container', 'description-text'));
+            document.querySelectorAll('[data-cancel]').forEach(function(b) {
+                b.addEventListener('click', function() {
+                    if (b.dataset.cancel === 'subject') { toggle('subject-text', 'subject-edit-container'); es && es.classList.remove('d-none'); }
+                    else toggle('description-text', 'description-edit-container');
+                });
             });
         });
     </script>
     <script>
         $(document).ready(function() {
-            const currentAction = '<?php echo $current_action; ?>';
+            const currentAction = <?= json_encode((string)$current_action) ?>;
 
             // Initialize Select2 when modal is shown
             $('#categoryModal').on('shown.bs.modal', function() {
@@ -934,11 +921,8 @@ if (!function_exists('makeClickableLinks')) {
                 const $categoryLoading = $('#categoryLoading');
                 const $updateBtn = $('#updateCategoryBtn');
 
-                // Reset and disable category field
                 $categorySelect.empty().prop('disabled', true);
                 $categorySelect.trigger('change');
-
-                // Show loading spinner below the field
                 $categoryLoading.removeClass('d-none');
                 $updateBtn.prop('disabled', true);
 
@@ -948,98 +932,66 @@ if (!function_exists('makeClickableLinks')) {
                     return;
                 }
 
-                // AJAX call to get categories AND current selections
                 $.ajax({
                     url: 'get_categories.php',
                     type: 'GET',
                     data: {
                         action: action,
-                        ticket_id: '<?php echo $ticket_id; ?>'
+                        ticket_id: <?= json_encode((string)$ticket_id) ?>
                     },
                     dataType: 'json',
                     success: function(response) {
                         $categorySelect.empty();
-
                         if (response.categories && response.categories.length > 0) {
-                            // Add only actual categories, no empty option
                             response.categories.forEach(function(category) {
-                                $categorySelect.append(
-                                    $('<option>', {
-                                        value: category,
-                                        text: category
-                                    })
-                                );
+                                $categorySelect.append($('<option>', { value: category, text: category }));
                             });
-
-                            // Enable the select
                             $categorySelect.prop('disabled', false);
-
-                            // Use current categories from AJAX response (fresh from DB)
                             if (response.current_categories && response.current_categories.length > 0) {
                                 $('#category').val(null).trigger('change');
                                 setTimeout(function() {
                                     $('#category').val(response.current_categories).trigger('change');
                                 }, 100);
                             }
-
                         } else {
                             $categorySelect.append('<option value="" disabled>No categories available</option>');
                             $categorySelect.prop('disabled', true);
                         }
-
-                        // Hide loading spinner
                         $categoryLoading.addClass('d-none');
                         $categorySelect.trigger('change');
                         validateCategorySelection();
                     },
                     error: function(xhr, status, error) {
                         console.error('Failed to load categories:', error);
-
                         $categorySelect.empty();
                         $categorySelect.prop('disabled', true);
                         $categoryLoading.addClass('d-none');
                         $categorySelect.trigger('change');
-
                         alert('Failed to load categories. Please try again.');
                     }
                 });
             }
 
             function validateCategorySelection() {
-                const selectedCategories = $('#category').val();
-                const filteredCategories = selectedCategories ? selectedCategories.filter(function(category) {
-                    return category !== "" && category !== null && category !== undefined;
-                }) : [];
-
-                const isValid = filteredCategories.length > 0;
-                $('#updateCategoryBtn').prop('disabled', !isValid);
+                const selected = $('#category').val();
+                const filtered = selected ? selected.filter(c => c !== "" && c !== null && c !== undefined) : [];
+                $('#updateCategoryBtn').prop('disabled', filtered.length === 0);
             }
 
             function resetButtonState() {
-                const $btn = $('#updateCategoryBtn');
-                $btn.prop('disabled', true).html('Update');
+                $('#updateCategoryBtn').prop('disabled', true).html('Update');
             }
 
-            // AJAX form submission
             $('#categoryForm').on('submit', function(e) {
                 e.preventDefault();
-
-                const selectedCategories = $('#category').val();
-                const filteredCategories = selectedCategories ? selectedCategories.filter(function(category) {
-                    return category !== "" && category !== null && category !== undefined;
-                }) : [];
-
-                if (filteredCategories.length === 0) {
+                const selected = $('#category').val();
+                const filtered = selected ? selected.filter(c => c !== "" && c !== null && c !== undefined) : [];
+                if (filtered.length === 0) {
                     alert('Please select at least one category');
                     return false;
                 }
-
-                // Show loading state on button
                 const $btn = $('#updateCategoryBtn');
-                const originalText = $btn.html();
                 $btn.prop('disabled', true).html('<span class="spinner-border spinner-border-sm" role="status"></span> Updating...');
-
-                // AJAX submission
                 $.ajax({
                     url: window.location.href,
                     type: 'POST',
@@ -1048,8 +1000,7 @@ if (!function_exists('makeClickableLinks')) {
                     success: function(response) {
                         if (response.success) {
                             alert(response.message);
-                            $('#categoryModal').modal('hide');
-                            // No need to refresh data - next modal open will fetch fresh from DB
+                            location.reload();   // show the new categories in the Details panel
                         } else {
                             alert(response.message);
                             resetButtonState();
@@ -1066,126 +1017,73 @@ if (!function_exists('makeClickableLinks')) {
     </script>
     <script>
         document.addEventListener("DOMContentLoaded", function() {
-            // Subject edit toggle
-            const subjectText = document.getElementById("subject-text");
-            const subjectEditContainer = document.getElementById("subject-edit-container");
-            const editSubject = document.getElementById("edit-subject");
-
-            // Description edit toggle
-            const descriptionText = document.getElementById("description-text");
-            const descriptionEditContainer = document.getElementById("description-edit-container");
-            const editDescription = document.getElementById("edit-description");
-
-            // Toggle Subject Edit Mode
-            editSubject.addEventListener("click", function() {
-                subjectText.classList.add("d-none");
-                subjectEditContainer.classList.remove("d-none");
-            });
-
-            // Toggle Description Edit Mode
-            editDescription.addEventListener("click", function() {
-                descriptionText.classList.add("d-none");
-                descriptionEditContainer.classList.remove("d-none");
-            });
-
-            // Handle form submission
-            document.getElementById("subject-form").addEventListener("submit", function(event) {
-                event.preventDefault(); // Prevent the form from submitting normally
-
-                const formData = new FormData(this); // Gather form data
-                submitForm(formData);
-            });
-
-            document.getElementById("description-form").addEventListener("submit", function(event) {
-                event.preventDefault(); // Prevent the form from submitting normally
-
-                const formData = new FormData(this); // Gather form data
-                submitForm(formData);
-            });
-
-            // Function to submit form data using AJAX
-            function submitForm(formData) {
-                const xhr = new XMLHttpRequest();
-                xhr.open("POST", "payment-api.php", true);
-
-                // Handle the response
-                xhr.onreadystatechange = function() {
-                    if (xhr.readyState === 4 && xhr.status === 200) {
-                        const response = JSON.parse(xhr.responseText);
-                        if (response.success) {
-                            // Success alert and page reload
-                            alert("Data has been successfully updated!");
-                            location.reload(); // Reload the page to show updated data
-                        } else {
-                            // Failure alert
-                            alert(response.message || "Update failed. Please try again.");
+            ['subject-form', 'description-form'].forEach(function(id) {
+                const f = document.getElementById(id);
+                if (!f) return;
+                f.addEventListener('submit', function(event) {
+                    event.preventDefault();
+                    const xhr = new XMLHttpRequest();
+                    xhr.open("POST", "payment-api.php", true);
+                    xhr.onreadystatechange = function() {
+                        if (xhr.readyState === 4 && xhr.status === 200) {
+                            let response = {};
+                            try { response = JSON.parse(xhr.responseText); } catch (e) {}
+                            if (response.success) {
+                                alert("Data has been successfully updated!");
+                                location.reload();
+                            } else {
+                                alert(response.message || "Update failed. Please try again.");
+                            }
                         }
-                    }
-                };
-
-                // Send the form data
-                xhr.send(formData);
-            }
+                    };
+                    xhr.send(new FormData(f));
+                });
+            });
         });
     </script>
     <script>
-        // Function to switch from the paragraph to textarea for editing
         function editComment(commentId) {
-            // Hide the <p> tag and show the textarea form
-            document.getElementById("comment-text-" + commentId).classList.add("d-none"); // Hide the paragraph
-            document.getElementById("edit-container-" + commentId).classList.remove("d-none"); // Show the textarea
+            document.getElementById("comment-text-" + commentId).classList.add("d-none");
+            document.getElementById("edit-container-" + commentId).classList.remove("d-none");
         }
 
-        // Function to cancel editing and revert to the original comment text
         function cancelEdit(commentId) {
-            document.getElementById("comment-text-" + commentId).classList.remove("d-none"); // Show the paragraph
-            document.getElementById("edit-container-" + commentId).classList.add("d-none"); // Hide the textarea
+            document.getElementById("comment-text-" + commentId).classList.remove("d-none");
+            document.getElementById("edit-container-" + commentId).classList.add("d-none");
         }
-        // Function to save edited comment via AJAX
-        function saveCommentEdit(commentId) {
-            const commentText = document.getElementById("comment-input-" + commentId).value;
 
+        function saveCommentEdit(commentId) {
             const formData = new FormData();
             formData.append('form-type', 'comment_edit');
             formData.append('comment_id', commentId);
-            formData.append('comment', commentText);
-
-            fetch('payment-api.php', {
-                    method: 'POST',
-                    body: formData
-                })
-                .then(response => response.json()) // Parse the response as JSON
+            formData.append('comment', document.getElementById("comment-input-" + commentId).value);
+            fetch('payment-api.php', { method: 'POST', body: formData })
+                .then(response => response.json())
                 .then(data => {
                     if (data.success) {
                         alert("Comment updated successfully.");
-                        location.reload(); // Reload the page to show updated data
+                        location.reload();
                     } else {
-                        // Show error message from the server if available
                         alert(data.message || "Failed to update comment.");
                     }
                 })
                 .catch(error => {
-                    // Log the error for debugging
                     console.error('Error:', error);
-                    alert("An error occurred while updating the comment."); // General error alert
+                    alert("An error occurred while updating the comment.");
                 });
         }
 
-        // Function to delete comment via AJAX
         function deleteComment(commentId) {
+            if (!confirm('Delete this comment?')) return;
             const formData = new FormData();
             formData.append('form-type', 'comment_delete');
             formData.append('comment_id', commentId);
-
-            fetch('payment-api.php', {
-                    method: 'POST',
-                    body: formData
-                })
+            fetch('payment-api.php', { method: 'POST', body: formData })
                 .then(response => response.json())
                 .then(data => {
                     if (data.success) {
                         alert("Comment deleted successfully.");
-                        location.reload(); // Reload the page to show updated data
+                        location.reload();
                     } else {
                         alert("Failed to delete comment.");
                     }
@@ -1198,30 +1096,23 @@ if (!function_exists('makeClickableLinks')) {
     </script>
     <script>
         $(document).ready(function() {
-            // Initialize Select2 for associate numbers
             $('#assigned_to').select2({
                 ajax: {
                     url: 'fetch_associates.php',
                     dataType: 'json',
                     delay: 250,
                     data: function(params) {
-                        return {
-                            q: params.term, // search term
-                            isActive: true // only active associates
-                        };
+                        return { q: params.term, isActive: true };
                     },
                     processResults: function(data) {
-                        return {
-                            results: data.results
-                        };
+                        return { results: data.results };
                     },
                     cache: true
                 },
                 minimumInputLength: 2,
-                placeholder: 'Select associate(s)',
+                placeholder: 'Select associate',
                 allowClear: true,
-                width: '300px'
-                // multiple: true
+                width: '260px'
             });
         });
     </script>
