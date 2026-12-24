@@ -39,7 +39,7 @@ if ($needsNewEmailCode) {
     unset($_SESSION['auth_verification_started']);
 
     // Generate 6-digit code
-    $email_code = rand(100000, 999999);
+    $email_code = random_int(100000, 999999);
 
     // Hash the code before storing
     $hashed_code = password_hash($email_code, PASSWORD_DEFAULT);

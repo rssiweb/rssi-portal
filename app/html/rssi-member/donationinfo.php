@@ -2,7 +2,7 @@
 require_once __DIR__ . "/../../bootstrap.php";
 
 @$id = strtoupper($_GET['get_id']);
-$result = pg_query($con, "select * from donation WHERE invoice='$id'"); //select query for viewing users.  
+$result = pg_query_params($con, "select * from donation WHERE invoice=$1", [(string)$id]); //select query for viewing users.  
 if (!$result) {
     echo "An error occurred.\n";
     exit;

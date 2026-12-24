@@ -1,6 +1,12 @@
 <?php
 require_once __DIR__ . "/../../bootstrap.php";
 
+// Member portal only: send anyone who is not logged in to the login page.
+if (empty($_SESSION['aid'])) {
+    header('Location: index.php');
+    exit;
+}
+
 $status = $_GET['status'] ?? 'unsettled';
 $settlementDate = $_GET['settlement_date'] ?? date('Y-m-d');
 $location = $_GET['location'] ?? '';

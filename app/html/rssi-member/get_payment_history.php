@@ -1,6 +1,14 @@
 <?php
 require_once __DIR__ . "/../../bootstrap.php";
 
+// Member portal only: refuse requests from anyone who is not logged in.
+if (empty($_SESSION['aid'])) {
+    http_response_code(401);
+    header('Content-Type: application/json');
+    echo json_encode(['success' => false, 'error' => 'Your session has ended. Please log in again.', 'message' => 'Your session has ended. Please log in again.']);
+    exit;
+}
+
 $studentId = trim($_GET['student_id'] ?? '');
 $monthYear = $_GET['month_year'] ?? date('Y-m');
 
@@ -164,4 +172,4 @@ if (!$student) {
             </div>
         </div>
     </div>
-</div>
+</div>

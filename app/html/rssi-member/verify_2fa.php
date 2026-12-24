@@ -12,7 +12,7 @@ if (!isLoggedIn("aid")) {
 }
 
 // Check if email was verified within the time limit
-if (!isset($_SESSION['email_verification_started']) || 
+if (empty($_SESSION['email_verified']) || !isset($_SESSION['email_verification_started']) ||
     (time() - $_SESSION['email_verification_started'] > 120)) {
     echo json_encode(['success' => false, 'message' => 'Email verification has expired. Please restart the process.']);
     exit;
@@ -59,4 +59,4 @@ if ($totp->verify($otpEntered)) {
 } else {
     echo json_encode(['success' => false, 'message' => 'Invalid OTP. Please try again.']);
 }
-?>
+?>

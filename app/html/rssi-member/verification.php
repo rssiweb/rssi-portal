@@ -2,7 +2,7 @@
 require_once __DIR__ . "/../../bootstrap.php";
 
 @$id = strtoupper($_GET['get_id']);
-$result = pg_query($con, "
+$result = pg_query_params($con, "
     SELECT DISTINCT ON (certificate.awarded_to_id) 
            certificate.*, faculty.*
     FROM certificate
@@ -11,10 +11,10 @@ $result = pg_query($con, "
         FROM rssimyaccount_members
     ) faculty 
     ON certificate.awarded_to_id = faculty.associatenumber
-    WHERE faculty.associatenumber = '$id'
+    WHERE faculty.associatenumber = $1
       AND certificate.badge_name = 'Offer Letter'
     ORDER BY certificate.awarded_to_id, certificate.issuedon DESC
-");
+", [(string)$id]);
 $resultArr = pg_fetch_all($result);
 if (!$result) {
     echo "An error occurred.\n";
@@ -167,4 +167,4 @@ if (!$result) {
     </section>
 </body>
 
-</html>
+</html>

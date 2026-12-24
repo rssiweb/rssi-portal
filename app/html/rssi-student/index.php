@@ -2,6 +2,7 @@
 require_once __DIR__ . "/../../bootstrap.php";
 
 include("../../util/login_util.php");
+require_once __DIR__ . "/../../util/auth_guard.php";
 
 $date = date('Y-m-d H:i:s');
 $login_failed_dialog = false;
@@ -10,8 +11,7 @@ function afterlogin($con, $date)
 {
     $student_id = $_SESSION['sid'];
 
-    $user_query = "select * from rssimyprofile_student WHERE student_id='$student_id'";
-    $result = pg_query($con, $user_query);
+    $result = pg_query_params($con, "select * from rssimyprofile_student WHERE student_id = $1", [$student_id]);
 
     $row = pg_fetch_row($result);
     $password_updated_by = $row[47];
@@ -19,8 +19,7 @@ function afterlogin($con, $date)
     $default_pass_updated_by = $row[52];
     $default_pass_updated_on = $row[53];
 
-    $query = "INSERT INTO userlog_member VALUES (DEFAULT,'$student_id','$_SERVER[REMOTE_ADDR]','$date')";
-    $result = pg_query($con, $query);
+    pg_query_params($con, "INSERT INTO userlog_member VALUES (DEFAULT, $1, $2, $3)", [$student_id, ag_ip() ?: ($_SERVER['REMOTE_ADDR'] ?? ''), $date]);
 
     if ($password_updated_by == null || $password_updated_on < $default_pass_updated_on) {
         echo '<script type="text/javascript">';
@@ -51,20 +50,26 @@ if (isLoggedIn("sid")) {
 function checkLogin($con, $date)
 {
     global $login_failed_dialog;
-    $student_id = strtoupper($_POST['sid']);
-    $password = $_POST['pass'];
+    $student_id = strtoupper(trim((string)($_POST['sid'] ?? '')));
+    $password = (string)($_POST['pass'] ?? '');
 
-    $query = "select password from rssimyprofile_student WHERE student_id='$student_id'";
-    $result = pg_query($con, $query);
-    $user = pg_fetch_row($result);
-    $existingHashFromDb = $user[0];
+    $blocked = ag_login_blocked($con, 'student:' . $student_id);
+    if ($blocked) {
+        $login_failed_dialog = $blocked;
+        return;
+    }
 
-    $loginSuccess = password_verify($password, $existingHashFromDb);
+    $result = pg_query_params($con, "select password from rssimyprofile_student WHERE student_id = $1", [$student_id]);
+    $user = $result ? pg_fetch_row($result) : false;
+    $existingHashFromDb = $user ? (string)$user[0] : '';
 
-    if ($loginSuccess) {
+    if ($existingHashFromDb !== '' && password_verify($password, $existingHashFromDb)) {
+        ag_clear($con, 'student:' . $student_id, 'password');
+        session_regenerate_id(true);
         $_SESSION['sid'] = $student_id;
         afterlogin($con, $date);
     } else {
+        ag_login_failed($con, 'student:' . $student_id);
         $login_failed_dialog = true;
     }
 }
@@ -164,7 +169,7 @@ if ($_POST) {
         <div class="container">
             <div class="row">
                 <div class="col-md-4 col-md-offset-4" style="text-align: center;">
-                    <span style="color:red">Error: Login failed. Please enter valid credentials.</span>
+                    <span style="color:red"><?php echo is_string($login_failed_dialog) ? htmlspecialchars($login_failed_dialog) : 'Error: Login failed. Please enter valid credentials.'; ?></span>
                 </div>
             </div>
         </div>
@@ -172,4 +177,4 @@ if ($_POST) {
 
     <?php include("../../util/footer.php"); ?>
 </body>
-</html>
+</html>

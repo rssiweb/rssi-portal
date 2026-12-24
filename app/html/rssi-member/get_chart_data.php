@@ -1,6 +1,14 @@
 <?php
 require_once __DIR__ . "/../../bootstrap.php";
 
+// Member portal only: refuse requests from anyone who is not logged in.
+if (empty($_SESSION['aid'])) {
+    http_response_code(401);
+    header('Content-Type: application/json');
+    echo json_encode(['success' => false, 'error' => 'Your session has ended. Please log in again.', 'message' => 'Your session has ended. Please log in again.']);
+    exit;
+}
+
 header('Content-Type: application/json');
 
 try {
@@ -12,7 +20,10 @@ try {
         $selectedAcademicYear = ($currentMonth >= 4) ? $currentYear . '-' . ($currentYear + 1) : ($currentYear - 1) . '-' . $currentYear;
     }
 
-    list($startYear, $endYear) = explode('-', $selectedAcademicYear);
+    if (!preg_match('/^(\d{4})-(\d{4})$/', $selectedAcademicYear, $ym)) {
+        throw new Exception('Invalid academic year');
+    }
+    [, $startYear, $endYear] = $ym;
 
     $query = "SELECT 
                 TO_CHAR(record_date, 'Mon') AS month,
@@ -20,11 +31,11 @@ try {
                 AVG(height_cm) AS avg_height,
                 AVG(weight_kg) AS avg_weight
               FROM student_health_records
-              WHERE record_date BETWEEN '$startYear-04-01' AND '$endYear-03-31'
+              WHERE record_date BETWEEN $1 AND $2
               GROUP BY month, month_num
               ORDER BY month_num";
 
-    $result = pg_query($con, $query);
+    $result = pg_query_params($con, $query, ["$startYear-04-01", "$endYear-03-31"]);
 
     $months = [];
     $avg_height = [];

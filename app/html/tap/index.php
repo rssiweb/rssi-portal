@@ -2,6 +2,7 @@
 require_once __DIR__ . "/../../bootstrap.php";
 include("../../util/login_util_tap.php");
 include("../../util/email.php");
+require_once __DIR__ . "/../../util/auth_guard.php";
 
 $date = date('Y-m-d H:i:s');
 $login_failed_dialog = "";
@@ -9,7 +10,7 @@ $login_failed_dialog = "";
 function afterlogin($con, $date)
 {
     $username = $_SESSION['tid'];
-    $user_query = pg_query($con, "select password_updated_by,password_updated_on,default_pass_updated_on from signup WHERE email='$username' AND is_active=true");
+    $user_query = pg_query_params($con, "select password_updated_by,password_updated_on,default_pass_updated_on from signup WHERE email = $1 AND is_active=true", [$username]);
     $row = pg_fetch_row($user_query);
     $password_updated_by = $row[0];
     $password_updated_on = $row[1];
@@ -30,8 +31,8 @@ function afterlogin($con, $date)
         }
     }
 
-    $user_ip = getUserIpAddr();
-    pg_query($con, "INSERT INTO userlog_member VALUES (DEFAULT,'$username','$user_ip','$date')");
+    $user_ip = ag_ip() ?: ($_SERVER['REMOTE_ADDR'] ?? '');
+    pg_query_params($con, "INSERT INTO userlog_member VALUES (DEFAULT, $1, $2, $3)", [$username, $user_ip, $date]);
 
     if (isset($_SESSION["login_redirect"])) {
         $params = "";
@@ -56,28 +57,37 @@ if (isLoggedIn("tid")) {
 function checkLogin($con, $date)
 {
     global $login_failed_dialog;
-    $username = $_POST['tid'];
-    $password = $_POST['pass'];
+    $username = trim((string)($_POST['tid'] ?? ''));
+    $password = (string)($_POST['pass'] ?? '');
 
-    $query = "SELECT password, absconding FROM signup WHERE email='$username' AND is_active=true";
-    $result = pg_query($con, $query);
+    $blocked = ag_login_blocked($con, 'tap:' . $username);
+    if ($blocked) {
+        $login_failed_dialog = $blocked;
+        return;
+    }
+
+    $result = pg_query_params($con, "SELECT email, password, absconding FROM signup WHERE email = $1 AND is_active=true", [$username]);
     if ($result) {
         $user = pg_fetch_assoc($result);
         if ($user) {
             $existingHashFromDb = $user['password'];
             $absconding = $user['absconding'];
-            if (password_verify($password, $existingHashFromDb)) {
+            if ($existingHashFromDb && password_verify($password, $existingHashFromDb)) {
+                ag_clear($con, 'tap:' . $username, 'password');
                 if (!empty($absconding)) {
                     $login_failed_dialog = "Your account has been flagged as inactive. Please contact support.";
                 } else {
-                    $_SESSION['tid'] = $username;
+                    session_regenerate_id(true);
+                    $_SESSION['tid'] = $user['email'];
                     afterlogin($con, $date);
                 }
             } else {
+                ag_login_failed($con, 'tap:' . $username);
                 $login_failed_dialog = "Incorrect username or password.";
             }
         } else {
-            $login_failed_dialog = "User not found.";
+            ag_login_failed($con, 'tap:' . $username);
+            $login_failed_dialog = "Incorrect username or password.";
         }
     } else {
         $login_failed_dialog = "Error executing query.";
@@ -362,4 +372,4 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['form_identifier']) &&
 
 </body>
 
-</html>
+</html>

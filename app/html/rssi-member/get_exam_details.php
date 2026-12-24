@@ -1,6 +1,14 @@
 <?php
 require_once __DIR__ . "/../../bootstrap.php"; // Include the database connection
 
+// Member portal only: refuse requests from anyone who is not logged in.
+if (empty($_SESSION['aid'])) {
+    http_response_code(401);
+    header('Content-Type: application/json');
+    echo json_encode(['success' => false, 'error' => 'Your session has ended. Please log in again.', 'message' => 'Your session has ended. Please log in again.']);
+    exit;
+}
+
 // Get the application number from the query parameter
 $applicationNumber = $_GET['application_number'] ?? null;
 
@@ -43,4 +51,4 @@ if ($applicationNumber) {
 } else {
     echo json_encode(['success' => false, 'message' => 'Invalid application number']);
 }
-?>
+?>

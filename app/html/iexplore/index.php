@@ -2,6 +2,7 @@
 require_once __DIR__ . "/../../bootstrap.php";
 include("../../util/login_util_iexplore.php");
 include("../../util/email.php");
+require_once __DIR__ . "/../../util/auth_guard.php";
 
 $date = date('Y-m-d H:i:s');
 $login_failed_dialog = "";
@@ -9,7 +10,7 @@ $login_failed_dialog = "";
 // Function to generate a 12-digit random user ID
 function generateUserId()
 {
-    return str_pad(mt_rand(0, 999999999999), 12, '0', STR_PAD_LEFT);
+    return str_pad((string)random_int(0, 999999999999), 12, '0', STR_PAD_LEFT);
 }
 
 // Function to handle post-login actions
@@ -25,9 +26,9 @@ function afterLogin($con, $date)
 
     // Fetch password-related details based on user type
     $query = match ($user_type) {
-        'iexplore' => "SELECT password_updated_by, password_updated_on, default_pass_updated_on FROM test_users WHERE email='$user_id'",
-        'rssi-member' => "SELECT password_updated_by, password_updated_on, default_pass_updated_on FROM rssimyaccount_members WHERE email='$user_id'",
-        'tap' => "SELECT password_updated_by, password_updated_on, default_pass_updated_on FROM signup WHERE email='$user_id' AND is_active=true",
+        'iexplore' => "SELECT password_updated_by, password_updated_on, default_pass_updated_on FROM test_users WHERE email = $1",
+        'rssi-member' => "SELECT password_updated_by, password_updated_on, default_pass_updated_on FROM rssimyaccount_members WHERE email = $1",
+        'tap' => "SELECT password_updated_by, password_updated_on, default_pass_updated_on FROM signup WHERE email = $1 AND is_active=true",
         default => null,
     };
 
@@ -36,7 +37,7 @@ function afterLogin($con, $date)
         exit;
     }
 
-    $result = pg_query($con, $query);
+    $result = pg_query_params($con, $query, [$user_id]);
     if (!$result) {
         header("Location: error.php?message=Database query failed");
         exit;
@@ -57,8 +58,8 @@ function afterLogin($con, $date)
     passwordCheck($password_updated_by, $password_updated_on, $default_pass_updated_on);
 
     // Log the login attempt
-    $user_ip = $_SERVER['REMOTE_ADDR'];
-    pg_query($con, "INSERT INTO userlog_member VALUES (DEFAULT, '$user_id', '$user_ip', '$date')");
+    $user_ip = ag_ip() ?: ($_SERVER['REMOTE_ADDR'] ?? '');
+    pg_query_params($con, "INSERT INTO userlog_member VALUES (DEFAULT, $1, $2, $3)", [$user_id, $user_ip, $date]);
 
     if (isset($_SESSION["login_redirect"])) {
         $params = "";
@@ -93,82 +94,53 @@ function checkLogin($con, $date)
 {
     global $login_failed_dialog;
 
-    $username = $_POST['eid'];
-    $password = $_POST['pass'];
+    $username = trim((string)($_POST['eid'] ?? ''));
+    $password = (string)($_POST['pass'] ?? '');
+    // Member emails share the member portal's counter, so iExplore cannot be used to guess member passwords.
+    $account = ag_key($username);
 
-    // Check in rssi-member (rssimyaccount_members table)
-    $query = "SELECT password, absconding, fullname, email, phone FROM rssimyaccount_members WHERE email='$username'";
-    $result = pg_query($con, $query);
-    if ($result && $user = pg_fetch_assoc($result)) {
-        if ($user['password'] !== null && password_verify($password, $user['password'])) {
-            if (!empty($user['absconding'])) {
-                $login_failed_dialog = "Your account has been flagged as inactive. Please contact support.";
-            } else {
-                $_SESSION['eid'] = $user['email'];
-                $_SESSION['user_type'] = 'rssi-member';
-
-                // Insert or update user in test_users table
-                $test_user_query = pg_query($con, "SELECT id, name, email, user_type, contact FROM test_users WHERE email='{$user['email']}'");
-                $test_user = pg_fetch_assoc($test_user_query);
-
-                if (!$test_user) {
-                    $new_user_id = generateUserId();
-                    pg_query($con, "INSERT INTO test_users (id, name, email, user_type, contact, created_at) VALUES ('$new_user_id', '{$user['fullname']}', '{$user['email']}', 'rssi-member', '{$user['phone']}', '$date')");
-                } else {
-                    pg_query($con, "UPDATE test_users SET name='{$user['fullname']}', user_type='rssi-member', contact='{$user['phone']}' WHERE id='{$test_user['id']}'");
-                }
-
-                afterLogin($con, $date);
-                return; // Exit the function after successful login
-            }
-        }
+    $blocked = ag_login_blocked($con, $account);
+    if ($blocked) {
+        $login_failed_dialog = $blocked;
+        return;
     }
 
-    // Check in tap (signup table)
-    $query = "SELECT password, absconding, applicant_name, email, telephone FROM signup WHERE email='$username' AND is_active=true";
-    $result = pg_query($con, $query);
-    if ($result && $user = pg_fetch_assoc($result)) {
-        if ($user['password'] !== null && password_verify($password, $user['password'])) {
-            if (!empty($user['absconding'])) {
-                $login_failed_dialog = "Your account has been flagged as inactive. Please contact support.";
+    // Accounts are looked up in this order: member, TAP applicant, iExplore user.
+    $sources = [
+        ['rssi-member', "SELECT password, absconding, fullname AS name, email, phone AS contact FROM rssimyaccount_members WHERE email = $1"],
+        ['tap', "SELECT password, absconding, applicant_name AS name, email, telephone AS contact FROM signup WHERE email = $1 AND is_active=true"],
+        ['iexplore', "SELECT password, absconding, email FROM test_users WHERE email = $1"],
+    ];
+    foreach ($sources as [$type, $sql]) {
+        $result = pg_query_params($con, $sql, [$username]);
+        $user = $result ? pg_fetch_assoc($result) : false;
+        if (!$user || $user['password'] === null || !password_verify($password, $user['password'])) continue;
+
+        if (!empty($user['absconding'])) {
+            $login_failed_dialog = "Your account has been flagged as inactive. Please contact support.";
+            return;
+        }
+        ag_clear($con, $account, 'password');
+        session_regenerate_id(true);
+        $_SESSION['eid'] = $user['email'];
+        $_SESSION['user_type'] = $type;
+
+        if ($type !== 'iexplore') {
+            // Keep a matching iExplore profile for members and TAP applicants
+            $tu = pg_fetch_assoc(pg_query_params($con, "SELECT id FROM test_users WHERE email = $1", [$user['email']]));
+            if (!$tu) {
+                pg_query_params($con, "INSERT INTO test_users (id, name, email, user_type, contact, created_at) VALUES ($1, $2, $3, $4, $5, $6)",
+                    [generateUserId(), $user['name'], $user['email'], $type, $user['contact'], $date]);
             } else {
-                $_SESSION['eid'] = $username;
-                $_SESSION['user_type'] = 'tap';
-
-                // Insert or update user in test_users table
-                $test_user_query = pg_query($con, "SELECT id, name, email, user_type, contact FROM test_users WHERE email='{$user['email']}'");
-                $test_user = pg_fetch_assoc($test_user_query);
-
-                if (!$test_user) {
-                    $new_user_id = generateUserId();
-                    pg_query($con, "INSERT INTO test_users (id, name, email, user_type, contact, created_at) VALUES ('$new_user_id', '{$user['applicant_name']}', '{$user['email']}', 'tap', '{$user['telephone']}', '$date')");
-                } else {
-                    pg_query($con, "UPDATE test_users SET name='{$user['applicant_name']}', user_type='tap', contact='{$user['telephone']}' WHERE id='{$test_user['id']}'");
-                }
-
-                afterLogin($con, $date);
-                return; // Exit the function after successful login
+                pg_query_params($con, "UPDATE test_users SET name = $1, user_type = $2, contact = $3 WHERE id = $4",
+                    [$user['name'], $type, $user['contact'], $tu['id']]);
             }
         }
+        afterLogin($con, $date);
+        return;
     }
 
-    // Check in iexplore (test_users table)
-    $query = "SELECT password, absconding FROM test_users WHERE email='$username'";
-    $result = pg_query($con, $query);
-    if ($result && $user = pg_fetch_assoc($result)) {
-        if ($user['password'] !== null && password_verify($password, $user['password'])) {
-            if (!empty($user['absconding'])) {
-                $login_failed_dialog = "Your account has been flagged as inactive. Please contact support.";
-            } else {
-                $_SESSION['eid'] = $username;
-                $_SESSION['user_type'] = 'iexplore';
-                afterLogin($con, $date);
-                return; // Exit the function after successful login
-            }
-        }
-    }
-
-    // If no match found
+    ag_login_failed($con, $account);
     $login_failed_dialog = "Incorrect username or password.";
 }
 
@@ -569,4 +541,4 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['form_identifier']) &&
     </script>
 </body>
 
-</html>
+</html>

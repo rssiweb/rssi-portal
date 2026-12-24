@@ -2,6 +2,7 @@
 require_once __DIR__ . "/../../bootstrap.php";
 include("../../util/login_util_recruiters.php");
 include("../../util/email.php");
+require_once __DIR__ . "/../../util/auth_guard.php";
 
 // Simple math captcha function
 function generateMathCaptcha()
@@ -39,7 +40,7 @@ $registration_error = "";
 function afterlogin($con, $date)
 {
     $username = $_SESSION['rid'];
-    $user_query = pg_query($con, "select password_updated_by,password_updated_on,default_pass_updated_on from recruiters WHERE email='$username'");
+    $user_query = pg_query_params($con, "select password_updated_by,password_updated_on,default_pass_updated_on from recruiters WHERE email = $1", [$username]);
     $row = pg_fetch_row($user_query);
     $password_updated_by = $row[0];
     $password_updated_on = $row[1];
@@ -60,8 +61,8 @@ function afterlogin($con, $date)
         }
     }
 
-    $user_ip = getUserIpAddr();
-    pg_query($con, "INSERT INTO userlog_member VALUES (DEFAULT,'$username','$user_ip','$date')");
+    $user_ip = ag_ip() ?: ($_SERVER['REMOTE_ADDR'] ?? '');
+    pg_query_params($con, "INSERT INTO userlog_member VALUES (DEFAULT, $1, $2, $3)", [$username, $user_ip, $date]);
 
     if (isset($_SESSION["login_redirect"])) {
         $params = "";
@@ -86,28 +87,37 @@ if (isLoggedIn("rid")) {
 function checkLogin($con, $date)
 {
     global $login_failed_dialog;
-    $username = $_POST['rid'];
-    $password = $_POST['pass'];
+    $username = trim((string)($_POST['rid'] ?? ''));
+    $password = (string)($_POST['pass'] ?? '');
 
-    $query = "SELECT password, absconding FROM recruiters WHERE email='$username'";
-    $result = pg_query($con, $query);
+    $blocked = ag_login_blocked($con, 'recruiter:' . $username);
+    if ($blocked) {
+        $login_failed_dialog = $blocked;
+        return;
+    }
+
+    $result = pg_query_params($con, "SELECT email, password, absconding FROM recruiters WHERE email = $1", [$username]);
     if ($result) {
         $user = pg_fetch_assoc($result);
         if ($user) {
             $existingHashFromDb = $user['password'];
             $absconding = $user['absconding'];
-            if (password_verify($password, $existingHashFromDb)) {
+            if ($existingHashFromDb && password_verify($password, $existingHashFromDb)) {
+                ag_clear($con, 'recruiter:' . $username, 'password');
                 if (!empty($absconding)) {
                     $login_failed_dialog = "Your account has been flagged as inactive. Please contact support.";
                 } else {
-                    $_SESSION['rid'] = $username;
+                    session_regenerate_id(true);
+                    $_SESSION['rid'] = $user['email'];
                     afterlogin($con, $date);
                 }
             } else {
+                ag_login_failed($con, 'recruiter:' . $username);
                 $login_failed_dialog = "Incorrect username or password.";
             }
         } else {
-            $login_failed_dialog = "User not found.";
+            ag_login_failed($con, 'recruiter:' . $username);
+            $login_failed_dialog = "Incorrect username or password.";
         }
     } else {
         $login_failed_dialog = "Error executing query.";
@@ -129,15 +139,17 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['form_type']) && $_POS
     } else {
         // CAPTCHA passed - proceed with registration
         // Basic validation
-        $full_name = pg_escape_string($con, $_POST['full_name']);
-        $company_name = pg_escape_string($con, $_POST['company_name']);
-        $email = pg_escape_string($con, $_POST['email']);
-        $phone = pg_escape_string($con, $_POST['phone']);
-        $company_address = pg_escape_string($con, $_POST['company_address']);
+        $full_name = trim((string)($_POST['full_name'] ?? ''));
+        $company_name = trim((string)($_POST['company_name'] ?? ''));
+        $email = trim((string)($_POST['email'] ?? ''));
+        $phone = trim((string)($_POST['phone'] ?? ''));
+        $company_address = trim((string)($_POST['company_address'] ?? ''));
 
         // Check if email already exists
-        $check_email = pg_query($con, "SELECT email FROM recruiters WHERE email='$email'");
-        if (pg_num_rows($check_email) > 0) {
+        $check_email = pg_query_params($con, "SELECT email FROM recruiters WHERE lower(email) = lower($1)", [$email]);
+        if (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
+            $registration_error = "Please enter a valid email address.";
+        } elseif (pg_num_rows($check_email) > 0) {
             $registration_error = "Email already registered. Please login or use another email.";
         } else {
             // Generate temporary password
@@ -145,27 +157,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['form_type']) && $_POS
             $hashed_password = password_hash($temp_password, PASSWORD_DEFAULT);
 
             // Insert new recruiter with pending status
-            $query = "INSERT INTO recruiters (
-            full_name, 
-            company_name, 
-            email, 
-            phone, 
-            company_address, 
-            password, 
-            is_verified, 
-            created_at
-        ) VALUES (
-            '$full_name',
-            '$company_name',
-            '$email',
-            '$phone',
-            '$company_address',
-            '$hashed_password',
-            false,
-            '$date'
-        )";
-
-            $result = pg_query($con, $query);
+            $result = pg_query_params($con, "INSERT INTO recruiters (full_name, company_name, email, phone, company_address, password, is_verified, created_at)
+                VALUES ($1, $2, $3, $4, $5, $6, false, $7)", [$full_name, $company_name, $email, $phone, $company_address, $hashed_password, $date]);
 
             if ($result) {
                 // Prepare email data
@@ -1161,4 +1154,4 @@ if (isset($_GET['success']) && $_GET['success'] == '1') {
     </script>
 </body>
 
-</html>
+</html>

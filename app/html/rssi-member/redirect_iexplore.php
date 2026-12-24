@@ -11,7 +11,7 @@ if (!isset($_SESSION['aid'])) {
 $user_check = $_SESSION['aid'];
 
 // Step 1: Retrieve name and phone from rssimyaccount_members table
-$rssi_user_query = pg_query($con, "SELECT fullname, phone FROM rssimyaccount_members WHERE email='$user_check'");
+$rssi_user_query = pg_query_params($con, "SELECT fullname, phone FROM rssimyaccount_members WHERE email=$1", [(string)$user_check]);
 $rssi_user = pg_fetch_assoc($rssi_user_query);
 
 if ($rssi_user) {
@@ -132,4 +132,4 @@ $params = $_GET;
 <body>
 </body>
 
-</html>
+</html>

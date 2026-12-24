@@ -1,5 +1,13 @@
 <?php
 require_once __DIR__ . "/../../bootstrap.php";
+
+// Member portal only: refuse requests from anyone who is not logged in.
+if (empty($_SESSION['aid'])) {
+    http_response_code(401);
+    header('Content-Type: application/json');
+    echo json_encode(['success' => false, 'error' => 'Your session has ended. Please log in again.', 'message' => 'Your session has ended. Please log in again.']);
+    exit;
+}
 include("../../util/login_util.php");
 
 // Get parameters
@@ -42,4 +50,4 @@ while ($book = pg_fetch_assoc($books_result)) {
 // Return total count if needed
 // $total_books = pg_fetch_result(pg_query($con, "SELECT COUNT(*) FROM books"), 0, 0);
 // echo '|||' . $total_books; // For example
-?>
+?>

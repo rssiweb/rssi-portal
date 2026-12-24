@@ -1,6 +1,14 @@
 <?php
 require_once __DIR__ . "/../../bootstrap.php";
 
+// Member portal only: refuse requests from anyone who is not logged in.
+if (empty($_SESSION['aid'])) {
+    http_response_code(401);
+    header('Content-Type: application/json');
+    echo json_encode(['success' => false, 'error' => 'Your session has ended. Please log in again.', 'message' => 'Your session has ended. Please log in again.']);
+    exit;
+}
+
 header('Content-Type: application/json');
 
 $searchTerm = isset($_GET['q']) ? trim($_GET['q']) : '';
@@ -29,4 +37,4 @@ while ($row = pg_fetch_assoc($result)) {
     ];
 }
 
-echo json_encode(['results' => $groups]);
+echo json_encode(['results' => $groups]);

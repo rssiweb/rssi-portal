@@ -1,6 +1,12 @@
 <?php
 require_once __DIR__ . "/../../bootstrap.php";
 
+// Member portal only: send anyone who is not logged in to the login page.
+if (empty($_SESSION['aid'])) {
+    header('Location: index.php');
+    exit;
+}
+
 $type = $_GET['type'] ?? '';
 $id = $_GET['id'] ?? 0;
 
@@ -21,7 +27,7 @@ if (!in_array($type, ['health', 'period', 'pad'])) {
 //     WHERE r." . getIdColumn($type) . "= '$id'
 // "));
 
-$record = pg_fetch_assoc(pg_query($con, "
+$recordRes = @pg_query_params($con, "
     SELECT r.*, 
            COALESCE(s.studentname, p.name) AS studentname,
            COALESCE(s.class, 'N/A') AS class,
@@ -38,8 +44,9 @@ $record = pg_fetch_assoc(pg_query($con, "
         ON r." . getStudentColumn($type) . " = p.id::varchar
     JOIN rssimyaccount_members a 
         ON r." . getRecordedByColumn($type) . " = a.associatenumber
-    WHERE r." . getIdColumn($type) . " = '$id'
-"));
+    WHERE r." . getIdColumn($type) . " = $1
+", [(string)$id]);
+$record = $recordRes ? pg_fetch_assoc($recordRes) : false;
 
 if (!$record) {
     die('Record not found');
@@ -626,4 +633,4 @@ header('Content-Type: text/html');
     </script>
 </body>
 
-</html>
+</html>

@@ -18,6 +18,14 @@ if (strpos($_SERVER['REQUEST_URI'], '/rssi-student/') !== false) {
 
 // Set the session name
 session_name($sessionName);
+// Member portal: the session cookie is not readable by scripts, is sent only over HTTPS when the site is on HTTPS,
+// and is not sent with requests started by other sites. Session ids the server did not create are refused.
+if ($sessionName === 'rssi-member-session') {
+    $httpsOn = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') || strtolower($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '') === 'https';
+    ini_set('session.use_strict_mode', '1');
+    ini_set('session.use_only_cookies', '1');
+    session_set_cookie_params(['lifetime' => 0, 'path' => '/', 'secure' => $httpsOn, 'httponly' => true, 'samesite' => 'Lax']);
+}
 session_start(); // Start the session after assigning the name
 date_default_timezone_set('Asia/Kolkata');
 

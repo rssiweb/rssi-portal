@@ -41,7 +41,7 @@ if (isset($_GET['scode']) && !empty($_GET['scode'])) {
         ) a ON a.appraisee_associatenumber = m.associatenumber
         LEFT JOIN associate_exit e ON e.exit_associate_id = m.associatenumber
         LEFT JOIN rssimyaccount_members interviewer ON interviewer.associatenumber = e.exit_submitted_by
-        WHERE m.scode = '$id'
+        WHERE m.scode = $1
     ";
 
     // Fetch certificate information
@@ -55,13 +55,13 @@ if (isset($_GET['scode']) && !empty($_GET['scode'])) {
         FROM rssimyaccount_members
     ) faculty ON c.awarded_to_id = faculty.associatenumber
     LEFT JOIN rssimyaccount_members nominated_by ON c.nominatedby = nominated_by.associatenumber
-    WHERE (faculty.scode = '$id' OR c.out_scode = '$id') 
+    WHERE (faculty.scode = $1 OR c.out_scode = $1) 
     AND c.badge_name NOT IN ('Offer Letter', 'Joining Letter') 
     ORDER BY c.issuedon DESC
 ";
 
-    $associateResult = pg_query($con, $associateQuery);
-    $certificateResult = pg_query($con, $certificateQuery);
+    $associateResult = pg_query_params($con, $associateQuery, [(string)$id]);
+    $certificateResult = pg_query_params($con, $certificateQuery, [(string)$id]);
 
     if (!$associateResult || !$certificateResult) {
         $error = "An error occurred while fetching data.";
@@ -360,4 +360,4 @@ function maskPhone($phone, $visible = 4)
     </script>
 </body>
 
-</html>
+</html>

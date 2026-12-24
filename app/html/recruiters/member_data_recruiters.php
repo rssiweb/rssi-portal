@@ -2,9 +2,7 @@
 require_once __DIR__ . "/../../bootstrap.php";
 
 $user_check = $_SESSION['rid'];
-$view_users_query = "SELECT * FROM recruiters
-WHERE email='$user_check'"; // Select query for viewing users.
-$run = pg_query($con, $view_users_query); // Execute the SQL query.
+$run = pg_query_params($con, "SELECT * FROM recruiters WHERE email = $1", [(string)$user_check]);
 
 while ($row = pg_fetch_assoc($run)) { // Fetch the result as an associative array.
     // Now $row is an associative array with column names as keys.

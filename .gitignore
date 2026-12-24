@@ -7,3 +7,7 @@ app/models/*~
 .env.local
 .env.*.local
 *.env
+
+# Google service-account keys (the portal reads STORAGE_CRED from the environment instead)
+app/metal-sky-*.json
+*-service-account*.json

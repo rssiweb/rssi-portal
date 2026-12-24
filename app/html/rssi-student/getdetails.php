@@ -65,7 +65,7 @@
 <?php
 
 @$id = $_GET['scode'];
-$result = pg_query($con, "SELECT * FROM rssimyprofile_student WHERE scode='$id'");
+$result = pg_query_params($con, "SELECT * FROM rssimyprofile_student WHERE scode=$1", [(string)$id]);
 if (!$result) {
     echo "An error occurred.\n";
     exit;

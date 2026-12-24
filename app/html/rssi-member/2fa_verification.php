@@ -1,9 +1,15 @@
 <?php
 require_once __DIR__ . "/../../bootstrap.php";
 include("../../util/login_util.php");
+require_once __DIR__ . "/../../util/auth_guard.php";
 
 use OTPHP\TOTP;
 
+/*
+ * Second login step for people with Google Authenticator set up (index.php sends them here after the password).
+ * A code works once (no replay within its 30 seconds). After AG_LIMITS['totp'] wrong codes in 15 minutes
+ * the person goes back to the password step and must wait.
+ */
 if (!isset($_SESSION['otp_verification_user'])) {
     header("Location: index.php");
     exit;
@@ -11,67 +17,42 @@ if (!isset($_SESSION['otp_verification_user'])) {
 
 $user = $_SESSION['otp_verification_user'];
 
-// Fetch user's secret from DB
-$query = "SELECT twofa_secret FROM rssimyaccount_members WHERE email=$1";
-$stmt = pg_prepare($con, "get_user_2fa_secret", $query);
-$res = pg_execute($con, "get_user_2fa_secret", [$user]);
-$row = pg_fetch_assoc($res);
-
+$res = pg_query_params($con, "SELECT twofa_secret FROM rssimyaccount_members WHERE email = $1", [$user]);
+$row = $res ? pg_fetch_assoc($res) : null;
 if (!$row || empty($row['twofa_secret'])) {
-    echo "2FA is not set up for your account.";
+    unset($_SESSION['otp_verification_user']);
+    header("Location: index.php");
     exit;
 }
-
-$secret = $row['twofa_secret'];
-$totp = TOTP::create($secret);
-
-// --- Add logUserLogin function here ---
-function logUserLogin($con, $username, $date)
-{
-    function getUserIpAddr()
-    {
-        if (!empty($_SERVER['HTTP_CLIENT_IP']) && filter_var($_SERVER['HTTP_CLIENT_IP'], FILTER_VALIDATE_IP)) {
-            return $_SERVER['HTTP_CLIENT_IP'];
-        } elseif (!empty($_SERVER['HTTP_X_FORWARDED_FOR'])) {
-            $ipList = explode(',', $_SERVER['HTTP_X_FORWARDED_FOR']);
-            $ip = trim($ipList[0]);
-            return filter_var($ip, FILTER_VALIDATE_IP) ? $ip : $_SERVER['REMOTE_ADDR'];
-        } else {
-            return $_SERVER['REMOTE_ADDR'];
-        }
-    }
-
-    $user_ip = getUserIpAddr();
-    pg_query($con, "INSERT INTO userlog_member VALUES (DEFAULT, '$username', '$user_ip', '$date')");
-}
+$totp = TOTP::create($row['twofa_secret']);
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['verify_totp'])) {
-    $otpEntered = $_POST['otp_code'];
-    if ($totp->verify($otpEntered)) {
-        $_SESSION['aid'] = $user;
-        unset($_SESSION['otp_verification_user']);
-        logUserLogin($con, $user, date('Y-m-d H:i:s'));
-
-        // --- Build redirect URL ---
-        $redirect = "home.php"; // default
-        if (isset($_SESSION["login_redirect"])) {
-            $params = "";
-            if (isset($_SESSION["login_redirect_params"])) {
-                foreach ($_SESSION["login_redirect_params"] as $key => $value) {
-                    $params .= "$key=" . urlencode($value) . "&";
-                }
-                unset($_SESSION["login_redirect_params"]);
-            }
-            $redirect = $_SESSION["login_redirect"] . ($params ? "?" . rtrim($params, "&") : "");
-            unset($_SESSION["login_redirect"]);
-        }
-
-        echo json_encode(["status" => "SUCCESS_2FA", "redirect" => $redirect]);
+    header('Content-Type: application/json');
+    $locked = function () use ($user) {
+        unset($_SESSION['otp_verification_user']);   // start again from the password
+        echo json_encode(["status" => "LOCKED_2FA", "message" => "Too many wrong codes. Please wait " . ag_wait_text() . " and log in again.", "redirect" => "index.php"]);
         exit;
-    } else {
-        echo json_encode(["status" => "FAIL_2FA"]);
+    };
+    if (ag_blocked($con, $user, 'totp')) $locked();
+
+    $otpEntered = preg_replace('/\s+/', '', (string)($_POST['otp_code'] ?? ''));
+    $now = time();
+    $ok = preg_match('/^\d{6}$/', $otpEntered) && $totp->verify($otpEntered, $now);
+    if ($ok && !ag_totp_fresh($con, $user, intdiv($now, $totp->getPeriod()))) {
+        echo json_encode(["status" => "FAIL_2FA", "message" => "This code was already used. Please wait for the next code in your app."]);
         exit;
     }
+    if ($ok) {
+        ag_clear($con, $user, 'totp');
+        ag_login($con, $user);
+        echo json_encode(["status" => "SUCCESS_2FA", "redirect" => ag_redirect_after_login()]);
+        exit;
+    }
+    ag_fail($con, $user, 'totp');
+    if (ag_blocked($con, $user, 'totp')) $locked();
+    $left = AG_LIMITS['totp'] - ag_count($con, $user, 'totp');
+    echo json_encode(["status" => "FAIL_2FA", "message" => "Invalid code. Please try again." . ($left <= 2 ? " $left tr" . ($left === 1 ? 'y' : 'ies') . " left." : '')]);
+    exit;
 }
 ?>
 
@@ -278,8 +259,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['verify_totp'])) {
                         const data = JSON.parse(response); // expect JSON
                         if (data.status === "SUCCESS_2FA") {
                             window.location.href = data.redirect; // dynamic redirect
+                        } else if (data.status === "LOCKED_2FA") {
+                            alert(data.message);
+                            window.location.href = data.redirect;
                         } else {
-                            alert("Invalid code. Please try again.");
+                            alert(data.message || "Invalid code. Please try again.");
                             otpInput.value = ""; // reset field
                             otpInput.focus(); // refocus
                             btn.classList.remove("btn-loading");
@@ -316,4 +300,4 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['verify_totp'])) {
     </script>
 </body>
 
-</html>
+</html>

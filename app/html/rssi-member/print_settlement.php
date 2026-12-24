@@ -1,6 +1,12 @@
 <?php
 require_once __DIR__ . "/../../bootstrap.php";
 
+// Member portal only: send anyone who is not logged in to the login page.
+if (empty($_SESSION['aid'])) {
+    header('Location: index.php');
+    exit;
+}
+
 if (!isset($_GET['settlement_id'])) {
     die("Settlement ID required");
 }
@@ -231,4 +237,4 @@ $payments = pg_fetch_all($paymentsResult) ?? [];
     </script>
 </body>
 
-</html>
+</html>

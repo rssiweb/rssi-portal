@@ -1,6 +1,12 @@
 <?php
 require_once __DIR__ . "/../../bootstrap.php";
 
+// Member portal only: send anyone who is not logged in to the login page.
+if (empty($_SESSION['aid'])) {
+    header('Location: index.php');
+    exit;
+}
+
 if ($_SERVER['REQUEST_METHOD'] !== 'POST' || !isset($_POST['create_settlement'])) {
     header("Location: settlement.php");
     exit;
@@ -18,7 +24,7 @@ foreach ($required as $field) {
 
 // Get payment IDs
 $paymentIds = explode(',', $_POST['payment_ids']);
-$paymentIds = array_filter($paymentIds, 'is_numeric');
+$paymentIds = array_values(array_filter(array_map('trim', $paymentIds), 'ctype_digit'));
 if (empty($paymentIds)) {
     $_SESSION['error'] = "No valid payments selected";
     header("Location: settlement.php");
@@ -39,16 +45,11 @@ pg_query($con, "BEGIN");
 
 try {
     // Create settlement record
-    $insertQuery = "INSERT INTO settlements (
-                        settlement_date, total_amount, cash_amount, online_amount, 
-                        settled_by, notes
-                    ) VALUES (
-                        '{$_POST['settlement_date']}', {$totals['total_amount']}, {$totals['cash_amount']}, 
-                        {$totals['online_amount']}, '{$_POST['settled_by']}', " .
-                        (!empty($_POST['notes']) ? "'".pg_escape_string($con, $_POST['notes'])."'" : 'NULL') . "
-                    ) RETURNING id";
-    
-    $result = pg_query($con, $insertQuery);
+    $result = pg_query_params($con, "INSERT INTO settlements (settlement_date, total_amount, cash_amount, online_amount, settled_by, notes)
+                    VALUES ($1, $2, $3, $4, $5, $6) RETURNING id", [
+        (string)$_POST['settlement_date'], $totals['total_amount'], $totals['cash_amount'], $totals['online_amount'],
+        (string)$_POST['settled_by'], !empty($_POST['notes']) ? (string)$_POST['notes'] : null,
+    ]);
     $settlementId = pg_fetch_result($result, 0, 0);
     
     if (!$settlementId) {
@@ -57,7 +58,7 @@ try {
     
     // Update payments
     $updateQuery = "UPDATE fee_payments 
-                    SET is_settled = TRUE, settlement_id = $settlementId
+                    SET is_settled = TRUE, settlement_id = " . (int)$settlementId . "
                     WHERE id IN (" . implode(',', $paymentIds) . ")";
     
     $updateResult = pg_query($con, $updateQuery);
@@ -76,4 +77,4 @@ try {
 }
 
 header("Location: settlement.php");
-exit;
+exit;

@@ -2,58 +2,24 @@
 require_once __DIR__ . "/../../bootstrap.php";
 include("../../util/login_util.php");
 include("../../util/email.php");
+require_once __DIR__ . "/../../util/auth_guard.php";
 
+/*
+ * Member login: email + password, then a second step:
+ *   - Google Authenticator code (2fa_verification.php) when it is set up, otherwise
+ *   - a 6-digit code sent by email (this page).
+ * Only after the second step is the person logged in ($_SESSION['aid'], with a new session id).
+ * All queries are parameterised. Failed tries are limited per email (util/auth_guard.php).
+ */
 $date = date('Y-m-d H:i:s');
 $login_failed_dialog = "";
 
-// Function to log user login
-function logUserLogin($con, $username, $date)
-{
-    function getUserIpAddr()
-    {
-        if (!empty($_SERVER['HTTP_CLIENT_IP']) && filter_var($_SERVER['HTTP_CLIENT_IP'], FILTER_VALIDATE_IP)) {
-            return $_SERVER['HTTP_CLIENT_IP'];
-        } elseif (!empty($_SERVER['HTTP_X_FORWARDED_FOR'])) {
-            $ipList = explode(',', $_SERVER['HTTP_X_FORWARDED_FOR']);
-            $ip = trim($ipList[0]);
-            return filter_var($ip, FILTER_VALIDATE_IP) ? $ip : $_SERVER['REMOTE_ADDR'];
-        } else {
-            return $_SERVER['REMOTE_ADDR'];
-        }
-    }
-
-    $user_ip = getUserIpAddr();
-    pg_query($con, "INSERT INTO userlog_member VALUES (DEFAULT, '$username', '$user_ip', '$date')");
-}
-
 function afterlogin($con, $date)
 {
-    $user_check = $_SESSION['aid'];
-
-    // Log the user login
-    logUserLogin($con, $user_check, $date);
-
-    $user_query = pg_query($con, "SELECT password_updated_by, password_updated_on, default_pass_updated_on FROM rssimyaccount_members WHERE email='$user_check'");
-    $row = pg_fetch_row($user_query);
-    $password_updated_by = $row[0];
-    $password_updated_on = $row[1];
-    $default_pass_updated_on = $row[2];
-
-    passwordCheck($password_updated_by, $password_updated_on, $default_pass_updated_on);
-
-    if (isset($_SESSION["login_redirect"])) {
-        $params = "";
-        if (isset($_SESSION["login_redirect_params"])) {
-            foreach ($_SESSION["login_redirect_params"] as $key => $value) {
-                $params .= "$key=$value&";
-            }
-            unset($_SESSION["login_redirect_params"]);
-        }
-        header("Location: " . $_SESSION["login_redirect"] . '?' . $params);
-        unset($_SESSION["login_redirect"]);
-    } else {
-        header("Location: home.php");
-    }
+    $r = pg_query_params($con, "SELECT password_updated_by, password_updated_on, default_pass_updated_on FROM rssimyaccount_members WHERE email = $1", [$_SESSION['aid']]);
+    $row = $r ? pg_fetch_row($r) : null;
+    if ($row) passwordCheck($row[0], $row[1], $row[2]);
+    header("Location: " . ag_redirect_after_login());
     exit;
 }
 
@@ -63,218 +29,183 @@ if (isLoggedIn("aid")) {
 
 function generateOTP($length = 6)
 {
-    return str_pad(rand(0, pow(10, $length) - 1), $length, '0', STR_PAD_LEFT);
+    return str_pad((string)random_int(0, 10 ** $length - 1), $length, '0', STR_PAD_LEFT);
 }
 
+/** Send a new email code. Returns true, or a message when sending is not allowed right now. */
 function sendOTPEmail($con, $username)
 {
-    // Generate OTP
+    // at most one code every 30 seconds (the page shows the same countdown) and AG_LIMITS['otp_send'] per 15 minutes
+    if (time() - (int)($_SESSION['ag_otp_sent_at'] ?? 0) < 30) return 'Please wait a few seconds before asking for a new code.';
+    if (ag_blocked($con, $username, 'otp_send')) return 'Too many codes were sent. Please try again in ' . ag_wait_text() . '.';
+
     $otp = generateOTP();
-    $otp_created_at = date('Y-m-d H:i:s');
+    $r = pg_query_params($con, "UPDATE rssimyaccount_members SET otp_code = $1, otp_created_at = $2, otp_attempts = 0 WHERE email = $3 RETURNING fullname",
+        [password_hash($otp, PASSWORD_DEFAULT), date('Y-m-d H:i:s'), $username]);
+    $user = $r ? pg_fetch_assoc($r) : null;
+    if (!$user) return false;
+    ag_fail($con, $username, 'otp_send');   // counts sends
+    $_SESSION['ag_otp_sent_at'] = time();
 
-    // Hash OTP before storing (just like passwords)
-    $hashedOtp = password_hash($otp, PASSWORD_DEFAULT);
-
-    // Store hashed OTP in database
-    $update_query = "UPDATE rssimyaccount_members SET otp_code = '$hashedOtp', otp_created_at = '$otp_created_at', otp_attempts = 0 WHERE email = '$username'";
-    pg_query($con, $update_query);
-
-    // Get user details
-    $user_query = pg_query($con, "SELECT fullname FROM rssimyaccount_members WHERE email='$username'");
-    $user = pg_fetch_assoc($user_query);
-    $name = $user['fullname'];
-
-    // Prepare email data
-    $email_data = [
-        "name" => $name,
+    sendEmail("otp_verification", [
+        "name" => $user['fullname'],
         "email" => $username,
-        "otp_code" => $otp, // Send plain text OTP in email
-        "valid_time" => "10 minutes" // OTP validity period
-    ];
-
-    // Send email
-    sendEmail("otp_verification", $email_data, $username, false);
-
+        "otp_code" => $otp,
+        "valid_time" => "10 minutes",
+    ], $username, false);
     return true;
 }
 
 function verifyOTP($con, $username, $entered_otp)
 {
-    // Get stored OTP details
-    $query = "SELECT otp_code, otp_created_at, otp_attempts FROM rssimyaccount_members WHERE email='$username'";
-    $result = pg_query($con, $query);
-    $user = pg_fetch_assoc($result);
+    if (ag_blocked($con, $username, 'email_otp')) return "max_attempts";
+    $r = pg_query_params($con, "SELECT otp_code, otp_created_at, otp_attempts FROM rssimyaccount_members WHERE email = $1", [$username]);
+    $user = $r ? pg_fetch_assoc($r) : null;
+    if (!$user || empty($user['otp_code'])) return false;
+    if ((int)$user['otp_attempts'] >= 5) return "max_attempts";
+    if (time() - strtotime($user['otp_created_at']) > 600) return "expired";
 
-    if (!$user || empty($user['otp_code'])) {
-        return false;
-    }
-
-    // Verify OTP using password_verify (just like password verification)
-    $stored_otp_hash = $user['otp_code'];
-    $otp_created_at = $user['otp_created_at'];
-    $otp_attempts = $user['otp_attempts'];
-
-    // Check if OTP attempts exceeded
-    if ($otp_attempts >= 5) {
-        return "max_attempts";
-    }
-
-    // Check if OTP is expired (10 minutes)
-    $current_time = time();
-    $otp_time = strtotime($otp_created_at);
-    if (($current_time - $otp_time) > 600) { // 10 minutes in seconds
-        return "expired";
-    }
-
-    // Verify OTP using password_verify
-    if (password_verify($entered_otp, $stored_otp_hash)) {
-        // Clear OTP data after successful verification
-        pg_query($con, "UPDATE rssimyaccount_members SET otp_code = NULL, otp_created_at = NULL, otp_attempts = 0 WHERE email = '$username'");
+    if (preg_match('/^\d{6}$/', (string)$entered_otp) && password_verify((string)$entered_otp, $user['otp_code'])) {
+        pg_query_params($con, "UPDATE rssimyaccount_members SET otp_code = NULL, otp_created_at = NULL, otp_attempts = 0 WHERE email = $1", [$username]);
+        ag_clear($con, $username, 'email_otp');
         return true;
-    } else {
-        // Increment failed attempts
-        pg_query($con, "UPDATE rssimyaccount_members SET otp_attempts = otp_attempts + 1 WHERE email = '$username'");
-        return false;
     }
+    pg_query_params($con, "UPDATE rssimyaccount_members SET otp_attempts = otp_attempts + 1 WHERE email = $1", [$username]);
+    ag_fail($con, $username, 'email_otp');
+    return false;
 }
 
 function checkLogin($con, $date)
 {
     global $login_failed_dialog;
-    $username = strtolower($_POST['aid']);
-    $password = $_POST['pass'];
+    $username = strtolower(trim((string)($_POST['aid'] ?? '')));
+    $password = (string)($_POST['pass'] ?? '');
+    $wrong = "Incorrect email or password.";   // same message whether or not the account exists
 
-    $query = "SELECT password, absconding, twofa_enabled, twofa_secret FROM rssimyaccount_members WHERE email='$username'";
-    $result = pg_query($con, $query);
-    if ($result) {
-        $user = pg_fetch_assoc($result);
-        if ($user) {
-            $existingHashFromDb = $user['password'];
-            $absconding = $user['absconding'];
-            $twofa_enabled = $user['twofa_enabled'];
-            $twofa_secret = $user['twofa_secret'];
-
-            if (password_verify($password, $existingHashFromDb)) {
-                if (!empty($absconding)) {
-                    $login_failed_dialog = "Your account has been flagged as inactive. Please contact support.";
-                } else {
-                    // Set session for OTP / 2FA verification
-                    $_SESSION['otp_verification_user'] = $username;
-
-                    if ($twofa_enabled == 't' && !empty($twofa_secret)) {
-                        // Redirect to Authenticator TOTP verification page
-                        header("Location: 2fa_verification.php"); // new page for TOTP verification
-                        exit;
-                    } else {
-                        // Continue email OTP flow
-                        if (sendOTPEmail($con, $username)) {
-                            header("Location: index.php?otp_verification=1");
-                            exit;
-                        } else {
-                            $login_failed_dialog = "Failed to send OTP. Please try again.";
-                        }
-                    }
-                }
-            } else {
-                $login_failed_dialog = "Incorrect username or password.";
-            }
-        } else {
-            $login_failed_dialog = "User not found.";
-        }
-    } else {
-        $login_failed_dialog = "Error executing query.";
+    if (!filter_var($username, FILTER_VALIDATE_EMAIL) || $password === '') {
+        $login_failed_dialog = $wrong;
+        return;
     }
+    if (ag_blocked($con, $username, 'password')) {
+        $login_failed_dialog = "Too many failed attempts. Please wait " . ag_wait_text() . " and try again, or reset your password.";
+        return;
+    }
+    $ipKey = ag_ip() !== '' ? 'ip:' . ag_ip() : '';   // limit per network too (one password tried on many accounts)
+    if ($ipKey !== '' && ag_blocked($con, $ipKey, 'password_ip')) {
+        $login_failed_dialog = "Too many failed login attempts from your network. Please wait " . ag_wait_text() . " and try again.";
+        return;
+    }
+    $result = pg_query_params($con, "SELECT password, absconding, twofa_enabled, twofa_secret FROM rssimyaccount_members WHERE email = $1", [$username]);
+    if (!$result) {
+        $login_failed_dialog = "Something went wrong. Please try again.";
+        return;
+    }
+    $user = pg_fetch_assoc($result);
+    // check a hash even when there is no account, so both take about the same time
+    $hash = $user['password'] ?? '$2y$10$usesomesillystringfore7hnbRJHxXVLeakoG8K30oukPsA.ztMG';
+    if (!password_verify($password, (string)$hash) || !$user) {
+        ag_fail($con, $username, 'password');
+        if ($ipKey !== '') ag_fail($con, $ipKey, 'password_ip');
+        $login_failed_dialog = $wrong;
+        return;
+    }
+    if (!empty($user['absconding'])) {
+        $login_failed_dialog = "Your account has been flagged as inactive. Please contact support.";
+        return;
+    }
+    ag_clear($con, $username, 'password');
+
+    // password is right: new session id, then the second step
+    session_regenerate_id(true);
+    $_SESSION['otp_verification_user'] = $username;
+    unset($_SESSION['ag_otp_sent_at']);
+
+    if ($user['twofa_enabled'] == 't' && !empty($user['twofa_secret'])) {
+        header("Location: 2fa_verification.php");
+        exit;
+    }
+    $sent = sendOTPEmail($con, $username);
+    if ($sent === true) {
+        header("Location: index.php?otp_verification=1");
+        exit;
+    }
+    $login_failed_dialog = is_string($sent) ? $sent : "Failed to send the code. Please try again.";
 }
 
-// Handle AJAX OTP verification
+$otpError = function ($result) {
+    if ($result === "expired") return "The code has expired. Please ask for a new one.";
+    if ($result === "max_attempts") return "Too many wrong codes. Please ask for a new code, or wait " . ag_wait_text() . ".";
+    return "Invalid code. Please try again.";
+};
+
+// ---- email code, AJAX
 if (!empty($_SERVER['HTTP_X_REQUESTED_WITH']) && strtolower($_SERVER['HTTP_X_REQUESTED_WITH']) == 'xmlhttprequest') {
+    header('Content-Type: application/json');
     if (isset($_POST['verify_otp_ajax']) && isset($_SESSION['otp_verification_user'])) {
         $username = $_SESSION['otp_verification_user'];
-        $entered_otp = $_POST['otp_code'];
-
-        $verification_result = verifyOTP($con, $username, $entered_otp);
-
-        if ($verification_result === true) {
-            // OTP verified successfully
-            $_SESSION['aid'] = $username;
-            unset($_SESSION['otp_verification_user']);
-
-            // Log the user login
-            logUserLogin($con, $username, $date);
-
-            echo json_encode(['success' => true, 'redirect' => 'home.php']);
-            exit;
+        $res = verifyOTP($con, $username, $_POST['otp_code'] ?? '');
+        if ($res === true) {
+            ag_login($con, $username);
+            echo json_encode(['success' => true, 'redirect' => ag_redirect_after_login()]);
         } else {
-            $error_msg = "Invalid OTP. Please try again.";
-            if ($verification_result === "expired") {
-                $error_msg = "OTP has expired. Please request a new one.";
-            } elseif ($verification_result === "max_attempts") {
-                $error_msg = "Too many failed attempts. Please request a new OTP.";
-            }
-
-            echo json_encode(['success' => false, 'error' => $error_msg]);
-            exit;
+            echo json_encode(['success' => false, 'error' => $otpError($res)]);
         }
+        exit;
     }
-
     if (isset($_POST['resend_otp_ajax']) && isset($_SESSION['otp_verification_user'])) {
-        $username = $_SESSION['otp_verification_user'];
-        if (sendOTPEmail($con, $username)) {
-            echo json_encode(['success' => true, 'message' => 'New OTP has been sent to your email.']);
-            exit;
-        } else {
-            echo json_encode(['success' => false, 'error' => 'Failed to resend OTP. Please try again.']);
-            exit;
-        }
+        $sent = sendOTPEmail($con, $_SESSION['otp_verification_user']);
+        echo json_encode($sent === true
+            ? ['success' => true, 'message' => 'A new code has been sent to your email.']
+            : ['success' => false, 'error' => is_string($sent) ? $sent : 'Failed to send a new code. Please try again.']);
+        exit;
+    }
+    if (isset($_POST['verify_otp_ajax']) || isset($_POST['resend_otp_ajax'])) {
+        echo json_encode(['success' => false, 'error' => 'Your session has expired. Please log in again.']);
+        exit;
     }
 }
 
+// ---- forms without JavaScript
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     if (isset($_POST['login'])) {
         checkLogin($con, $date);
     } elseif (isset($_POST['verify_otp'])) {
-        // Traditional form submission fallback
-        $username = $_SESSION['otp_verification_user'];
-        $entered_otp = $_POST['otp_code'];
-
-        $verification_result = verifyOTP($con, $username, $entered_otp);
-
-        if ($verification_result === true) {
-            // OTP verified successfully, complete login
-            $_SESSION['aid'] = $username;
-            unset($_SESSION['otp_verification_user']);
-            afterlogin($con, $date);
-        } else {
-            if ($verification_result === "expired") {
-                $login_failed_dialog = "OTP has expired. Please request a new one.";
-            } elseif ($verification_result === "max_attempts") {
-                $login_failed_dialog = "Too many failed attempts. Please request a new OTP.";
-            } else {
-                $login_failed_dialog = "Invalid OTP. Please try again.";
-            }
-
-            // Stay on OTP verification page
-            header("Location: index.php?otp_verification=1&error=1");
-            exit;
-        }
-    } elseif (isset($_POST['resend_otp'])) {
-        // Resend OTP - traditional form submission fallback
-        if (isset($_SESSION['otp_verification_user'])) {
-            $username = $_SESSION['otp_verification_user'];
-            if (sendOTPEmail($con, $username)) {
-                header("Location: index.php?otp_verification=1&resent=1");
-                exit;
-            } else {
-                $login_failed_dialog = "Failed to resend OTP. Please try again.";
-                header("Location: index.php?otp_verification=1&error=1");
-                exit;
-            }
-        } else {
-            $login_failed_dialog = "Session expired. Please login again.";
+        if (!isset($_SESSION['otp_verification_user'])) {
             header("Location: index.php");
             exit;
         }
+        $username = $_SESSION['otp_verification_user'];
+        $res = verifyOTP($con, $username, $_POST['otp_code'] ?? '');
+        if ($res === true) {
+            ag_login($con, $username);
+            afterlogin($con, $date);
+        }
+        $_SESSION['otp_flash'] = $otpError($res);
+        header("Location: index.php?otp_verification=1&error=1");
+        exit;
+    } elseif (isset($_POST['resend_otp'])) {
+        if (!isset($_SESSION['otp_verification_user'])) {
+            header("Location: index.php");
+            exit;
+        }
+        $sent = sendOTPEmail($con, $_SESSION['otp_verification_user']);
+        if ($sent === true) {
+            header("Location: index.php?otp_verification=1&resent=1");
+            exit;
+        }
+        $_SESSION['otp_flash'] = is_string($sent) ? $sent : "Failed to send a new code. Please try again.";
+        header("Location: index.php?otp_verification=1&error=1");
+        exit;
     }
+}
+if (isset($_GET['error']) && !empty($_SESSION['otp_flash'])) {
+    $login_failed_dialog = $_SESSION['otp_flash'];
+}
+unset($_SESSION['otp_flash']);
+// the code page only makes sense right after the password step
+if (isset($_GET['otp_verification']) && !isset($_SESSION['otp_verification_user'])) {
+    header("Location: index.php");
+    exit;
 }
 ?>
 <?php
@@ -555,7 +486,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['form_identifier']) &&
                         <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
                     </div>
                     <div class="modal-body">
-                        <p><?php echo $login_failed_dialog ?></p>
+                        <p><?php echo htmlspecialchars($login_failed_dialog, ENT_QUOTES, 'UTF-8') ?></p>
                     </div>
                 </div>
             </div>
@@ -636,7 +567,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['form_identifier']) &&
 
             <?php if (isset($_GET['error'])): ?>
                 // Show error alert if OTP verification failed
-                alert('<?php echo $login_failed_dialog; ?>');
+                alert(<?php echo json_encode($login_failed_dialog ?: 'Invalid code. Please try again.'); ?>);
             <?php endif; ?>
 
             if (otpInput) {
@@ -782,4 +713,4 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['form_identifier']) &&
     </script>
 </body>
 
-</html>
+</html>

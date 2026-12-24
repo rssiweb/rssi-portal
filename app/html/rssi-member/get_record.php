@@ -1,6 +1,12 @@
 <?php
 require_once __DIR__ . "/../../bootstrap.php";
 
+// Member portal only: refuse requests from anyone who is not logged in.
+if (empty($_SESSION['aid'])) {
+    http_response_code(401);
+    exit('Your session has ended. Please log in again.');
+}
+
 $type = $_GET['type'] ?? '';
 $id = $_GET['id'] ?? 0;
 $mode = $_GET['mode'] ?? 'view';
@@ -13,22 +19,19 @@ if (!in_array($type, ['health', 'period', 'pad'])) {
 // Fetch record based on type
 switch ($type) {
     case 'health':
-        $record = pg_fetch_assoc(pg_query(
+        $record = ($res = @pg_query_params(
             $con,
-            "SELECT * FROM student_health_records WHERE id = $id"
-        ));
+            "SELECT * FROM student_health_records WHERE id = $1", [(string)$id])) ? pg_fetch_assoc($res) : false;
         break;
     case 'period':
-        $record = pg_fetch_assoc(pg_query(
+        $record = ($res = @pg_query_params(
             $con,
-            "SELECT * FROM student_period_records WHERE id = $id"
-        ));
+            "SELECT * FROM student_period_records WHERE id = $1", [(string)$id])) ? pg_fetch_assoc($res) : false;
         break;
     case 'pad':
-        $record = pg_fetch_assoc(pg_query(
+        $record = ($res = @pg_query_params(
             $con,
-            "SELECT * FROM stock_out WHERE transaction_out_id = '$id'"
-        ));
+            "SELECT * FROM stock_out WHERE transaction_out_id = $1", [(string)$id])) ? pg_fetch_assoc($res) : false;
         break;
 }
 

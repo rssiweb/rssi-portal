@@ -13,10 +13,10 @@ $view_users_query = "
         WHERE CURRENT_DATE BETWEEN fromdate AND todate AND status='Approved'
     ) onleave 
     ON rssimyaccount_members.associatenumber = onleave.applicantid
-    WHERE email = '$user_check';";
+    WHERE email = $1;";
 
-// Execute the query
-$run = pg_query($con, $view_users_query);
+// Execute the query (parameterised: the session value never becomes part of the SQL)
+$run = pg_query_params($con, $view_users_query, [(string)$user_check]);
 
 // Fetch the result as an associative array
 while ($row = pg_fetch_assoc($run)) {
@@ -56,4 +56,4 @@ $active_roles_run = pg_query($con, $active_roles_query);
 $active_roles = [];
 while ($r = pg_fetch_assoc($active_roles_run)) {
     $active_roles[] = $r['role_name'];
-}
+}

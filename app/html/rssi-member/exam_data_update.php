@@ -1,5 +1,11 @@
 <?php
 require_once __DIR__ . "/../../bootstrap.php";
+
+// Member portal only: send anyone who is not logged in to the login page.
+if (empty($_SESSION['aid'])) {
+    header('Location: index.php');
+    exit;
+}
 include("../../util/login_util.php");
 include("../../util/email.php");
 
@@ -72,9 +78,9 @@ if (isset($_POST['update_exam'])) {
 
         // Fetch details of both examiners in one query
         $examiner_ids = [$examiner_viva, $examiner_written];
-        $examiner_data_query = pg_query($con, "SELECT associatenumber, phone, email, fullname 
+        $examiner_data_query = pg_query_params($con, "SELECT associatenumber, phone, email, fullname 
                                    FROM rssimyaccount_members 
-                                   WHERE associatenumber IN ('" . implode("','", $examiner_ids) . "')");
+                                   WHERE associatenumber IN ($1, $2)", [(string)$examiner_viva, (string)$examiner_written]);
 
         $examiners = [];
         while ($row = pg_fetch_assoc($examiner_data_query)) {
@@ -330,4 +336,4 @@ if (isset($_POST['update_exam'])) {
     </script>
 </body>
 
-</html>
+</html>

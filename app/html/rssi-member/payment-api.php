@@ -8,7 +8,15 @@ include("../../util/drive.php");
 
 date_default_timezone_set('Asia/Kolkata');
 
-$formtype = $_POST['form-type'];
+$formtype = $_POST['form-type'] ?? '';
+
+// Only the public website's forms may be sent without logging in to the member portal.
+if (!in_array($formtype, ['contact_Form', 'holiday', 'locations'], true) && empty($_SESSION['aid'])) {
+  http_response_code(401);
+  header('Content-Type: application/json');
+  echo json_encode(['success' => false, 'error' => 'Your session has ended. Please log in again.', 'message' => 'Your session has ended. Please log in again.']);
+  exit;
+}
 
 if ($formtype == "payment") {
   @$studentid = $_POST['studentid'];
@@ -19,8 +27,8 @@ if ($formtype == "payment") {
   @$ptype = $_POST['ptype'];
   @$feeyear = $_POST['year'];
   $now = date('Y-m-d H:i:s');
-  $feesupdate = "INSERT INTO fees (date, studentid, fees, month, collectedby, ptype,feeyear) VALUES ('$now','$studentid','$fees','$month','$collectedby','$ptype','$feeyear')";
-  $result = pg_query($con, $feesupdate);
+  $feesupdate = "INSERT INTO fees (date, studentid, fees, month, collectedby, ptype,feeyear) VALUES ($1,$2,$3,$4,$5,$6,$7)";
+  $result = pg_query_params($con, $feesupdate, [(string)$now, (string)$studentid, (string)$fees, (string)$month, (string)$collectedby, (string)$ptype, (string)$feeyear]);
   if ($result) {
     $cmdtuples = pg_affected_rows($result);
     if ($cmdtuples == 1)
@@ -39,8 +47,8 @@ if ($formtype == "distribution") {
   @$amount = $_POST['amount'];
   @$issuance_date = $_POST['issuance_date'];
   $now = date('Y-m-d H:i:s');
-  $distribution_data = "INSERT INTO distribution_data (distributedto, distributedby, items, quantity, issuance_date,timestamp) VALUES ('$distributedto', '$distributedby', '$items', '$quantity', '$issuance_date','$now')";
-  $result = pg_query($con, $distribution_data);
+  $distribution_data = "INSERT INTO distribution_data (distributedto, distributedby, items, quantity, issuance_date,timestamp) VALUES ($1, $2, $3, $4, $5,$6)";
+  $result = pg_query_params($con, $distribution_data, [(string)$distributedto, (string)$distributedby, (string)$items, (string)$quantity, (string)$issuance_date, (string)$now]);
   if ($result) {
     $cmdtuples = pg_affected_rows($result);
     if ($cmdtuples == 1)
@@ -53,14 +61,14 @@ if ($formtype == "distribution") {
 
 if ($formtype == "transfer") {
   @$refid = $_POST['pid'];
-  $pstatus = "UPDATE fees SET  pstatus = 'transferred' WHERE id = $refid";
-  $result = pg_query($con, $pstatus);
+  $pstatus = "UPDATE fees SET  pstatus = 'transferred' WHERE id = $1";
+  $result = pg_query_params($con, $pstatus, [(string)$refid]);
 }
 
 if ($formtype == "eclose") {
   @$refid = $_POST['eid'];
-  $estatus = "UPDATE exams SET  estatus = 'disabled' WHERE exam_id = '$refid'";
-  $result = pg_query($con, $estatus);
+  $estatus = "UPDATE exams SET  estatus = 'disabled' WHERE exam_id = $1";
+  $result = pg_query_params($con, $estatus, [(string)$refid]);
   if ($result) {
     $cmdtuples = pg_affected_rows($result);
     if ($cmdtuples == 1)
@@ -74,22 +82,22 @@ if ($formtype == "eclose") {
 if ($formtype == "noticebodyedit") {
   @$noticeid = $_POST['noticeid'];
   @$noticebody = $_POST['noticebody'];
-  $noticebodyedit = "UPDATE notice SET  noticebody = '$noticebody' WHERE noticeid = '$noticeid'";
-  $result = pg_query($con, $noticebodyedit);
+  $noticebodyedit = "UPDATE notice SET  noticebody = $1 WHERE noticeid = $2";
+  $result = pg_query_params($con, $noticebodyedit, [(string)$noticebody, (string)$noticeid]);
 }
 
 if ($formtype == "pay_comment") {
   @$payslip_entry_id = $_POST['payslip_entry_id'];
   @$comment = $_POST['comment'];
-  $commentedit = "UPDATE payslip_entry SET  comment = '$comment' WHERE payslip_entry_id = '$payslip_entry_id'";
-  $result = pg_query($con, $commentedit);
+  $commentedit = "UPDATE payslip_entry SET  comment = $1 WHERE payslip_entry_id = $2";
+  $result = pg_query_params($con, $commentedit, [(string)$comment, (string)$payslip_entry_id]);
 }
 
 if ($formtype == "policybodyedit") {
   @$policyid = $_POST['policyid'];
   @$remarks = $_POST['remarks'];
-  $policybodyeditt = "UPDATE policy SET  remarks = '$remarks' WHERE policyid = '$policyid'";
-  $result = pg_query($con, $policybodyeditt);
+  $policybodyeditt = "UPDATE policy SET  remarks = $1 WHERE policyid = $2";
+  $result = pg_query_params($con, $policybodyeditt, [(string)$remarks, (string)$policyid]);
 }
 
 if ($formtype == "toggleInactive") {
@@ -97,8 +105,8 @@ if ($formtype == "toggleInactive") {
   $is_inactive = $_POST['is_inactive'] === 'true' ? 'true' : 'false';
 
   // Update the is_inactive status
-  $toggleQuery = "UPDATE policy SET is_inactive = $is_inactive WHERE policyid = '$policyid'";
-  $result = pg_query($con, $toggleQuery);
+  $toggleQuery = "UPDATE policy SET is_inactive = $1 WHERE policyid = $2";
+  $result = pg_query_params($con, $toggleQuery, [(string)$is_inactive, (string)$policyid]);
 
   if ($result) {
     echo json_encode(['success' => true]);
@@ -182,56 +190,56 @@ if ($formtype == "comment_edit" || $formtype == "comment_delete") {
 
 if ($formtype == "paydelete") {
   @$refid = $_POST['pid'];
-  $paydelete = "DELETE from fees WHERE id = $refid";
-  $result = pg_query($con, $paydelete);
+  $paydelete = "DELETE from fees WHERE id = $1";
+  $result = pg_query_params($con, $paydelete, [(string)$refid]);
 }
 
 if ($formtype == "policydelete") {
   $policydid = $_POST['policydeleteid'];
-  $deletepolicy = "DELETE from policy WHERE policyid = '$policydid'";
-  $result = pg_query($con, $deletepolicy);
+  $deletepolicy = "DELETE from policy WHERE policyid = $1";
+  $result = pg_query_params($con, $deletepolicy, [(string)$policydid]);
 }
 
 if ($formtype == "paydelete") {
   @$refid = $_POST['pid'];
-  $paydelete = "DELETE from fees WHERE id = $refid";
-  $result = pg_query($con, $paydelete);
+  $paydelete = "DELETE from fees WHERE id = $1";
+  $result = pg_query_params($con, $paydelete, [(string)$refid]);
 }
 
 if ($formtype == "leavedelete") {
   @$leavedeleteid = $_POST['leavedeleteid'];
-  $leavedelete = "DELETE from leavedb_leavedb WHERE leaveid = '$leavedeleteid'";
-  $result = pg_query($con, $leavedelete);
+  $leavedelete = "DELETE from leavedb_leavedb WHERE leaveid = $1";
+  $result = pg_query_params($con, $leavedelete, [(string)$leavedeleteid]);
 }
 
 if ($formtype == "claimdelete") {
   @$claimdeleteid = $_POST['claimdeleteid'];
-  $claimdelete = "DELETE from claim WHERE reimbid = '$claimdeleteid'";
-  $result = pg_query($con, $claimdelete);
+  $claimdelete = "DELETE from claim WHERE reimbid = $1";
+  $result = pg_query_params($con, $claimdelete, [(string)$claimdeleteid]);
 }
 
 if ($formtype == "leaveadjdelete") {
   @$leaveadjdeleteid = $_POST['leaveadjdeleteid'];
-  $leaveadjdelete = "DELETE from leaveadjustment WHERE leaveadjustmentid = '$leaveadjdeleteid'";
-  $result = pg_query($con, $leaveadjdelete);
+  $leaveadjdelete = "DELETE from leaveadjustment WHERE leaveadjustmentid = $1";
+  $result = pg_query_params($con, $leaveadjdelete, [(string)$leaveadjdeleteid]);
 }
 
 if ($formtype == "leaveallodelete") {
   @$leaveallodeleteid = $_POST['leaveallodeleteid'];
-  $leaveallodelete = "DELETE from leaveallocation WHERE leaveallocationid = '$leaveallodeleteid'";
-  $result = pg_query($con, $leaveallodelete);
+  $leaveallodelete = "DELETE from leaveallocation WHERE leaveallocationid = $1";
+  $result = pg_query_params($con, $leaveallodelete, [(string)$leaveallodeleteid]);
 }
 
 if ($formtype == "cmsdelete") {
   @$certificate_no = $_POST['cmsid'];
-  $cmsdelete = "DELETE from certificate WHERE certificate_no = '$certificate_no'";
-  $result = pg_query($con, $cmsdelete);
+  $cmsdelete = "DELETE from certificate WHERE certificate_no = $1";
+  $result = pg_query_params($con, $cmsdelete, [(string)$certificate_no]);
 }
 
 if ($formtype == "gemsdelete") {
   @$redeem_id = $_POST['redeem_id'];
-  $gemsdelete = "DELETE from gems WHERE redeem_id = '$redeem_id'";
-  $result = pg_query($con, $gemsdelete);
+  $gemsdelete = "DELETE from gems WHERE redeem_id = $1";
+  $result = pg_query_params($con, $gemsdelete, [(string)$redeem_id]);
 }
 
 if ($formtype == "gpsedit") {
@@ -456,7 +464,7 @@ if ($formtype == "gen_otp_associate") {
   $item = $entityManager->getRepository('Onboarding')->find($otp_initiatedfor); //primary key
   if ($item) {
     // Generate a random 6 digit number
-    $otp = rand(100000, 999999);
+    $otp = random_int(100000, 999999);
     $hashedValue = password_hash($otp, PASSWORD_DEFAULT);
 
     $item->setOnboardingGenOtpAssociate($hashedValue);
@@ -483,7 +491,7 @@ if ($formtype == "gen_otp_centr") {
   $item = $entityManager->getRepository('Onboarding')->find($otp_initiatedfor); //primary key
   if ($item) {
     // Generate a random 6 digit number
-    $otp = rand(100000, 999999);
+    $otp = random_int(100000, 999999);
     $hashedValue = password_hash($otp, PASSWORD_DEFAULT);
 
     $item->setOnboardingGenOtpCenterIncharge($hashedValue);
@@ -506,8 +514,8 @@ if ($formtype == "get_details_vrc") {
   @$applicationNumber = $_POST['applicationNumber_verify_input'];
 
   // Query to fetch data based on application number
-  $getDetails = "SELECT applicant_name, email FROM signup WHERE application_number = '$applicationNumber'";
-  $result = pg_query($con, $getDetails);
+  $getDetails = "SELECT applicant_name, email FROM signup WHERE application_number = $1";
+  $result = pg_query_params($con, $getDetails, [(string)$applicationNumber]);
 
   if ($result) {
     $row = pg_fetch_assoc($result);
@@ -534,8 +542,8 @@ if ($formtype == "fetch_employee") {
   $employee_no = strtoupper(pg_escape_string($con, $_POST['employee_no']));
   $query = "SELECT associatenumber AS id, fullname AS name, position 
             FROM rssimyaccount_members 
-            WHERE associatenumber = '$employee_no' AND filterstatus = 'Active'";
-  $result = pg_query($con, $query);
+            WHERE associatenumber = $1 AND filterstatus = 'Active'";
+  $result = pg_query_params($con, $query, [(string)$employee_no]);
 
   if ($result && pg_num_rows($result) > 0) {
     $data = pg_fetch_assoc($result);
@@ -619,14 +627,14 @@ if ($_POST['form-type'] == 'bulk-archive-approval') {
     $verification_status = ($bulk_action_type == 'approve') ? 'Verified' : 'Rejected';
 
     $update_query = "UPDATE archive SET 
-                        verification_status = '$verification_status',
-                        field_status = '$bulk_field_status',
-                        remarks = '$bulk_reviewer_remarks',
-                        reviewed_by = '$reviewer_id',
+                        verification_status = $1,
+                        field_status = $2,
+                        remarks = $3,
+                        reviewed_by = $4,
                         reviewed_on = NOW()
-                        WHERE doc_id = '$doc_id'";
+                        WHERE doc_id = $5";
 
-    if (pg_query($con, $update_query)) {
+    if (pg_query_params($con, $update_query, [(string)$verification_status, (string)$bulk_field_status, (string)$bulk_reviewer_remarks, (string)$reviewer_id, (string)$doc_id])) {
       $success_count++;
     } else {
       $error_count++;
@@ -668,10 +676,10 @@ if ($formtype == "exit_gen_otp_associate") {
   @$associate_name = $_POST['associate_name'];
   @$email = $_POST['associate_email'];
   // Generate a random 6 digit number
-  $otp = rand(100000, 999999);
+  $otp = random_int(100000, 999999);
   $hashedValue = password_hash($otp, PASSWORD_DEFAULT);
-  $exit_otp_associate = "UPDATE associate_exit SET  exit_gen_otp_associate = '$hashedValue' WHERE exit_associate_id = '$otp_initiatedfor'";
-  $result = pg_query($con, $exit_otp_associate);
+  $exit_otp_associate = "UPDATE associate_exit SET  exit_gen_otp_associate = $1 WHERE exit_associate_id = $2";
+  $result = pg_query_params($con, $exit_otp_associate, [(string)$hashedValue, (string)$otp_initiatedfor]);
   if ($result) {
     $cmdtuples = pg_affected_rows($result);
     if ($cmdtuples == 1)
@@ -694,10 +702,10 @@ if ($formtype == "exit_gen_otp_centr") {
   @$email = $_POST['centre_incharge_email'];
   @$centre_incharge_name = $_POST['centre_incharge_name'];
   // Generate a random 6 digit number
-  $otp = rand(100000, 999999);
+  $otp = random_int(100000, 999999);
   $hashedValue = password_hash($otp, PASSWORD_DEFAULT);
-  $exit_otp_centreincharge = "UPDATE associate_exit SET  exit_gen_otp_center_incharge = '$hashedValue' WHERE exit_associate_id = '$otp_initiatedfor'";
-  $result = pg_query($con, $exit_otp_centreincharge);
+  $exit_otp_centreincharge = "UPDATE associate_exit SET  exit_gen_otp_center_incharge = $1 WHERE exit_associate_id = $2";
+  $result = pg_query_params($con, $exit_otp_centreincharge, [(string)$hashedValue, (string)$otp_initiatedfor]);
   if ($result) {
     $cmdtuples = pg_affected_rows($result);
     if ($cmdtuples == 1)
@@ -718,8 +726,8 @@ if ($formtype == "initiatingonboarding") {
   @$initiatedfor = $_POST['initiatedfor'];
   @$initiatedby = $_POST['initiatedby'];
   $now = date('Y-m-d H:i:s');
-  $initiatingonboarding = "INSERT INTO onboarding (onboarding_associate_id, onboard_initiated_by, onboard_initiated_on) VALUES ('$initiatedfor','$initiatedby','$now')";
-  $result = pg_query($con, $initiatingonboarding);
+  $initiatingonboarding = "INSERT INTO onboarding (onboarding_associate_id, onboard_initiated_by, onboard_initiated_on) VALUES ($1,$2,$3)";
+  $result = pg_query_params($con, $initiatingonboarding, [(string)$initiatedfor, (string)$initiatedby, (string)$now]);
   if ($result) {
     $cmdtuples = pg_affected_rows($result);
     if ($cmdtuples == 1)
@@ -734,8 +742,8 @@ if ($formtype == "initiatingexit") {
   @$initiatedfor = $_POST['initiatedfor'];
   @$initiatedby = $_POST['initiatedby'];
   $now = date('Y-m-d H:i:s');
-  $initiatingexit = "INSERT INTO associate_exit (exit_associate_id, exit_initiated_by, exit_initiated_on) VALUES ('$initiatedfor','$initiatedby','$now')";
-  $result = pg_query($con, $initiatingexit);
+  $initiatingexit = "INSERT INTO associate_exit (exit_associate_id, exit_initiated_by, exit_initiated_on) VALUES ($1,$2,$3)";
+  $result = pg_query_params($con, $initiatingexit, [(string)$initiatedfor, (string)$initiatedby, (string)$now]);
   if ($result) {
     $cmdtuples = pg_affected_rows($result);
     if ($cmdtuples == 1)
@@ -754,10 +762,10 @@ if ($formtype == "ipfsubmission") {
   @$name = $_POST['ipf_response_by_name'];
   @$email = $_POST['ipf_response_by_email'];
   $now = date('Y-m-d H:i:s');
-  $ipfclose = "UPDATE appraisee_response SET  ipf_response = '$status2', ipf_response_on = '$now', ipf_response_by='$ipf_response_by' WHERE goalsheetid = '$ipfid'";
-  $ipf_history = "INSERT INTO ipf_history (goalsheetid, ipf_response, ipf_response_on, ipf_response_by, ipf) VALUES ('$ipfid','$status2','$now','$ipf_response_by',$ipf)";
-  $result = pg_query($con, $ipfclose);
-  $result_history = pg_query($con, $ipf_history);
+  $ipfclose = "UPDATE appraisee_response SET  ipf_response = $1, ipf_response_on = $2, ipf_response_by=$3 WHERE goalsheetid = $4";
+  $ipf_history = "INSERT INTO ipf_history (goalsheetid, ipf_response, ipf_response_on, ipf_response_by, ipf) VALUES ($1,$2,$3,$4,$5)";
+  $result = pg_query_params($con, $ipfclose, [(string)$status2, (string)$now, (string)$ipf_response_by, (string)$ipfid]);
+  $result_history = pg_query_params($con, $ipf_history, [(string)$ipfid, (string)$status2, (string)$now, (string)$ipf_response_by, (string)$ipf]);
   if ($result) {
     $cmdtuples = pg_affected_rows($result);
     if ($cmdtuples == 1)
@@ -805,8 +813,8 @@ if ($formtype == "gemsredeem") {
   @$reviewer_status = $_POST['reviewer_status'];
   @$reviewer_remarks = $_POST['reviewer_remarks'];
   $now = date('Y-m-d H:i:s');
-  $gemsredeem = "UPDATE gems SET  reviewer_id = '$reviewer_id',  reviewer_name = '$reviewer_name', reviewer_status = '$reviewer_status', reviewer_remarks = '$reviewer_remarks', reviewer_status_updated_on = '$now' WHERE redeem_id = '$redeem_idd'";
-  $result = pg_query($con, $gemsredeem);
+  $gemsredeem = "UPDATE gems SET  reviewer_id = $1,  reviewer_name = $2, reviewer_status = $3, reviewer_remarks = $4, reviewer_status_updated_on = $5 WHERE redeem_id = $6";
+  $result = pg_query_params($con, $gemsredeem, [(string)$reviewer_id, (string)$reviewer_name, (string)$reviewer_status, (string)$reviewer_remarks, (string)$now, (string)$redeem_idd]);
 }
 
 if ($formtype == "exceptionreviewform") {
@@ -815,8 +823,8 @@ if ($formtype == "exceptionreviewform") {
   @$exception_status = $_POST['exception_status'];
   @$reviewer_remarks = $_POST['reviewer_remarks'];
   $now = date('Y-m-d H:i:s');
-  $exceptionreview = "UPDATE exception_requests SET  reviewer_id = '$reviewer_id',  status = '$exception_status', reviewer_remarks = '$reviewer_remarks', reviewer_status_updated_on = '$now' WHERE id = '$exceptionid'";
-  $result = pg_query($con, $exceptionreview);
+  $exceptionreview = "UPDATE exception_requests SET  reviewer_id = $1,  status = $2, reviewer_remarks = $3, reviewer_status_updated_on = $4 WHERE id = $5";
+  $result = pg_query_params($con, $exceptionreview, [(string)$reviewer_id, (string)$exception_status, (string)$reviewer_remarks, (string)$now, (string)$exceptionid]);
   if ($result) {
     $cmdtuples = pg_affected_rows($result);
     if ($cmdtuples == 1)
@@ -832,8 +840,8 @@ if ($formtype == "archiveapproval") {
   @$field_status = $_POST['field_status'];
   @$reviewer_remarks = $_POST['reviewer_remarks'];
   $now = date('Y-m-d H:i:s');
-  $archive = "UPDATE archive SET  reviewed_by = '$reviewer_id',  verification_status = '$reviewer_status', field_status = '$field_status',remarks = '$reviewer_remarks', reviewed_on = '$now' WHERE doc_id = '$doc_idd'";
-  $result = pg_query($con, $archive);
+  $archive = "UPDATE archive SET  reviewed_by = $1,  verification_status = $2, field_status = $3,remarks = $4, reviewed_on = $5 WHERE doc_id = $6";
+  $result = pg_query_params($con, $archive, [(string)$reviewer_id, (string)$reviewer_status, (string)$field_status, (string)$reviewer_remarks, (string)$now, (string)$doc_idd]);
 }
 
 if ($formtype == "leavereviewform") {
@@ -853,9 +861,9 @@ if ($formtype == "leavereviewform") {
   } else {
     @$day = round((strtotime($todate) - strtotime($fromdate)) / (60 * 60 * 24) + 1);
   }
-  $leaveapproval = "UPDATE leavedb_leavedb SET  status = '$status', fromdate = '$fromdate',  todate = '$todate', comment = '$comment',reviewer_id = '$reviewer_id',  reviewer_name = '$reviewer_name', days = '$day', halfday = $halfdayhr WHERE leaveid = '$leaveid'";
+  $leaveapproval = "UPDATE leavedb_leavedb SET  status = $1, fromdate = $2,  todate = $3, comment = $4,reviewer_id = $5,  reviewer_name = $6, days = $7, halfday = $8 WHERE leaveid = $9";
 
-  $result = pg_query($con, $leaveapproval);
+  $result = pg_query_params($con, $leaveapproval, [(string)$status, (string)$fromdate, (string)$todate, (string)$comment, (string)$reviewer_id, (string)$reviewer_name, (string)$day, (string)$halfdayhr, (string)$leaveid]);
 }
 
 if ($formtype == "claimreviewform") {
@@ -870,16 +878,17 @@ if ($formtype == "claimreviewform") {
   @$mediremarks = $_POST['mediremarks'];
   $now = date('Y-m-d H:i:s');
 
-  $baseQuery = "UPDATE claim SET reviewer_id = '$reviewer_id', reviewer_name = '$reviewer_name', updatedon = '$now', claimstatus = '$claimstatus', mediremarks = '$mediremarks'";
-
+  $set = "reviewer_id = $1, reviewer_name = $2, updatedon = $3, claimstatus = $4, mediremarks = $5";
+  $params = [(string)$reviewer_id, (string)$reviewer_name, $now, (string)$claimstatus, (string)$mediremarks];
   if ($claimstatus == "Claim settled") {
-    $claimapproval = "$baseQuery, approvedamount = $approvedamount, transactionid = '$transactionid', transfereddate = '$transfereddate', closedon = '$closedon' WHERE reimbid = '$reimbidd'";
+    $set .= ", approvedamount = $6, transactionid = $7, transfereddate = $8, closedon = $9";
+    array_push($params, (string)$approvedamount, (string)$transactionid, (string)$transfereddate, (string)$closedon);
   } elseif ($claimstatus == "Approved") {
-    $claimapproval = "$baseQuery, approvedamount = $approvedamount WHERE reimbid = '$reimbidd'";
-  } else {
-    $claimapproval = "$baseQuery WHERE reimbid = '$reimbidd'";
+    $set .= ", approvedamount = $6";
+    $params[] = (string)$approvedamount;
   }
-  $result = pg_query($con, $claimapproval);
+  $params[] = (string)$reimbidd;
+  $result = pg_query_params($con, "UPDATE claim SET $set WHERE reimbid = $" . count($params), $params);
   if ($result) {
     $cmdtuples = pg_affected_rows($result);
     if ($cmdtuples == 1)
@@ -892,8 +901,8 @@ if ($formtype == "ipfclose") {
   @$ipfid = $_POST['ipfid'];
   @$ipf_process_closed_by = $_POST['ipf_process_closed_by'];
   $now = date('Y-m-d H:i:s');
-  $ipfclose = "UPDATE appraisee_response SET  ipf_process_closed_by = '$ipf_process_closed_by', ipf_process_closed_on = '$now' WHERE goalsheetid = '$ipfid'";
-  $result = pg_query($con, $ipfclose);
+  $ipfclose = "UPDATE appraisee_response SET  ipf_process_closed_by = $1, ipf_process_closed_on = $2 WHERE goalsheetid = $3";
+  $result = pg_query_params($con, $ipfclose, [(string)$ipf_process_closed_by, (string)$now, (string)$ipfid]);
   if ($result) {
     $cmdtuples = pg_affected_rows($result);
     if ($cmdtuples == 1)
@@ -904,8 +913,8 @@ if ($formtype == "ipfclose") {
 
 if ($formtype == "manager_unlock") {
   @$goalsheetid = $_POST['goalsheetid'];
-  $manager_unlock = "UPDATE appraisee_response SET appraisee_response_complete= null, manager_unlocked= 'yes' WHERE goalsheetid='$goalsheetid'";
-  $result = pg_query($con, $manager_unlock);
+  $manager_unlock = "UPDATE appraisee_response SET appraisee_response_complete= null, manager_unlocked= 'yes' WHERE goalsheetid=$1";
+  $result = pg_query_params($con, $manager_unlock, [(string)$goalsheetid]);
   if ($result) {
     $cmdtuples = pg_affected_rows($result);
     if ($cmdtuples == 1)
@@ -916,8 +925,8 @@ if ($formtype == "manager_unlock") {
 
 if ($formtype == "unlock_request") {
   @$goalsheetid = $_POST['goalsheetid'];
-  $unlock_request = "UPDATE appraisee_response SET unlock_request= 'yes' WHERE goalsheetid='$goalsheetid'";
-  $result = pg_query($con, $unlock_request);
+  $unlock_request = "UPDATE appraisee_response SET unlock_request= 'yes' WHERE goalsheetid=$1";
+  $result = pg_query_params($con, $unlock_request, [(string)$goalsheetid]);
   if ($result) {
     $cmdtuples = pg_affected_rows($result);
     if ($cmdtuples == 1)
@@ -932,8 +941,8 @@ if ($formtype == "test") {
   @$amount = $_POST['amount'];
   $orderid = "ORDER_" . time();
   $now = date('Y-m-d H:i:s');
-  $test = "INSERT INTO test VALUES ('$now', '$sname', '$sid', '$amount','$orderid', 'initiated')";
-  $result = pg_query($con, $test);
+  $test = "INSERT INTO test VALUES ($1, $2, $3, $4,$5, 'initiated')";
+  $result = pg_query_params($con, $test, [(string)$now, (string)$sname, (string)$sid, (string)$amount, (string)$orderid]);
 
 
   // payment step 1: create a order in database - form saved orderId created.
@@ -1054,8 +1063,8 @@ if ($formtype === "attendance") {
     );
   } else {
     // Prepared statement for first SELECT query
-    $select_query = "SELECT user_id, min(punch_in) punch_in, max(punch_in) punch_out FROM attendance WHERE date='$date' AND user_id='$user_id' GROUP BY user_id";
-    $result = pg_query($con, $select_query);
+    $select_query = "SELECT user_id, min(punch_in) punch_in, max(punch_in) punch_out FROM attendance WHERE date=$1 AND user_id=$2 GROUP BY user_id";
+    $result = pg_query_params($con, $select_query, [(string)$date, (string)$user_id]);
     $row = pg_fetch_assoc($result);
     $punch_in = $row["punch_in"];
     $punch_out = $row["punch_out"];
@@ -1140,16 +1149,16 @@ if ($_POST['form-type'] == "contact_Form") {
   // Insert data into the database
   $contactinsert = "INSERT INTO contact (queryid, name, email, contact, message, timestamp) 
                       VALUES (
-                          '$queryid', 
-                          '$name', 
-                          '$email', 
-                          '$contact', 
-                          '$message', 
-                          '$timestamp'
+                          $1, 
+                          $2, 
+                          $3, 
+                          $4, 
+                          $5, 
+                          $6
                       );";
 
   // Execute the query
-  $result = pg_query($con, $contactinsert);
+  $result = pg_query_params($con, $contactinsert, [(string)$queryid, (string)$name, (string)$email, (string)$contact, (string)$message, (string)$timestamp]);
 
   // Check if the query was successful
   if ($result) {
@@ -1236,8 +1245,8 @@ if (@$_POST['form-type'] == "hierarchy") {
     while (!in_array($associatenumber, $seen)) {
       $seen[] = $associatenumber;
 
-      $sql = "SELECT fullname, associatenumber, position, supervisor, photo FROM rssimyaccount_members WHERE associatenumber = '$associatenumber'";
-      $result = pg_query($con, $sql);
+      $sql = "SELECT fullname, associatenumber, position, supervisor, photo FROM rssimyaccount_members WHERE associatenumber = $1";
+      $result = pg_query_params($con, $sql, [(string)$associatenumber]);
       if ($result && pg_num_rows($result) > 0) {
         $currentAssociate = pg_fetch_assoc($result);
         $hierarchy[] = $currentAssociate;
@@ -1263,8 +1272,8 @@ if (@$_POST['form-type'] == "reportees") {
     $reportees = [];
 
     // SQL query to get associates where their supervisor matches the passed associatenumber
-    $sql = "SELECT fullname, associatenumber, position, supervisor, photo FROM rssimyaccount_members WHERE supervisor = '$associatenumber' AND filterstatus='Active'";
-    $result = pg_query($con, $sql);
+    $sql = "SELECT fullname, associatenumber, position, supervisor, photo FROM rssimyaccount_members WHERE supervisor = $1 AND filterstatus='Active'";
+    $result = pg_query_params($con, $sql, [(string)$associatenumber]);
 
     if ($result && pg_num_rows($result) > 0) {
       while ($row = pg_fetch_assoc($result)) {
@@ -1320,12 +1329,11 @@ if (isset($_POST['form-type']) && $_POST['form-type'] == 'orders') {
      WHERE order_by = $1 AND (status IS NULL OR status != 'Refunded')",
     [$orderBy]
   );
-  $query_totalgemsreceived = pg_query(
+  $query_totalgemsreceived = pg_query_params(
     $con,
     "SELECT COALESCE(SUM(gems), 0) 
      FROM certificate 
-     WHERE awarded_to_id = '$orderBy'"
-  );
+     WHERE awarded_to_id = $1", [(string)$orderBy]);
 
   // Fetch results
   $totalgemsredeem = pg_fetch_result($query_totalgemsredeem, 0, 0);
@@ -1362,8 +1370,8 @@ if (isset($_POST['form-type']) && $_POST['form-type'] == 'orders') {
   }
 
   // Insert into orders table
-  $query = "INSERT INTO orders (total_points, order_by) VALUES ($totalPoints, '$orderBy') RETURNING id, order_date";
-  $result = pg_query($con, $query);
+  $query = "INSERT INTO orders (total_points, order_by) VALUES ($1, $2) RETURNING id, order_date";
+  $result = pg_query_params($con, $query, [(string)$totalPoints, (string)$orderBy]);
 
   if (!$result) {
     echo json_encode(['status' => 'error', 'message' => 'Failed to insert order.']);
@@ -1378,8 +1386,8 @@ if (isset($_POST['form-type']) && $_POST['form-type'] == 'orders') {
     $productId = (int)$item['productId'];
     $quantity = (int)$item['count'];
     $productPoints = (int)$item['productPoints'];
-    $itemQuery = "INSERT INTO order_items (order_id, product_id, quantity,product_points) VALUES ($orderId, $productId, $quantity,$productPoints)";
-    if (!pg_query($con, $itemQuery)) {
+    $itemQuery = "INSERT INTO order_items (order_id, product_id, quantity,product_points) VALUES ($1, $2, $3,$4)";
+    if (!pg_query_params($con, $itemQuery, [(string)$orderId, (string)$productId, (string)$quantity, (string)$productPoints])) {
       echo json_encode(['status' => 'error', 'message' => 'Failed to insert order item.']);
       exit;
     }
