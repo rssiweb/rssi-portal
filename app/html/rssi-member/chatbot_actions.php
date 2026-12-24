@@ -369,7 +369,9 @@ function rcb_gems_balance($assoc)
 {
     $earned = (float)rcb_one("SELECT COALESCE(SUM(gems),0) AS g FROM certificate WHERE awarded_to_id=$1", [$assoc])['g'];
     $used = (float)rcb_one("SELECT COALESCE(SUM(redeem_gems_point),0) AS g FROM gems WHERE user_id=$1 AND (reviewer_status IS NULL OR reviewer_status<>'Rejected')", [$assoc])['g'];
-    return $earned - $used;
+    // shared balance with Gems Mart (gems_util.php)
+    $mart = (float)rcb_one("SELECT COALESCE(SUM(oi.product_points),0) AS g FROM order_items oi JOIN orders o ON o.id = oi.order_id WHERE o.order_by=$1 AND (oi.status IS NULL OR oi.status<>'Refunded')", [$assoc])['g'];
+    return $earned - $used - $mart;
 }
 
 function rcb_gems_validate(array $a)

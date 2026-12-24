@@ -11,58 +11,104 @@ if (!isLoggedIn("aid")) {
 }
 
 validation();
+date_default_timezone_set('Asia/Kolkata');
 
-// Handle form submissions
-if ($_POST) {
-    if ($role == 'Admin') {
-        // Existing policy creation code
-        $policyid = uniqid();
-        $policytype = $_POST['policytype'];
-        $policyname = $_POST['policyname'];
-        $remarks = $_POST['remarks'];
-        $issuedon = date('Y-m-d H:i:s');
+/*
+ * Resource hub: policies and documents everyone can look up.
+ * Admins add, edit, replace the file of, and archive documents here (POST with X-Requested-With: fetch).
+ * Everyone else can search, filter, preview and open them.
+ */
+$h = fn($v) => htmlspecialchars((string)($v ?? ''), ENT_QUOTES, 'UTF-8');
+$isAdmin = (($role ?? '') === 'Admin');
+const RH_CATEGORIES = [
+    'HR Policy'    => ['HR policies', 'bi-people', '#1a73e8', '#e8f0fe'],
+    'Internal'     => ['Internal', 'bi-building', '#0b8043', '#e6f4ea'],
+    'Public'       => ['Public', 'bi-globe2', '#b06000', '#fef3e0'],
+    'Confidential' => ['Confidential', 'bi-shield-lock', '#b3261e', '#fdecea'],
+];
+const RH_DRIVE_FOLDER = '1KlYwKIuAHkWdYJkT3SdhW1nx_T6tZqXA';
+const RH_MAX_MB = 20;
 
-        if (!empty($_FILES['policydoc']['name'])) {
-            $policydoc = $_FILES['policydoc'];
-            $filename = $policyid . "_" . $policyname . "_" . time();
-            $parent = '1KlYwKIuAHkWdYJkT3SdhW1nx_T6tZqXA';
-            $doclink = uploadeToDrive($policydoc, $parent, $filename);
-        }
+/* ------------------------------------------------------------------ admin actions */
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_SERVER['HTTP_X_REQUESTED_WITH'] ?? '') === 'fetch') {
+    header('Content-Type: application/json');
+    $out = function (array $d, int $code = 200) { http_response_code($code); echo json_encode($d); exit; };
+    if (!$isAdmin) $out(['success' => false, 'message' => 'Only admins can change documents.'], 403);
 
-        if ($doclink !== null) {
-            $policy = "INSERT INTO policy (policyid, policytype, policyname, remarks, policydoc, issuedby, issuedon) 
-                      VALUES ('$policyid', '$policytype', '$policyname', '$remarks', '$doclink', '$associatenumber', '$issuedon')";
-            $result = pg_query($con, $policy);
-            $cmdtuples = pg_affected_rows($result);
-        }
+    $action = (string)($_POST['action'] ?? '');
+    $name = trim((string)($_POST['policyname'] ?? ''));
+    $type = (string)($_POST['policytype'] ?? '');
+    $about = trim((string)($_POST['remarks'] ?? ''));
+    $file = (!empty($_FILES['policydoc']['name']) && ($_FILES['policydoc']['error'] ?? 1) === UPLOAD_ERR_OK) ? $_FILES['policydoc'] : null;
+
+    $upload = function (string $id) use ($file, $name, $out) {
+        if ($file['size'] > RH_MAX_MB * 1024 * 1024) $out(['success' => false, 'message' => 'The file is larger than ' . RH_MAX_MB . ' MB.']);
+        $safe = preg_replace('/[^A-Za-z0-9 _-]+/', '', $name) ?: 'document';
+        $link = uploadeToDrive($file, RH_DRIVE_FOLDER, $id . '_' . $safe . '_' . time());
+        if (!$link) $out(['success' => false, 'message' => 'Could not upload the file to Drive. Please try again.']);
+        return $link;
+    };
+
+    if ($action === 'add' || $action === 'edit') {
+        if ($name === '') $out(['success' => false, 'message' => 'Please give the document a name.']);
+        if (!isset(RH_CATEGORIES[$type])) $out(['success' => false, 'message' => 'Please choose a category.']);
+        if (!empty($_FILES['policydoc']['name']) && !$file) $out(['success' => false, 'message' => 'The file could not be read. Please choose it again.']);
     }
+    if ($action === 'add') {
+        if (!$file) $out(['success' => false, 'message' => 'Please choose the file to upload.']);
+        $id = uniqid();
+        $link = $upload($id);
+        $r = pg_query_params($con, "INSERT INTO policy (policyid, policytype, policyname, remarks, policydoc, issuedby, issuedon)
+                                    VALUES ($1, $2, $3, NULLIF($4, ''), $5, $6, $7)",
+            [$id, $type, mb_substr($name, 0, 200), mb_substr($about, 0, 4000), $link, (string)$associatenumber, date('Y-m-d H:i:s')]);
+        if (!$r) { error_log('[resourcehub] ' . pg_last_error($con)); $out(['success' => false, 'message' => 'Could not save. Please try again.'], 500); }
+        $out(['success' => true, 'message' => '“' . $name . '” has been added.', 'id' => $id]);
+    }
+    if ($action === 'edit') {
+        $id = (string)($_POST['policyid'] ?? '');
+        $link = $file ? $upload($id) : null;
+        $r = pg_query_params($con, "UPDATE policy SET policyname = $2, policytype = $3, remarks = NULLIF($4, ''), policydoc = COALESCE($5, policydoc)
+                                    WHERE policyid = $1",
+            [$id, mb_substr($name, 0, 200), $type, mb_substr($about, 0, 4000), $link]);
+        if (!$r || pg_affected_rows($r) !== 1) $out(['success' => false, 'message' => 'Could not save. Refresh the page and try again.'], 500);
+        $out(['success' => true, 'message' => 'Changes saved' . ($link ? ', with the new file.' : '.'), 'id' => $id]);
+    }
+    if ($action === 'archive' || $action === 'restore') {
+        $id = (string)($_POST['policyid'] ?? '');
+        $r = pg_query_params($con, "UPDATE policy SET is_inactive = $2 WHERE policyid = $1", [$id, $action === 'archive' ? 't' : 'f']);
+        if (!$r || pg_affected_rows($r) !== 1) $out(['success' => false, 'message' => 'Could not save. Refresh the page and try again.'], 500);
+        $out(['success' => true, 'message' => $action === 'archive' ? 'Moved to archive. It is hidden from the main list.' : 'Restored to the main list.', 'id' => $id]);
+    }
+    $out(['success' => false, 'message' => 'Unknown action.'], 400);
 }
 
-// Get filter parameters
-$filter = isset($_GET['filter']) ? $_GET['filter'] : 'active';
-$search = isset($_GET['search']) ? $_GET['search'] : '';
-$active_tab = isset($_GET['tab']) ? $_GET['tab'] : 'hr-policy'; // Get active tab from URL
-
-// Build the query based on filters
-$query = "SELECT * FROM policy WHERE ";
-if ($filter == 'active') {
-    $query .= "(is_inactive IS NULL OR is_inactive = false)";
-} elseif ($filter == 'inactive') {
-    $query .= "is_inactive = true";
-} else {
-    $query .= "1=1"; // Show all
+/* ------------------------------------------------------------------ the documents */
+$res = pg_query($con, "SELECT p.*, m.fullname AS issuer FROM policy p
+                       LEFT JOIN rssimyaccount_members m ON m.associatenumber = p.issuedby
+                       ORDER BY p.issuedon DESC NULLS LAST");
+$docs = $res ? (pg_fetch_all($res) ?: []) : [];
+$isOff = fn($d) => in_array($d['is_inactive'] ?? null, ['t', true, 'true', 1, '1'], true);
+$counts = ['all' => 0, 'archived' => 0];
+foreach (RH_CATEGORIES as $k => $_) $counts[$k] = 0;
+foreach ($docs as $d) {
+    if ($isOff($d)) { $counts['archived']++; continue; }
+    $counts['all']++;
+    if (isset($counts[$d['policytype']])) $counts[$d['policytype']]++;
 }
 
-if (!empty($search)) {
-    $search = pg_escape_string($con, $search);
-    $query .= " AND (policyname ILIKE '%$search%' OR remarks ILIKE '%$search%' OR policytype ILIKE '%$search%')";
-}
-
-$query .= " ORDER BY issuedon DESC";
-$result = pg_query($con, $query);
-$resultArr = pg_fetch_all($result);
+// Links from the old page: ?tab=hr-policy|other-policy, ?filter=inactive|all, ?search=
+$startCat = (string)($_GET['cat'] ?? '');
+if ($startCat === '' && ($_GET['tab'] ?? '') === 'hr-policy') $startCat = 'HR Policy';
+if (!isset(RH_CATEGORIES[$startCat])) $startCat = 'all';
+$startView = in_array($_GET['filter'] ?? '', ['inactive', 'archived'], true) ? 'archived' : 'active';
+$startQ = (string)($_GET['q'] ?? $_GET['search'] ?? '');
+$focus = (string)($_GET['id'] ?? '');
+$preview = function (?string $url) {   // a Drive link that shows inside the page
+    if (!$url) return '';
+    if (preg_match('~drive\.google\.com/(?:file/d/|open\?id=|uc\?(?:export=\w+&)?id=)([\w-]{20,})~', $url, $m)) return 'https://drive.google.com/file/d/' . $m[1] . '/preview';
+    return '';
+};
 ?>
-
 <!doctype html>
 <html lang="en">
 
@@ -82,73 +128,100 @@ $resultArr = pg_fetch_all($result);
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <?php include 'includes/meta.php' ?>
-
-    
-
-    <!-- Favicons -->
     <link href="../img/favicon.ico" rel="icon">
-    <!-- Vendor CSS Files -->
     <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.2.3/dist/css/bootstrap.min.css" rel="stylesheet" integrity="sha384-rbsA2VBKQhggwzxH7pPCaAqO46MgnOM80zW1RWuH61DGLwZJEdK2Kadq2F9CUG65" crossorigin="anonymous">
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css">
-
-    <!-- Template Main CSS File -->
     <link href="../assets_new/css/style.css?v=1.1.0" rel="stylesheet">
-
     <script src="https://cdn.jsdelivr.net/gh/manucaralmo/GlowCookies@3.0.1/src/glowCookies.min.js"></script>
-    <!-- Glow Cookies v3.0.1 -->
     <script>
         glowCookies.start('en', {
             analytics: 'G-S25QWTFJ2S',
-            //facebookPixel: '',
             policyLink: 'https://www.rssi.in/disclaimer'
         });
     </script>
     <style>
-        .x-btn:focus,
-        .button:focus,
-        [type="submit"]:focus {
-            outline: none;
-        }
-
-        #passwordHelpBlock {
-            display: block;
-        }
-
-        .input-help {
-            vertical-align: top;
-            display: inline-block;
-        }
-
-        .nav-tabs .nav-link.active {
-            font-weight: bold;
-            border-bottom: 3px solid #0d6efd;
-        }
-
-        .tab-pane {
-            padding: 20px 0;
-        }
-
-        .inactive-document {
-            opacity: 0.7;
-            background-color: #f8f9fa;
-        }
-
-        .status-badge {
-            font-size: 0.7em;
-            margin-left: 5px;
-        }
-
-        .highlight {
-            background-color: #fff3cd !important;
-            border: 1px solid #ffeaa7;
+        .rh { --line: #eceff4; --sub: #6b7280; --soft: #f6f8fb; --ink: #1f2937; }
+        .rh-card { background: #fff; border-radius: 16px; box-shadow: 0 1px 2px rgba(15, 23, 42, .04), 0 6px 18px rgba(15, 23, 42, .05); }
+        /* top bar */
+        .rh-top { padding: 18px 20px; display: flex; flex-wrap: wrap; gap: 14px 18px; align-items: center; margin-bottom: 14px; }
+        .rh-top .lead-in { margin-right: auto; }
+        .rh-top .lead-in h2 { font-size: 19px; font-weight: 600; margin: 0; color: var(--ink); }
+        .rh-top .lead-in p { margin: 2px 0 0; color: var(--sub); font-size: 14px; }
+        .rh-search { position: relative; flex: 1 1 320px; max-width: 460px; }
+        .rh-search i { position: absolute; left: 14px; top: 50%; transform: translateY(-50%); color: #9aa3af; }
+        .rh-search input { width: 100%; border: 1px solid #dde3ea; border-radius: 12px; padding: 10px 38px 10px 40px; font-size: 15px; background: var(--soft); }
+        .rh-search input:focus { outline: none; border-color: #8ab4f8; background: #fff; box-shadow: 0 0 0 3px #e8f0fe; }
+        .rh-search .clear { position: absolute; right: 8px; top: 50%; transform: translateY(-50%); border: 0; background: none; color: #9aa3af; font-size: 18px; display: none; }
+        .rh-search.has .clear { display: block; }
+        .rh-add { border-radius: 12px; padding: 9px 16px; font-weight: 600; display: inline-flex; gap: 8px; align-items: center; }
+        /* filters */
+        .rh-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 16px; }
+        .rh-chips { display: flex; flex-wrap: wrap; gap: 8px; margin-right: auto; }
+        .rh-chip { border: 1px solid #dde3ea; background: #fff; border-radius: 20px; padding: 6px 14px; font-size: 14px; font-weight: 500; color: #374151; display: inline-flex; align-items: center; gap: 7px; }
+        .rh-chip .n { font-size: 12px; color: var(--sub); background: var(--soft); border-radius: 10px; padding: 0 7px; }
+        .rh-chip:hover { border-color: #b9c3d0; }
+        .rh-chip.on { background: #1f2937; border-color: #1f2937; color: #fff; }
+        .rh-chip.on .n { background: rgba(255, 255, 255, .18); color: #fff; }
+        .rh-seg { display: inline-flex; background: #eef1f5; border-radius: 10px; padding: 3px; }
+        .rh-seg button { border: 0; background: none; border-radius: 8px; padding: 5px 12px; font-size: 13px; font-weight: 600; color: #4b5563; }
+        .rh-seg button.on { background: #fff; color: var(--ink); box-shadow: 0 1px 2px rgba(0, 0, 0, .08); }
+        .rh-sort { border: 1px solid #dde3ea; border-radius: 10px; padding: 6px 10px; font-size: 13px; background: #fff; color: #374151; }
+        /* grid */
+        .rh-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 16px; }
+        .rh-doc { padding: 16px 16px 12px; display: flex; flex-direction: column; gap: 10px; transition: box-shadow .15s, transform .15s; position: relative; }
+        .rh-doc:hover { box-shadow: 0 2px 4px rgba(15, 23, 42, .05), 0 12px 28px rgba(15, 23, 42, .09); transform: translateY(-1px); }
+        .rh-doc:has(.dropdown-menu.show) { z-index: 20; transform: none; }
+        .rh-doc.off { background: #fafbfc; }
+        .rh-doc.off .rh-ico { filter: grayscale(1); opacity: .7; }
+        .rh-doc.focus { box-shadow: 0 0 0 3px #f9ab00, 0 12px 28px rgba(15, 23, 42, .09); }
+        .rh-head { display: flex; gap: 12px; align-items: flex-start; }
+        .rh-ico { width: 44px; height: 44px; border-radius: 12px; display: grid; place-items: center; font-size: 20px; flex: none; }
+        .rh-title { font-weight: 600; color: var(--ink); line-height: 1.3; font-size: 15.5px; word-break: break-word; }
+        .rh-meta { font-size: 12.5px; color: var(--sub); margin-top: 3px; display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; }
+        .rh-pill { font-size: 11.5px; font-weight: 600; border-radius: 20px; padding: 1px 9px; }
+        .rh-new { font-size: 11px; font-weight: 700; color: #137333; background: #e6f4ea; border-radius: 20px; padding: 1px 8px; }
+        .rh-arch { font-size: 11px; font-weight: 700; color: #5f6368; background: #eceff1; border-radius: 20px; padding: 1px 8px; }
+        .rh-about { font-size: 14px; color: #4b5563; line-height: 1.5; white-space: pre-line; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; word-break: break-word; }
+        .rh-about.open { -webkit-line-clamp: unset; }
+        .rh-more { border: 0; background: none; padding: 0; font-size: 13px; color: #1a73e8; font-weight: 500; align-self: flex-start; margin-top: -6px; }
+        .rh-foot { margin-top: auto; display: flex; gap: 6px; align-items: center; border-top: 1px solid var(--line); padding-top: 10px; }
+        .rh-btn { border: 0; border-radius: 9px; padding: 6px 12px; font-size: 13.5px; font-weight: 600; display: inline-flex; gap: 6px; align-items: center; text-decoration: none; background: var(--soft); color: #374151; }
+        .rh-btn:hover { background: #eef2f8; color: #111827; }
+        .rh-btn.main { background: #e8f0fe; color: #1967d2; }
+        .rh-btn.main:hover { background: #d7e5fd; }
+        .rh-btn.icon { padding: 6px 9px; }
+        .rh-foot .end { margin-left: auto; display: flex; gap: 4px; }
+        mark { background: #fff1b8; padding: 0 1px; border-radius: 3px; }
+        .rh-empty { text-align: center; padding: 48px 16px; color: var(--sub); }
+        .rh-empty i { font-size: 38px; color: #c3cfe2; display: block; margin-bottom: 8px; }
+        .rh-foundin { font-size: 13.5px; color: var(--sub); margin: -6px 0 12px; display: none; }
+        .rh-foundin button { border: 0; background: none; padding: 0; color: #1a73e8; font-weight: 500; }
+        /* add / edit */
+        .rh-drop { border: 2px dashed #cfd8e3; border-radius: 14px; padding: 18px; text-align: center; color: var(--sub); cursor: pointer; transition: background .15s, border-color .15s; }
+        .rh-drop:hover, .rh-drop.over { background: #f3f7ff; border-color: #8ab4f8; }
+        .rh-drop i { font-size: 26px; color: #8ab4f8; display: block; }
+        .rh-drop .f { color: var(--ink); font-weight: 600; word-break: break-all; }
+        .rh-cats { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; }
+        .rh-cats label { border: 1px solid #dde3ea; border-radius: 12px; padding: 9px 11px; display: flex; gap: 9px; align-items: center; cursor: pointer; font-size: 14px; font-weight: 500; }
+        .rh-cats input { display: none; }
+        .rh-cats label:has(input:checked) { border-color: #1a73e8; background: #f3f7ff; box-shadow: 0 0 0 1px #1a73e8 inset; }
+        .rh-cats small { display: block; color: var(--sub); font-weight: 400; font-size: 12px; }
+        .rh-prog { height: 4px; border-radius: 3px; background: #e8eaed; overflow: hidden; display: none; margin-top: 12px; }
+        .rh-prog i { display: block; height: 100%; width: 0; background: #1a73e8; transition: width .2s; }
+        .rh-viewer .modal-body { padding: 0; height: 78vh; background: #f1f3f4; }
+        .rh-viewer iframe { width: 100%; height: 100%; border: 0; }
+        .rh-viewer .spin { position: absolute; inset: 0; display: grid; place-items: center; color: var(--sub); pointer-events: none; }
+        .rh-toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); background: #1f2937; color: #fff; border-radius: 12px; padding: 10px 18px; font-size: 14px; z-index: 2000; box-shadow: 0 8px 24px rgba(0, 0, 0, .2); max-width: calc(100% - 32px); }
+        @media (max-width: 576px) {
+            .rh-top { padding: 14px; }
+            .rh-search { max-width: none; flex-basis: 100%; }
+            .rh-add { width: 100%; justify-content: center; }
+            .rh-chips { flex-wrap: nowrap; overflow-x: auto; margin-right: 0; width: 100%; padding-bottom: 2px; scrollbar-width: none; }
+            .rh-chip { white-space: nowrap; }
+            .rh-grid { grid-template-columns: 1fr; }
+            .rh-cats { grid-template-columns: 1fr; }
         }
     </style>
-    <!-- CSS Library Files -->
-    <link rel="stylesheet" href="https://cdn.datatables.net/2.1.4/css/dataTables.bootstrap5.css">
-    <!-- JavaScript Library Files -->
-    <script src="https://code.jquery.com/jquery-3.7.1.min.js"></script>
-    <script src="https://cdn.datatables.net/2.1.4/js/dataTables.js"></script>
-    <script src="https://cdn.datatables.net/2.1.4/js/dataTables.bootstrap5.js"></script>
 </head>
 
 <body>
@@ -156,589 +229,337 @@ $resultArr = pg_fetch_all($result);
     <?php include 'inactive_session_expire_check.php'; ?>
 
     <main id="main" class="main">
-
         <div class="pagetitle">
             <h1><?php echo getPageTitle(); ?></h1>
             <?php echo generateDynamicBreadcrumb(); ?>
-        </div><!-- End Page Title -->
+        </div>
 
-        <section class="section dashboard">
-            <div class="row">
-
-                <!-- Reports -->
-                <div class="col-12">
-                    <div class="card">
-
-                        <div class="card-body">
-                            <br>
-                            <?php if ($role == 'Admin') { ?>
-                                <?php if (@$policyid != null && @$cmdtuples == 0) { ?>
-
-                                    <div class="alert alert-danger alert-dismissible" role="alert" style="text-align: -webkit-center;">
-                                        <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button>
-                                        <i class="bi bi-exclamation-triangle"></i>
-                                        <span>ERROR: Oops, something wasn't right.</span>
-                                    </div>
-                                <?php
-                                } else if (@$cmdtuples == 1) { ?>
-
-                                    <div class="alert alert-success alert-dismissible" role="alert" style="text-align: -webkit-center;">
-                                        <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button>
-                                        <i class="bi bi-check2-circle"></i>
-                                        <span>Database has been updated successfully for policy id <?php echo @$policyid ?>.</span>
-                                    </div>
-                                    <script>
-                                        if (window.history.replaceState) {
-                                            window.history.replaceState(null, null, window.location.href);
-                                        }
-                                    </script>
-                                <?php } ?>
-                            <?php } ?>
-
-                            <?php if ($role == 'Admin') { ?>
-                                <form autocomplete="off" name="policy" id="policy" action="resourcehub.php" method="POST" enctype="multipart/form-data">
-                                    <div class="form-group" style="display: inline-block;">
-                                        <div class="col2" style="display: inline-block;">
-
-                                            <span class="input-help">
-                                                <select name="policytype" class="form-select" style="width:max-content; display:inline-block" required>
-                                                    <?php if ($category == null) { ?>
-                                                        <option value="" disabled selected hidden>Category</option>
-                                                    <?php } else { ?>
-                                                        <option value="<?php echo $category ?>" selected hidden><?php echo $category ?></option>
-                                                    <?php } ?>
-
-                                                    <option value="Internal">Internal</option>
-                                                    <option value="Confidential">Confidential</option>
-                                                    <option value="Public">Public</option>
-                                                    <option value="HR Policy">HR Policy</option>
-                                                </select>
-
-                                                <small id="passwordHelpBlock" class="form-text text-muted">Category</small>
-                                            </span>
-
-                                            <span class="input-help">
-                                                <input type="text" name="policyname" class="form-control" style="width:max-content; display:inline-block" placeholder="Policy name" required></input>
-                                                <small id="passwordHelpBlock" class="form-text text-muted">Policy name</small>
-                                            </span>
-
-                                            <span class="input-help">
-                                                <textarea type="text" name="remarks" class="form-control" style="width:max-content; display:inline-block" placeholder="Remarks" value=""></textarea>
-                                                <small id="passwordHelpBlock" class="form-text text-muted">Remarks</small>
-                                            </span>
-
-                                            <span class="input-help">
-                                                <input class="form-control" type="file" id="policydoc" name="policydoc" required>
-                                                <div class="form-text">Upload File</div>
-                                            </span>
-
-                                        </div>
-
-                                    </div>
-
-                                    <div class="col2 left" style="display: inline-block;">
-                                        <button type="submit" name="search_by_id" class="btn btn-danger btn-sm" style="outline: none;">
-                                            <i class="bi bi-plus-lg"></i>&nbsp;&nbsp;Add</button>
-                                    </div>
-                                </form>
-                            <?php } ?>
-
-                            <!-- Filter and Search Controls -->
-                            <div class="filter-container">
-                                <form method="get" action="resourcehub.php" class="search-box mb-3" id="searchForm">
-                                    <input type="hidden" name="tab" id="activeTabInput" value="<?php echo isset($_GET['tab']) ? $_GET['tab'] : 'hr-policy'; ?>">
-                                    <div class="input-group">
-                                        <input type="text" class="form-control" name="search" placeholder="Search documents..."
-                                            value="<?php echo htmlspecialchars($search); ?>">
-                                        <button class="btn btn-outline-secondary" type="submit">
-                                            <i class="bi bi-search"></i>
-                                        </button>
-                                        <?php if (!empty($search)): ?>
-                                            <a href="resourcehub.php?filter=<?php echo $filter; ?>" class="btn btn-outline-danger">
-                                                <i class="bi bi-x"></i>
-                                            </a>
-                                        <?php endif; ?>
-                                    </div>
-                                </form>
-
-                                <div class="filter-buttons mb-3">
-                                    <a href="?tab=<?php echo $active_tab; ?>&filter=active<?php echo !empty($search) ? '&search=' . urlencode($search) : ''; ?>"
-                                        class="btn btn-sm btn-filter <?php echo $filter == 'active' ? 'btn-primary' : 'btn-outline-primary'; ?>">
-                                        Active
-                                    </a>
-                                    <a href="?tab=<?php echo $active_tab; ?>&filter=inactive<?php echo !empty($search) ? '&search=' . urlencode($search) : ''; ?>"
-                                        class="btn btn-sm btn-filter <?php echo $filter == 'inactive' ? 'btn-primary' : 'btn-outline-primary'; ?>">
-                                        Inactive
-                                    </a>
-                                    <a href="?tab=<?php echo $active_tab; ?>&filter=all<?php echo !empty($search) ? '&search=' . urlencode($search) : ''; ?>"
-                                        class="btn btn-sm btn-filter <?php echo $filter == 'all' ? 'btn-primary' : 'btn-outline-primary'; ?>">
-                                        All
-                                    </a>
-                                </div>
-                            </div>
-
-                            <!-- Tabs for HR Policy and Other Policies -->
-                            <ul class="nav nav-tabs" id="policyTabs" role="tablist">
-                                <li class="nav-item" role="presentation">
-                                    <a href="?tab=hr-policy&filter=<?php echo $filter; ?><?php echo !empty($search) ? '&search=' . urlencode($search) : ''; ?>"
-                                        class="nav-link <?php echo ($active_tab == 'hr-policy') ? 'active' : ''; ?>"
-                                        id="hr-policy-tab"
-                                        data-bs-toggle="tab"
-                                        data-bs-target="#hr-policy"
-                                        type="button"
-                                        role="tab"
-                                        aria-controls="hr-policy"
-                                        aria-selected="<?php echo ($active_tab == 'hr-policy') ? 'true' : 'false'; ?>">
-                                        HR Policies
-                                    </a>
-                                </li>
-                                <li class="nav-item" role="presentation">
-                                    <a href="?tab=other-policy&filter=<?php echo $filter; ?><?php echo !empty($search) ? '&search=' . urlencode($search) : ''; ?>"
-                                        class="nav-link <?php echo ($active_tab == 'other-policy') ? 'active' : ''; ?>"
-                                        id="other-policy-tab"
-                                        data-bs-toggle="tab"
-                                        data-bs-target="#other-policy"
-                                        type="button"
-                                        role="tab"
-                                        aria-controls="other-policy"
-                                        aria-selected="<?php echo ($active_tab == 'other-policy') ? 'true' : 'false'; ?>">
-                                        Other Documents
-                                    </a>
-                                </li>
-                            </ul>
-
-                            <div class="tab-content" id="policyTabsContent">
-                                <!-- HR Policy Tab -->
-                                <div class="tab-pane fade <?php echo ($active_tab == 'hr-policy') ? 'show active' : ''; ?>" id="hr-policy" role="tabpanel" aria-labelledby="hr-policy-tab">
-                                    <div class="table-responsive">
-                                        <table class="table hr-policy-table" id="hr-policy-table">
-                                            <thead>
-                                                <tr>
-                                                    <th>Policy Id</th>
-                                                    <th>Category</th>
-                                                    <th>Date</th>
-                                                    <th>Policy name</th>
-                                                    <th>Details</th>
-                                                    <th>Policy document</th>
-                                                    <?php if ($role == 'Admin') { ?>
-                                                        <th>Action</th>
-                                                    <?php } ?>
-                                                </tr>
-                                            </thead>
-                                            <tbody>
-                                                <?php
-                                                $hrPolicies = array_filter($resultArr, function ($array) {
-                                                    return $array['policytype'] === 'HR Policy';
-                                                });
-
-                                                // Check if search results are in HR Policies
-                                                $searchInHrPolicies = false;
-                                                if (!empty($search) && !empty($hrPolicies)) {
-                                                    foreach ($hrPolicies as $policy) {
-                                                        if (
-                                                            stripos($policy['policyname'], $search) !== false ||
-                                                            stripos($policy['remarks'], $search) !== false ||
-                                                            stripos($policy['policytype'], $search) !== false
-                                                        ) {
-                                                            $searchInHrPolicies = true;
-                                                            break;
-                                                        }
-                                                    }
-                                                }
-                                                ?>
-                                                <?php if (!empty($hrPolicies)): ?>
-                                                    <?php foreach ($hrPolicies as $array):
-                                                        $isInactive = $array['is_inactive'] === 't' || $array['is_inactive'] === true;
-                                                        $isSearchMatch = !empty($search) &&
-                                                            (stripos($array['policyname'], $search) !== false ||
-                                                                stripos($array['remarks'], $search) !== false ||
-                                                                stripos($array['policytype'], $search) !== false);
-                                                    ?>
-                                                        <tr class="<?php echo $isInactive ? 'inactive-document' : ''; ?> <?php echo $isSearchMatch ? 'highlight' : ''; ?>">
-                                                            <td><?php echo $array['policyid']; ?></td>
-                                                            <td><?php echo $array['policytype']; ?></td>
-                                                            <td><?php echo @date("d/m/Y g:i a", strtotime($array['issuedon'])); ?></td>
-                                                            <td>
-                                                                <?php echo $array['policyname']; ?>
-                                                                <?php if ($isInactive): ?>
-                                                                    <span class="badge bg-secondary status-badge">Inactive</span>
-                                                                <?php endif; ?>
-                                                            </td>
-                                                            <td>
-                                                                <form name="policybody_<?php echo $array['policyid']; ?>" action="#" method="POST" style="display: -webkit-inline-box;">
-                                                                    <input type="hidden" name="form-type" value="policybodyedit">
-                                                                    <input type="hidden" name="policyid" value="<?php echo $array['policyid']; ?>">
-                                                                    <textarea id="inp_<?php echo $array['policyid']; ?>" name="remarks" disabled><?php echo $array['remarks']; ?></textarea>
-
-                                                                    <?php if ($role == 'Admin') { ?>
-                                                                        &nbsp;
-                                                                        <button type="button" id="edit_<?php echo $array['policyid']; ?>" style="display: -webkit-inline-box; width:fit-content; word-wrap:break-word;outline: none;background: none; padding: 0px; border: none;" title="Edit">
-                                                                            <i class="bi bi-pencil-square"></i>
-                                                                        </button>&nbsp;
-                                                                        <button type="submit" id="save_<?php echo $array['policyid']; ?>" style="display: -webkit-inline-box; width:fit-content; word-wrap:break-word;outline: none;background: none; padding: 0px; border: none;" title="Save">
-                                                                            <i class="bi bi-save"></i>
-                                                                        </button>
-                                                                    <?php } ?>
-                                                                </form>
-                                                            </td>
-
-                                                            <?php if ($array['policydoc'] == null) { ?>
-                                                                <td></td>
-                                                            <?php } else { ?>
-                                                                <td><a href="<?php echo $array['policydoc']; ?>" target="_blank"><i class="bi bi-file-earmark-pdf" style="color:#777777" title="<?php echo $array['policyid']; ?>"></i></a></td>
-                                                            <?php } ?>
-
-                                                            <?php if ($role == 'Admin') { ?>
-                                                                <td>
-                                                                    <!-- Toggle status button -->
-                                                                    <form name="toggleInactive_<?php echo $array['policyid']; ?>" action="#" method="POST" style="display: inline-block;">
-                                                                        <input type="hidden" name="form-type" value="toggleInactive">
-                                                                        <input type="hidden" name="policyid" value="<?php echo $array['policyid']; ?>">
-                                                                        <input type="hidden" name="currentStatus" value="<?php echo $isInactive ? 'true' : 'false'; ?>">
-                                                                        <button type="submit" class="btn btn-sm <?php echo $isInactive ? 'btn-success' : 'btn-warning'; ?>"
-                                                                            title="<?php echo $isInactive ? 'Activate document' : 'Deactivate document'; ?>">
-                                                                            <i class="bi <?php echo $isInactive ? 'bi-check-circle' : 'bi-slash-circle'; ?>"></i>
-                                                                        </button>
-                                                                    </form>
-                                                                </td>
-                                                            <?php } ?>
-                                                        </tr>
-                                                    <?php endforeach; ?>
-                                                <?php else: ?>
-                                                    <tr>
-                                                        <td colspan="7" class="text-center">No HR Policies found</td>
-                                                    </tr>
-                                                <?php endif; ?>
-                                            </tbody>
-                                        </table>
-                                    </div>
-                                </div>
-
-                                <!-- Other Policy Tab -->
-                                <div class="tab-pane fade <?php echo ($active_tab == 'other-policy') ? 'show active' : ''; ?>" id="other-policy" role="tabpanel" aria-labelledby="other-policy-tab">
-                                    <div class="table-responsive">
-                                        <table class="table other-policy-table" id="other-policy-table">
-                                            <thead>
-                                                <tr>
-                                                    <th>Policy Id</th>
-                                                    <th>Category</th>
-                                                    <th>Date</th>
-                                                    <th>Policy name</th>
-                                                    <th>Details</th>
-                                                    <th>Policy document</th>
-                                                    <?php if ($role == 'Admin') { ?>
-                                                        <th>Action</th>
-                                                    <?php } ?>
-                                                </tr>
-                                            </thead>
-                                            <tbody>
-                                                <?php
-                                                $otherPolicies = array_filter($resultArr, function ($array) {
-                                                    return $array['policytype'] !== 'HR Policy';
-                                                });
-
-                                                // Check if search results are in Other Policies
-                                                $searchInOtherPolicies = false;
-                                                if (!empty($search) && !empty($otherPolicies)) {
-                                                    foreach ($otherPolicies as $policy) {
-                                                        if (
-                                                            stripos($policy['policyname'], $search) !== false ||
-                                                            stripos($policy['remarks'], $search) !== false ||
-                                                            stripos($policy['policytype'], $search) !== false
-                                                        ) {
-                                                            $searchInOtherPolicies = true;
-                                                            break;
-                                                        }
-                                                    }
-                                                }
-                                                ?>
-                                                <?php if (!empty($otherPolicies)): ?>
-                                                    <?php foreach ($otherPolicies as $array):
-                                                        $isInactive = $array['is_inactive'] === 't' || $array['is_inactive'] === true;
-                                                        $isSearchMatch = !empty($search) &&
-                                                            (stripos($array['policyname'], $search) !== false ||
-                                                                stripos($array['remarks'], $search) !== false ||
-                                                                stripos($array['policytype'], $search) !== false);
-                                                    ?>
-                                                        <tr class="<?php echo $isInactive ? 'inactive-document' : ''; ?> <?php echo $isSearchMatch ? 'highlight' : ''; ?>">
-                                                            <td><?php echo $array['policyid']; ?></td>
-                                                            <td><?php echo $array['policytype']; ?></td>
-                                                            <td><?php echo @date("d/m/Y g:i a", strtotime($array['issuedon'])); ?></td>
-                                                            <td>
-                                                                <?php echo $array['policyname']; ?>
-                                                                <?php if ($isInactive): ?>
-                                                                    <span class="badge bg-secondary status-badge">Inactive</span>
-                                                                <?php endif; ?>
-                                                            </td>
-                                                            <td>
-                                                                <form name="policybody_<?php echo $array['policyid']; ?>" action="#" method="POST" style="display: -webkit-inline-box;">
-                                                                    <input type="hidden" name="form-type" value="policybodyedit">
-                                                                    <input type="hidden" name="policyid" value="<?php echo $array['policyid']; ?>">
-                                                                    <textarea id="inp_<?php echo $array['policyid']; ?>" name="remarks" disabled><?php echo $array['remarks']; ?></textarea>
-
-                                                                    <?php if ($role == 'Admin') { ?>
-                                                                        &nbsp;
-                                                                        <button type="button" id="edit_<?php echo $array['policyid']; ?>" style="display: -webkit-inline-box; width:fit-content; word-wrap:break-word;outline: none;background: none; padding: 0px; border: none;" title="Edit">
-                                                                            <i class="bi bi-pencil-square"></i>
-                                                                        </button>&nbsp;
-                                                                        <button type="submit" id="save_<?php echo $array['policyid']; ?>" style="display: -webkit-inline-box; width:fit-content; word-wrap:break-word;outline: none;background: none; padding: 0px; border: none;" title="Save">
-                                                                            <i class="bi bi-save"></i>
-                                                                        </button>
-                                                                    <?php } ?>
-                                                                </form>
-                                                            </td>
-
-                                                            <?php if ($array['policydoc'] == null) { ?>
-                                                                <td></td>
-                                                            <?php } else { ?>
-                                                                <td><a href="<?php echo $array['policydoc']; ?>" target="_blank"><i class="bi bi-file-earmark-pdf" style="color:#777777" title="<?php echo $array['policyid']; ?>"></i></a></td>
-                                                            <?php } ?>
-
-                                                            <?php if ($role == 'Admin') { ?>
-                                                                <td>
-                                                                    <!-- Toggle status button -->
-                                                                    <form name="toggleInactive_<?php echo $array['policyid']; ?>" action="#" method="POST" style="display: inline-block;">
-                                                                        <input type="hidden" name="form-type" value="toggleInactive">
-                                                                        <input type="hidden" name="policyid" value="<?php echo $array['policyid']; ?>">
-                                                                        <input type="hidden" name="currentStatus" value="<?php echo $isInactive ? 'true' : 'false'; ?>">
-                                                                        <button type="submit" class="btn btn-sm <?php echo $isInactive ? 'btn-success' : 'btn-warning'; ?>"
-                                                                            title="<?php echo $isInactive ? 'Activate document' : 'Deactivate document'; ?>">
-                                                                            <i class="bi <?php echo $isInactive ? 'bi-check-circle' : 'bi-slash-circle'; ?>"></i>
-                                                                        </button>
-                                                                    </form>
-                                                                </td>
-                                                            <?php } ?>
-                                                        </tr>
-                                                    <?php endforeach; ?>
-                                                <?php else: ?>
-                                                    <tr>
-                                                        <td colspan="7" class="text-center">No other documents found</td>
-                                                    </tr>
-                                                <?php endif; ?>
-                                            </tbody>
-                                        </table>
-                                    </div>
-                                </div>
-                            </div>
-
-                            <script>
-                                var data = <?php echo json_encode($resultArr) ?>;
-                                var searchTerm = "<?php echo $search ?>";
-                                var searchInHrPolicies = <?php echo $searchInHrPolicies ? 'true' : 'false' ?>;
-                                var searchInOtherPolicies = <?php echo $searchInOtherPolicies ? 'true' : 'false' ?>;
-                                var activeTab = "<?php echo isset($_GET['tab']) ? $_GET['tab'] : 'hr-policy'; ?>";
-                                var currentFilter = "<?php echo isset($_GET['filter']) ? $_GET['filter'] : 'active'; ?>";
-
-                                // Switch to the tab with search results if applicable
-                                $(document).ready(function() {
-                                    // Set the active tab based on URL parameter
-                                    if (activeTab === 'hr-policy') {
-                                        $('#hr-policy-tab').tab('show');
-                                    } else if (activeTab === 'other-policy') {
-                                        $('#other-policy-tab').tab('show');
-                                    }
-
-                                    // If we have a search term, switch to the appropriate tab (overrides URL if needed)
-                                    if (searchTerm) {
-                                        if (searchInHrPolicies && !searchInOtherPolicies) {
-                                            // Only HR policies have matches
-                                            $('#hr-policy-tab').tab('show');
-                                            $('#activeTabInput').val('hr-policy');
-                                            updateUrlTabParam('hr-policy');
-                                        } else if (searchInOtherPolicies && !searchInHrPolicies) {
-                                            // Only other policies have matches
-                                            $('#other-policy-tab').tab('show');
-                                            $('#activeTabInput').val('other-policy');
-                                            updateUrlTabParam('other-policy');
-                                        }
-                                        // If both have matches, stay on the current tab from URL
-                                    }
-
-                                    // Update the active tab input and URL when tabs are changed
-                                    $('a[data-bs-toggle="tab"]').on('shown.bs.tab', function(e) {
-                                        var target = $(e.target).attr("data-bs-target");
-                                        var tabValue = '';
-
-                                        if (target === "#hr-policy") {
-                                            tabValue = 'hr-policy';
-                                        } else if (target === "#other-policy") {
-                                            tabValue = 'other-policy';
-                                        }
-
-                                        if (tabValue) {
-                                            $('#activeTabInput').val(tabValue);
-                                            updateUrlTabParam(tabValue);
-                                        }
-                                    });
-
-                                    // Initialize DataTables for both tables
-                                    <?php if (!empty($hrPolicies)) : ?>
-                                        $('#hr-policy-table').DataTable({
-                                            "order": [], // Disable initial sorting
-                                            "searching": false, // Disable DataTables search as we have our own
-                                            "stateSave": true,
-                                            "stateDuration": -1
-                                        });
-                                    <?php endif; ?>
-
-                                    <?php if (!empty($otherPolicies)) : ?>
-                                        $('#other-policy-table').DataTable({
-                                            "order": [], // Disable initial sorting
-                                            "searching": false, // Disable DataTables search as we have our own
-                                            "stateSave": true,
-                                            "stateDuration": -1
-                                        });
-                                    <?php endif; ?>
-
-                                    // Highlight search terms in the tables
-                                    if (searchTerm) {
-                                        $('table td').each(function() {
-                                            var text = $(this).text();
-                                            if (text.toLowerCase().indexOf(searchTerm.toLowerCase()) !== -1) {
-                                                $(this).addClass('highlight');
-                                            }
-                                        });
-                                    }
-
-                                    // Handle browser back/forward buttons
-                                    window.addEventListener('popstate', function() {
-                                        var urlParams = new URLSearchParams(window.location.search);
-                                        var tabParam = urlParams.get('tab') || 'hr-policy';
-
-                                        // Show the correct tab based on URL
-                                        if (tabParam === 'hr-policy') {
-                                            $('#hr-policy-tab').tab('show');
-                                        } else if (tabParam === 'other-policy') {
-                                            $('#other-policy-tab').tab('show');
-                                        }
-                                    });
-                                });
-
-                                // Function to update URL tab parameter without reloading
-                                function updateUrlTabParam(tabValue) {
-                                    var urlParams = new URLSearchParams(window.location.search);
-                                    urlParams.set('tab', tabValue);
-
-                                    // Keep other existing parameters
-                                    if (!urlParams.has('filter') && currentFilter) {
-                                        urlParams.set('filter', currentFilter);
-                                    }
-
-                                    if (searchTerm && !urlParams.has('search')) {
-                                        urlParams.set('search', searchTerm);
-                                    }
-
-                                    var newUrl = window.location.pathname + '?' + urlParams.toString();
-                                    history.pushState(null, '', newUrl);
-                                }
-
-                                data.forEach(item => {
-                                    const form = document.getElementById('edit_' + item.policyid);
-                                    if (form) {
-                                        form.addEventListener('click', function() {
-                                            document.getElementById('inp_' + item.policyid).disabled = false;
-                                        });
-                                    }
-                                })
-
-                                //For form submission - to update Remarks
-                                const scriptURL = 'payment-api.php'
-
-                                data.forEach(item => {
-                                    const form = document.forms['policybody_' + item.policyid]
-                                    if (form) {
-                                        form.addEventListener('submit', e => {
-                                            e.preventDefault()
-                                            fetch(scriptURL, {
-                                                    method: 'POST',
-                                                    body: new FormData(document.forms['policybody_' + item.policyid])
-                                                })
-                                                .then(response => {
-                                                    // Preserve tab parameter when reloading
-                                                    var urlParams = new URLSearchParams(window.location.search);
-                                                    var currentTab = urlParams.get('tab') || 'hr-policy';
-                                                    var currentFilter = urlParams.get('filter') || 'active';
-                                                    var currentSearch = urlParams.get('search') || '';
-
-                                                    var reloadUrl = 'resourcehub.php?tab=' + currentTab +
-                                                        '&filter=' + currentFilter;
-
-                                                    if (currentSearch) {
-                                                        reloadUrl += '&search=' + encodeURIComponent(currentSearch);
-                                                    }
-
-                                                    alert("Record has been updated.");
-                                                    window.location.href = reloadUrl;
-                                                })
-                                                .catch(error => console.error('Error!', error.message))
-                                        })
-                                    }
-                                })
-
-                                // Handle toggle inactive/active form submission
-                                document.querySelectorAll('form[name^="toggleInactive_"]').forEach(form => {
-                                    form.addEventListener('submit', function(e) {
-                                        e.preventDefault();
-                                        const policyId = this.querySelector('input[name="policyid"]').value;
-                                        const currentStatus = this.querySelector('input[name="currentStatus"]').value;
-                                        const newStatus = currentStatus === 'true' ? 'false' : 'true';
-                                        const action = currentStatus === 'true' ? 'activate' : 'deactivate';
-
-                                        if (confirm(`Are you sure you want to ${action} this document?`)) {
-                                            fetch('payment-api.php', {
-                                                    method: 'POST',
-                                                    headers: {
-                                                        'Content-Type': 'application/x-www-form-urlencoded',
-                                                    },
-                                                    body: `form-type=toggleInactive&policyid=${policyId}&is_inactive=${newStatus}`
-                                                })
-                                                .then(response => response.json())
-                                                .then(data => {
-                                                    if (data.success) {
-                                                        // Preserve tab parameter when reloading
-                                                        var urlParams = new URLSearchParams(window.location.search);
-                                                        var currentTab = urlParams.get('tab') || 'hr-policy';
-                                                        var currentFilter = urlParams.get('filter') || 'active';
-                                                        var currentSearch = urlParams.get('search') || '';
-
-                                                        var reloadUrl = 'resourcehub.php?tab=' + currentTab +
-                                                            '&filter=' + currentFilter;
-
-                                                        if (currentSearch) {
-                                                            reloadUrl += '&search=' + encodeURIComponent(currentSearch);
-                                                        }
-
-                                                        window.location.href = reloadUrl;
-                                                    } else {
-                                                        alert('Error updating document status: ' + (data.error || 'Unknown error'));
-                                                    }
-                                                })
-                                                .catch(error => {
-                                                    console.error('Error:', error);
-                                                    alert('Error updating document status');
-                                                });
-                                        }
-                                    });
-                                });
-                            </script>
-
-                        </div>
-                    </div>
-                </div><!-- End Reports -->
+        <section class="section rh">
+            <div class="rh-card rh-top">
+                <div class="lead-in">
+                    <h2>Policies and documents</h2>
+                    <p><?php echo (int)$counts['all']; ?> documents. Find one by name, or pick a category.</p>
+                </div>
+                <div class="rh-search" id="rhSearchBox">
+                    <i class="bi bi-search"></i>
+                    <input type="search" id="rhQ" placeholder="Search, e.g. leave, travel, code of conduct" value="<?php echo $h($startQ); ?>" aria-label="Search documents" autocomplete="off">
+                    <button type="button" class="clear" id="rhClear" aria-label="Clear search"><i class="bi bi-x-circle-fill" style="position:static;transform:none"></i></button>
+                </div>
+                <?php if ($isAdmin): ?>
+                    <button type="button" class="btn btn-primary rh-add" id="rhAddBtn"><i class="bi bi-plus-lg"></i> Add document</button>
+                <?php endif; ?>
             </div>
-        </section>
 
-    </main><!-- End #main -->
+            <div class="rh-bar">
+                <div class="rh-chips" id="rhCats">
+                    <button type="button" class="rh-chip" data-cat="all">All <span class="n" data-count="all"><?php echo $counts['all']; ?></span></button>
+                    <?php foreach (RH_CATEGORIES as $k => [$label, $icon]): ?>
+                        <button type="button" class="rh-chip" data-cat="<?php echo $h($k); ?>"><i class="bi <?php echo $icon; ?>"></i> <?php echo $h($label); ?> <span class="n" data-count="<?php echo $h($k); ?>"><?php echo $counts[$k]; ?></span></button>
+                    <?php endforeach; ?>
+                </div>
+                <?php if ($counts['archived'] || $isAdmin): ?>
+                    <div class="rh-seg" id="rhView" role="group" aria-label="Show">
+                        <button type="button" data-view="active">Current</button>
+                        <button type="button" data-view="archived">Archived (<?php echo $counts['archived']; ?>)</button>
+                    </div>
+                <?php endif; ?>
+                <select class="rh-sort" id="rhSort" aria-label="Sort">
+                    <option value="new">Newest first</option>
+                    <option value="old">Oldest first</option>
+                    <option value="az">Name A–Z</option>
+                </select>
+            </div>
+            <div class="rh-foundin" id="rhFoundIn"></div>
+
+            <div class="rh-grid" id="rhGrid">
+                <?php foreach ($docs as $d):
+                    $cat = RH_CATEGORIES[$d['policytype']] ?? [$d['policytype'] ?: 'Other', 'bi-file-earmark-text', '#5f6368', '#f1f3f4'];
+                    $off = $isOff($d);
+                    $ts = $d['issuedon'] ? strtotime($d['issuedon']) : 0;
+                    $isNew = !$off && $ts && $ts > strtotime('-30 days');
+                    $pv = $preview($d['policydoc']);
+                ?>
+                    <article class="rh-card rh-doc<?php echo $off ? ' off' : ''; ?>" id="doc-<?php echo $h($d['policyid']); ?>"
+                        data-id="<?php echo $h($d['policyid']); ?>" data-cat="<?php echo $h($d['policytype']); ?>" data-off="<?php echo $off ? 1 : 0; ?>"
+                        data-ts="<?php echo (int)$ts; ?>" data-name="<?php echo $h($d['policyname']); ?>" data-about="<?php echo $h($d['remarks']); ?>"
+                        data-link="<?php echo $h($d['policydoc']); ?>" data-preview="<?php echo $h($pv); ?>">
+                        <div class="rh-head">
+                            <div class="rh-ico" style="color:<?php echo $cat[2]; ?>;background:<?php echo $cat[3]; ?>"><i class="bi <?php echo $cat[1]; ?>"></i></div>
+                            <div style="min-width:0">
+                                <div class="rh-title" data-hl="name"><?php echo $h($d['policyname']); ?></div>
+                                <div class="rh-meta">
+                                    <span class="rh-pill" style="color:<?php echo $cat[2]; ?>;background:<?php echo $cat[3]; ?>"><?php echo $h($cat[0] === 'HR policies' ? 'HR policy' : $cat[0]); ?></span>
+                                    <?php if ($ts): ?><span title="<?php echo $h(date('j M Y, g:i a', $ts) . ($d['issuer'] ? ' by ' . $d['issuer'] : '')); ?>"><?php echo date('j M Y', $ts); ?></span><?php endif; ?>
+                                    <?php if ($isNew): ?><span class="rh-new">New</span><?php endif; ?>
+                                    <?php if ($off): ?><span class="rh-arch">Archived</span><?php endif; ?>
+                                </div>
+                            </div>
+                        </div>
+                        <?php if (trim((string)$d['remarks']) !== ''): ?>
+                            <div class="rh-about" data-hl="about"><?php echo $h(trim($d['remarks'])); ?></div>
+                            <button type="button" class="rh-more" hidden>Read more</button>
+                        <?php endif; ?>
+                        <div class="rh-foot">
+                            <?php if ($d['policydoc']): ?>
+                                <?php if ($pv): ?><button type="button" class="rh-btn main" data-view-doc><i class="bi bi-eye"></i> View</button><?php endif; ?>
+                                <a class="rh-btn<?php echo $pv ? '' : ' main'; ?>" href="<?php echo $h($d['policydoc']); ?>" target="_blank" rel="noopener"><i class="bi bi-box-arrow-up-right"></i> Open</a>
+                            <?php else: ?>
+                                <span class="rh-meta" style="margin:0">No file attached</span>
+                            <?php endif; ?>
+                            <div class="end">
+                                <button type="button" class="rh-btn icon" data-copy title="Copy link to this document" aria-label="Copy link"><i class="bi bi-link-45deg"></i></button>
+                                <?php if ($isAdmin): ?>
+                                    <div class="dropdown">
+                                        <button type="button" class="rh-btn icon" data-bs-toggle="dropdown" aria-expanded="false" aria-label="More actions"><i class="bi bi-three-dots"></i></button>
+                                        <ul class="dropdown-menu dropdown-menu-end">
+                                            <li><button class="dropdown-item" type="button" data-edit><i class="bi bi-pencil me-2"></i>Edit or replace file</button></li>
+                                            <?php if ($off): ?>
+                                                <li><button class="dropdown-item" type="button" data-act="restore"><i class="bi bi-arrow-counterclockwise me-2"></i>Restore</button></li>
+                                            <?php else: ?>
+                                                <li><button class="dropdown-item" type="button" data-act="archive"><i class="bi bi-archive me-2"></i>Archive</button></li>
+                                            <?php endif; ?>
+                                        </ul>
+                                    </div>
+                                <?php endif; ?>
+                            </div>
+                        </div>
+                    </article>
+                <?php endforeach; ?>
+            </div>
+            <div class="rh-card rh-empty" id="rhEmpty" hidden><i class="bi bi-search"></i><span id="rhEmptyText">No documents found.</span></div>
+        </section>
+    </main>
+
+    <!-- view a document -->
+    <div class="modal fade rh-viewer" id="rhViewer" tabindex="-1" aria-labelledby="rhViewerTitle" aria-hidden="true">
+        <div class="modal-dialog modal-xl modal-dialog-centered modal-fullscreen-md-down">
+            <div class="modal-content" style="border-radius:16px;overflow:hidden">
+                <div class="modal-header">
+                    <h5 class="modal-title text-truncate" id="rhViewerTitle">Document</h5>
+                    <a class="rh-btn ms-auto me-2" id="rhViewerOpen" href="#" target="_blank" rel="noopener"><i class="bi bi-box-arrow-up-right"></i> Open in new tab</a>
+                    <button type="button" class="btn-close m-0" data-bs-dismiss="modal" aria-label="Close"></button>
+                </div>
+                <div class="modal-body position-relative">
+                    <div class="spin"><div><div class="spinner-border spinner-border-sm me-2"></div>Loading…</div></div>
+                    <iframe id="rhFrame" title="Document" allow="autoplay"></iframe>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <?php if ($isAdmin): ?>
+        <!-- add / edit -->
+        <div class="modal fade" id="rhForm" tabindex="-1" aria-labelledby="rhFormTitle" aria-hidden="true">
+            <div class="modal-dialog modal-dialog-centered modal-lg">
+                <form class="modal-content" id="rhFormEl" style="border-radius:16px" novalidate>
+                    <div class="modal-header"><h5 class="modal-title" id="rhFormTitle">Add document</h5><button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button></div>
+                    <div class="modal-body">
+                        <input type="hidden" name="action" value="add">
+                        <input type="hidden" name="policyid" value="">
+                        <div class="mb-3">
+                            <label class="form-label fw-semibold" for="rhName">Name</label>
+                            <input class="form-control" id="rhName" name="policyname" maxlength="200" required placeholder="e.g. Leave policy 2026">
+                        </div>
+                        <div class="mb-3">
+                            <div class="form-label fw-semibold">Category</div>
+                            <div class="rh-cats">
+                                <?php foreach (RH_CATEGORIES as $k => [$label, $icon, $c, $bg]):
+                                    $tip = ['HR Policy' => 'Rules for associates: leave, conduct, pay', 'Internal' => 'For the team, not for outside', 'Public' => 'Can be shared outside RSSI', 'Confidential' => 'Sensitive, share with care'][$k]; ?>
+                                    <label><input type="radio" name="policytype" value="<?php echo $h($k); ?>"><span class="rh-ico" style="width:34px;height:34px;font-size:16px;color:<?php echo $c; ?>;background:<?php echo $bg; ?>"><i class="bi <?php echo $icon; ?>"></i></span>
+                                        <span><?php echo $h($k); ?><small><?php echo $h($tip); ?></small></span></label>
+                                <?php endforeach; ?>
+                            </div>
+                        </div>
+                        <div class="mb-3">
+                            <label class="form-label fw-semibold" for="rhAbout">What is it about? <span class="text-muted fw-normal">(optional)</span></label>
+                            <textarea class="form-control" id="rhAbout" name="remarks" rows="3" maxlength="4000" placeholder="A line or two so people know if this is the one they need. Words here also help search."></textarea>
+                        </div>
+                        <div>
+                            <div class="form-label fw-semibold" id="rhFileLabel">File</div>
+                            <label class="rh-drop" id="rhDrop">
+                                <input type="file" name="policydoc" id="rhFile" hidden accept=".pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.jpg,.jpeg,.png">
+                                <i class="bi bi-cloud-arrow-up"></i>
+                                <span class="t">Drop the file here or <u>choose a file</u></span>
+                                <div class="small mt-1">PDF, Word, Excel, PowerPoint or a photo, up to <?php echo RH_MAX_MB; ?> MB</div>
+                            </label>
+                        </div>
+                        <div class="rh-prog" id="rhProg"><i></i></div>
+                        <div class="alert alert-danger py-2 mt-3 mb-0" id="rhErr" hidden></div>
+                    </div>
+                    <div class="modal-footer"><button type="button" class="btn btn-light" data-bs-dismiss="modal">Cancel</button><button type="submit" class="btn btn-primary" id="rhSave">Add document</button></div>
+                </form>
+            </div>
+        </div>
+    <?php endif; ?>
 
     <a href="#" class="back-to-top d-flex align-items-center justify-content-center"><i class="bi bi-arrow-up-short"></i></a>
-
-    <!-- Vendor JS Files -->
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.2.3/dist/js/bootstrap.bundle.min.js" integrity="sha384-kenU1KFdBIe4zVF0s0G1M5b4hcpxyD9F7jL+jjXkk+Q2h455rYXK/7HAuoJl+0I4" crossorigin="anonymous"></script>
+    <script src="../assets_new/js/main.js"></script>
+    <script>
+        (function() {
+            const $ = (s, el = document) => el.querySelector(s);
+            const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+            const grid = $('#rhGrid'), cards = $$('.rh-doc', grid);
+            const labels = <?php echo json_encode(array_map(fn($c) => $c[0], RH_CATEGORIES)); ?>;
+            const state = { cat: <?php echo json_encode($startCat); ?>, view: <?php echo json_encode($startView); ?>, q: $('#rhQ').value.trim(), sort: 'new' };
+            const toast = (m) => { const t = document.createElement('div'); t.className = 'rh-toast'; t.textContent = m; document.body.appendChild(t); setTimeout(() => t.remove(), 3200); };
+            try { const m = sessionStorage.getItem('rhToast'); if (m) { sessionStorage.removeItem('rhToast'); toast(m); } } catch (e) { }
 
-    <!-- Template Main JS File -->
-      <script src="../assets_new/js/main.js"></script>
-  
+            // ---- search, categories, archived, sort
+            const norm = (s) => (s || '').toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, '');
+            const esc = (s) => s.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+            function mark(el, text, words) {
+                if (!el) return;
+                if (!words.length) { el.textContent = text; return; }
+                const re = new RegExp('(' + words.map(w => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|') + ')', 'gi');
+                el.innerHTML = text.split(re).map((p, i) => i % 2 ? '<mark>' + esc(p) + '</mark>' : esc(p)).join('');
+            }
+            function apply(push) {
+                const words = norm(state.q).split(/\s+/).filter(Boolean);
+                const off = state.view === 'archived' ? '1' : '0';
+                let shown = 0; const elsewhere = {};
+                cards.forEach(c => {
+                    const hay = norm(c.dataset.name + ' ' + c.dataset.about + ' ' + (labels[c.dataset.cat] || c.dataset.cat));
+                    const hit = words.every(w => hay.includes(w));
+                    const ok = hit && c.dataset.off === off && (state.cat === 'all' || c.dataset.cat === state.cat);
+                    if (hit && c.dataset.off === off && !ok) elsewhere[c.dataset.cat] = (elsewhere[c.dataset.cat] || 0) + 1;
+                    c.hidden = !ok; if (ok) shown++;
+                    mark($('[data-hl=name]', c), c.dataset.name, words);
+                    mark($('[data-hl=about]', c), (c.dataset.about || '').trim(), words);
+                });
+                // counts follow the search
+                $$('[data-count]').forEach(n => {
+                    const k = n.dataset.count;
+                    n.textContent = cards.filter(c => c.dataset.off === off && (k === 'all' || c.dataset.cat === k) && words.every(w => norm(c.dataset.name + ' ' + c.dataset.about + ' ' + (labels[c.dataset.cat] || '')).includes(w))).length;
+                });
+                $$('#rhCats .rh-chip').forEach(b => b.classList.toggle('on', b.dataset.cat === state.cat));
+                $$('#rhView button').forEach(b => b.classList.toggle('on', b.dataset.view === state.view));
+                // order
+                const sorted = [...cards].sort((a, b) => state.sort === 'az' ? a.dataset.name.localeCompare(b.dataset.name) : (state.sort === 'old' ? a.dataset.ts - b.dataset.ts : b.dataset.ts - a.dataset.ts));
+                sorted.forEach(c => grid.appendChild(c));
+                // nothing here, but in another category
+                const fi = $('#rhFoundIn'), other = Object.keys(elsewhere);
+                if (state.cat !== 'all' && words.length && other.length) {
+                    fi.style.display = 'block';
+                    fi.innerHTML = (shown ? 'Also found in ' : 'Not in this category, but found in ') + other.map(k => `<button type="button" data-goto="${esc(k)}">${esc(labels[k] || k)} (${elsewhere[k]})</button>`).join(', ') + '.';
+                } else fi.style.display = 'none';
+                $('#rhEmpty').hidden = shown > 0;
+                $('#rhEmptyText').textContent = words.length ? `Nothing matches “${state.q}”.` + (state.view === 'active' ? ' Try fewer words, or look in Archived.' : '') : (state.view === 'archived' ? 'No archived documents here.' : 'No documents in this category yet.');
+                $('#rhSearchBox').classList.toggle('has', !!state.q);
+                requestAnimationFrame(moreButtons);
+                if (push) {
+                    const u = new URLSearchParams();
+                    if (state.cat !== 'all') u.set('cat', state.cat);
+                    if (state.view === 'archived') u.set('filter', 'archived');
+                    if (state.q) u.set('q', state.q);
+                    history.replaceState(null, '', location.pathname + (u.toString() ? '?' + u : ''));
+                }
+            }
+            function moreButtons() {
+                $$('.rh-doc:not([hidden]) .rh-about:not(.open)').forEach(a => { const b = a.nextElementSibling; if (b) b.hidden = a.scrollHeight <= a.clientHeight + 2; });
+            }
+            let t; $('#rhQ').addEventListener('input', (e) => { clearTimeout(t); t = setTimeout(() => { state.q = e.target.value.trim(); apply(true); }, 120); });
+            $('#rhQ').addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.target.value = ''; state.q = ''; apply(true); } });
+            $('#rhClear').addEventListener('click', () => { $('#rhQ').value = ''; state.q = ''; apply(true); $('#rhQ').focus(); });
+            $('#rhCats').addEventListener('click', (e) => { const b = e.target.closest('[data-cat]'); if (b) { state.cat = b.dataset.cat; apply(true); } });
+            $('#rhFoundIn').addEventListener('click', (e) => { const b = e.target.closest('[data-goto]'); if (b) { state.cat = b.dataset.goto; apply(true); } });
+            $('#rhView')?.addEventListener('click', (e) => { const b = e.target.closest('[data-view]'); if (b) { state.view = b.dataset.view; apply(true); } });
+            $('#rhSort').addEventListener('change', (e) => { state.sort = e.target.value; apply(false); });
+            window.addEventListener('resize', () => requestAnimationFrame(moreButtons));
+            document.addEventListener('keydown', (e) => { if (e.key === '/' && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) { e.preventDefault(); $('#rhQ').focus(); } });
 
+            // ---- each card
+            const viewer = new bootstrap.Modal('#rhViewer');
+            $('#rhViewer').addEventListener('hidden.bs.modal', () => { $('#rhFrame').src = 'about:blank'; });
+            grid.addEventListener('click', async (e) => {
+                const c = e.target.closest('.rh-doc'); if (!c) return;
+                if (e.target.closest('.rh-more')) { const a = $('.rh-about', c), b = e.target.closest('.rh-more'); a.classList.toggle('open'); b.textContent = a.classList.contains('open') ? 'Show less' : 'Read more'; return; }
+                if (e.target.closest('[data-view-doc]')) {
+                    $('#rhViewerTitle').textContent = c.dataset.name; $('#rhViewerOpen').href = c.dataset.link;
+                    $('#rhFrame').src = c.dataset.preview; viewer.show(); return;
+                }
+                if (e.target.closest('[data-copy]')) {
+                    const url = location.origin + location.pathname + '?id=' + encodeURIComponent(c.dataset.id);
+                    try { await navigator.clipboard.writeText(url); toast('Link copied. It opens this document here.'); } catch (err) { prompt('Copy this link:', url); }
+                    return;
+                }
+                if (e.target.closest('[data-edit]')) { openForm(c); return; }
+                const act = e.target.closest('[data-act]');
+                if (act) {
+                    const a = act.dataset.act;
+                    if (a === 'archive' && !confirm(`Archive “${c.dataset.name}”?\n\nIt will be hidden from the main list. You can restore it from Archived.`)) return;
+                    send({ action: a, policyid: c.dataset.id }).catch(err => alert(err.message));
+                }
+            });
+
+            // a shared link: ?id=
+            const focus = <?php echo json_encode($focus); ?>;
+            if (focus) {
+                const c = document.getElementById('doc-' + focus);
+                if (c) { state.view = c.dataset.off === '1' ? 'archived' : 'active'; state.cat = 'all'; state.q = ''; $('#rhQ').value = ''; }
+                apply(false);
+                if (c) { c.classList.add('focus'); c.scrollIntoView({ block: 'center' }); setTimeout(() => c.classList.remove('focus'), 2600); }
+            } else apply(false);
+
+            // ---- add and edit (admins)
+            async function send(data, onProgress) {
+                const fd = data instanceof FormData ? data : Object.entries(data).reduce((f, [k, v]) => (f.append(k, v), f), new FormData());
+                const d = await new Promise((res, rej) => {
+                    const x = new XMLHttpRequest(); x.open('POST', 'resourcehub.php'); x.setRequestHeader('X-Requested-With', 'fetch');
+                    if (onProgress) x.upload.onprogress = (ev) => ev.lengthComputable && onProgress(ev.loaded / ev.total);
+                    x.onload = () => { try { res(JSON.parse(x.responseText)); } catch (e) { rej(new Error('Could not save. Please try again.')); } };
+                    x.onerror = () => rej(new Error('No connection. Please try again.'));
+                    x.send(fd);
+                });
+                if (!d.success) throw new Error(d.message || 'Could not save.');
+                try { sessionStorage.setItem('rhToast', d.message); } catch (e) { }
+                const u = new URLSearchParams(location.search); u.delete('id'); if (d.id && data.get?.('action') !== undefined) u.set('id', d.id);
+                location.href = location.pathname + (u.toString() ? '?' + u : '');
+            }
+            const formEl = $('#rhFormEl'); if (!formEl) return;
+            const form = new bootstrap.Modal('#rhForm');
+            const fileIn = $('#rhFile'), drop = $('#rhDrop');
+            const showFile = () => {
+                const f = fileIn.files[0];
+                $('.t', drop).innerHTML = f ? `<span class="f">${esc(f.name)}</span> · ${(f.size / 1048576).toFixed(1)} MB · <u>change</u>` : (formEl.action.value === 'edit' ? 'Keep the current file, or drop a new one to <u>replace it</u>' : 'Drop the file here or <u>choose a file</u>');
+            };
+            fileIn.addEventListener('change', showFile);
+            formEl.addEventListener('input', () => { $('#rhErr').hidden = true; });
+            ['dragover', 'dragenter'].forEach(ev => drop.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.add('over'); }));
+            ['dragleave', 'drop'].forEach(ev => drop.addEventListener(ev, () => drop.classList.remove('over')));
+            drop.addEventListener('drop', (e) => { e.preventDefault(); if (e.dataTransfer.files.length) { fileIn.files = e.dataTransfer.files; showFile(); } });
+            function openForm(card) {
+                formEl.reset(); $('#rhErr').hidden = true; $('#rhProg').style.display = 'none';
+                const edit = !!card;
+                formEl.action.value = edit ? 'edit' : 'add';
+                formEl.policyid.value = edit ? card.dataset.id : '';
+                $('#rhFormTitle').textContent = edit ? 'Edit document' : 'Add document';
+                $('#rhSave').textContent = edit ? 'Save changes' : 'Add document';
+                $('#rhFileLabel').innerHTML = edit ? 'File <span class="text-muted fw-normal">(optional, replaces the current one)</span>' : 'File';
+                if (edit) {
+                    formEl.policyname.value = card.dataset.name; formEl.remarks.value = card.dataset.about || '';
+                    const r = formEl.querySelector(`input[name=policytype][value="${CSS.escape(card.dataset.cat)}"]`); if (r) r.checked = true;
+                } else if (state.cat !== 'all') {
+                    const r = formEl.querySelector(`input[name=policytype][value="${CSS.escape(state.cat)}"]`); if (r) r.checked = true;
+                }
+                showFile(); form.show(); setTimeout(() => $('#rhName').focus(), 300);
+            }
+            $('#rhAddBtn').addEventListener('click', () => openForm(null));
+            formEl.addEventListener('submit', (e) => {
+                e.preventDefault();
+                const err = (m) => { $('#rhErr').textContent = m; $('#rhErr').hidden = false; };
+                const f = fileIn.files[0];
+                if (!formEl.policyname.value.trim()) { err('Please give the document a name.'); $('#rhName').focus(); return; }
+                if (!formEl.querySelector('input[name=policytype]:checked')) { err('Please choose a category.'); return; }
+                if (formEl.action.value === 'add' && !f) { err('Please choose the file to upload.'); return; }
+                if (f && f.size > <?php echo RH_MAX_MB; ?> * 1048576) { err('The file is larger than <?php echo RH_MAX_MB; ?> MB.'); return; }
+                $('#rhErr').hidden = true; $('#rhSave').disabled = true; $('#rhSave').innerHTML = '<span class="spinner-border spinner-border-sm me-2"></span>' + (f ? 'Uploading…' : 'Saving…');
+                if (f) { $('#rhProg').style.display = 'block'; }
+                send(new FormData(formEl), (p) => { $('#rhProg i').style.width = Math.round(p * 100) + '%'; })
+                    .catch((ex) => { err(ex.message); $('#rhSave').disabled = false; $('#rhSave').textContent = formEl.action.value === 'edit' ? 'Save changes' : 'Add document'; $('#rhProg').style.display = 'none'; });
+            });
+        })();
+    </script>
 </body>
 
 </html>

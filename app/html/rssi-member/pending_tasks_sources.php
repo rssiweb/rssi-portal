@@ -314,8 +314,17 @@ function pt_sources()
                         JOIN LATERAL (SELECT fullname FROM rssimyaccount_members m
                                       WHERE a.uploaded_for = m.associatenumber OR a.uploaded_for = m.applicationnumber LIMIT 1) rm ON true
                         WHERE a.verification_status IS NULL
-                          AND (a.file_name = 'additional_certificate'
-                               OR a.uploaded_on = (SELECT MAX(sub.uploaded_on) FROM archive sub WHERE sub.uploaded_for = a.uploaded_for AND sub.file_name = a.file_name))",
+                          -- same rule as da_waiting_sql() in doc_archive_util.php: associates only (application documents are
+                          -- checked in the application review), newest copy of each document (repeat documents: same name)
+                          AND EXISTS (SELECT 1 FROM rssimyaccount_members dm WHERE dm.associatenumber = a.uploaded_for)
+                          AND ((a.file_name IN ('additional_certificate', 'additional_doc', 'previous_employment_information')
+                                AND LOWER(TRIM(COALESCE(a.certificate_name, ''))) IN ('', 'other'))
+                               OR NOT EXISTS (SELECT 1 FROM archive sub
+                                              WHERE sub.uploaded_for = a.uploaded_for AND sub.file_name = a.file_name
+                                                AND (a.file_name NOT IN ('additional_certificate', 'additional_doc', 'previous_employment_information')
+                                                     OR LOWER(TRIM(COALESCE(sub.certificate_name, ''))) = LOWER(TRIM(COALESCE(a.certificate_name, ''))))
+                                                AND (COALESCE(sub.uploaded_on, '-infinity') > COALESCE(a.uploaded_on, '-infinity')
+                                                     OR (COALESCE(sub.uploaded_on, '-infinity') = COALESCE(a.uploaded_on, '-infinity') AND sub.doc_id > a.doc_id))))",
             'open'  => fn($r) => ['url' => 'archive_approval.php?doc_id=' . rawurlencode($r['id'])],
         ],
 

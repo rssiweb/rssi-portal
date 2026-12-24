@@ -10,2561 +10,578 @@ if (!isLoggedIn("aid")) {
 }
 
 validation();
-?>
 
+/*
+ * eMart: associates sell items to beneficiaries.
+ * Products come from search_products.php (source=emart), beneficiaries from search_beneficiaries.php,
+ * and the order is saved by process_order.php (stock, fee payments, cash flow). The request sent to
+ * process_order.php is the same as before this redesign.
+ * Fixed-price items use the catalogue price. Dynamic-price items get a price (and discount) per unit at checkout.
+ * The cart is kept in this browser tab (sessionStorage), so changing page or reloading does not empty it.
+ */
+$h = fn($v) => htmlspecialchars((string)($v ?? ''), ENT_QUOTES, 'UTF-8');
+$startPage = isset($_GET['page']) ? max(1, (int)$_GET['page']) : (int)($_SESSION['emart_page'] ?? 1);
+$startSearch = (string)($_GET['search'] ?? $_SESSION['emart_search'] ?? '');
+$startPer = isset($_GET['itemsPerPage']) ? max(5, min(100, (int)$_GET['itemsPerPage'])) : (int)($_SESSION['emart_items_per_page'] ?? 12);
+?>
 <!doctype html>
 <html lang="en">
 
 <head>
-
-    <!-- =========================================================
-         GOOGLE TAG
-    ========================================================== -->
+    <!-- Google tag (gtag.js) -->
     <script async src="https://www.googletagmanager.com/gtag/js?id=AW-11316670180"></script>
-
     <script>
         window.dataLayer = window.dataLayer || [];
 
         function gtag() {
             dataLayer.push(arguments);
         }
-
         gtag('js', new Date());
         gtag('config', 'AW-11316670180');
     </script>
-
-
-    <!-- =========================================================
-         META
-    ========================================================== -->
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-
     <?php include 'includes/meta.php'; ?>
-
     <link href="../img/favicon.ico" rel="icon">
-
-
-    <!-- =========================================================
-         BOOTSTRAP CSS
-    ========================================================== -->
-    <link
-        href="https://cdn.jsdelivr.net/npm/bootstrap@5.2.3/dist/css/bootstrap.min.css"
-        rel="stylesheet"
-        integrity="sha384-rbsA2VBKQhggwzxH7pPCaAqO46MgnOM80zW1RWuH61DGLwZJEdK2Kadq2F9CUG65"
-        crossorigin="anonymous">
-
-
-    <!-- =========================================================
-         BOOTSTRAP ICONS
-    ========================================================== -->
-    <link
-        rel="stylesheet"
-        href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css">
-
-
-    <!-- =========================================================
-         SELECT2 CSS
-    ========================================================== -->
-    <link
-        href="https://cdn.jsdelivr.net/npm/select2@4.0.13/dist/css/select2.min.css"
-        rel="stylesheet">
-
-
-    <!-- =========================================================
-         CUSTOM CSS
-    ========================================================== -->
-    <link
-        href="../assets_new/css/style.css?v=1.1.0"
-        rel="stylesheet">
-
-
-    <!-- =========================================================
-         JQUERY
-    ========================================================== -->
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.2.3/dist/css/bootstrap.min.css" rel="stylesheet" integrity="sha384-rbsA2VBKQhggwzxH7pPCaAqO46MgnOM80zW1RWuH61DGLwZJEdK2Kadq2F9CUG65" crossorigin="anonymous">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css">
+    <link href="https://cdn.jsdelivr.net/npm/select2@4.0.13/dist/css/select2.min.css" rel="stylesheet">
+    <link href="../assets_new/css/style.css?v=1.1.0" rel="stylesheet">
     <script src="https://code.jquery.com/jquery-3.6.0.min.js"></script>
-
-
-    <!-- =========================================================
-         BOOTSTRAP JS
-    ========================================================== -->
-    <script
-        src="https://cdn.jsdelivr.net/npm/bootstrap@5.2.3/dist/js/bootstrap.bundle.min.js"
-        crossorigin="anonymous">
-    </script>
-
-
-    <!-- =========================================================
-         SELECT2 JS
-    ========================================================== -->
+    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.2.3/dist/js/bootstrap.bundle.min.js" crossorigin="anonymous"></script>
     <script src="https://cdn.jsdelivr.net/npm/select2@4.0.13/dist/js/select2.min.js"></script>
-
-
-    <!-- =========================================================
-         GLOW COOKIES
-    ========================================================== -->
     <script src="https://cdn.jsdelivr.net/gh/manucaralmo/GlowCookies@3.0.1/src/glowCookies.min.js"></script>
-
     <script>
         glowCookies.start('en', {
             analytics: 'G-S25QWTFJ2S',
             policyLink: 'https://www.rssi.in/disclaimer'
         });
     </script>
-
-
-    <!-- =========================================================
-         PAGE CSS
-    ========================================================== -->
     <style>
-        @media (min-width: 767px) {
-            .left {
-                margin-left: 2%;
-            }
+        .em { --line: #eceff4; --sub: #6b7280; --soft: #f6f8fb; --ink: #1f2937; --brand: #1a73e8; }
+        .em-card { background: #fff; border-radius: 16px; box-shadow: 0 1px 2px rgba(15, 23, 42, .04), 0 6px 18px rgba(15, 23, 42, .05); }
+        /* top bar */
+        .em-top { display: flex; flex-wrap: wrap; gap: 10px 14px; align-items: center; padding: 14px 16px; margin-bottom: 14px; }
+        .em-search { position: relative; flex: 1 1 280px; }
+        .em-search i.bi-search { position: absolute; left: 14px; top: 50%; transform: translateY(-50%); color: #9aa3af; }
+        .em-search input { width: 100%; border: 1px solid #dde3ea; border-radius: 12px; padding: 10px 36px 10px 40px; font-size: 15px; background: var(--soft); }
+        .em-search input:focus { outline: none; border-color: #8ab4f8; background: #fff; box-shadow: 0 0 0 3px #e8f0fe; }
+        .em-search .x { position: absolute; right: 8px; top: 50%; transform: translateY(-50%); border: 0; background: none; color: #9aa3af; font-size: 17px; display: none; }
+        .em-search.has .x { display: block; }
+        .em-top select { border: 1px solid #dde3ea; border-radius: 10px; padding: 7px 10px; font-size: 13.5px; background: #fff; }
+        .em-found { font-size: 13px; color: var(--sub); margin-left: auto; }
+        /* products */
+        .em-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 14px; }
+        .em-prod { display: flex; flex-direction: column; overflow: hidden; position: relative; transition: box-shadow .15s; }
+        .em-prod:hover { box-shadow: 0 2px 4px rgba(15, 23, 42, .05), 0 12px 28px rgba(15, 23, 42, .09); }
+        .em-prod.out { opacity: .62; }
+        .em-prod.in-cart { box-shadow: 0 0 0 2px var(--brand), 0 6px 18px rgba(26, 115, 232, .12); }
+        .em-img { aspect-ratio: 4 / 3; background: var(--soft); display: grid; place-items: center; overflow: hidden; }
+        .em-img img { width: 100%; height: 100%; object-fit: cover; }
+        .em-img .ph { font-size: 34px; color: #c3cfe2; }
+        .em-tags { position: absolute; top: 8px; left: 8px; display: flex; gap: 4px; flex-wrap: wrap; }
+        .em-tag { font-size: 10.5px; font-weight: 700; border-radius: 20px; padding: 2px 8px; background: rgba(255, 255, 255, .94); box-shadow: 0 1px 2px rgba(0, 0, 0, .08); }
+        .em-tag.dyn { color: #b06000; } .em-tag.cf { color: #6f42c1; } .em-tag.off { color: #b3261e; }
+        .em-body { padding: 10px 12px 12px; display: flex; flex-direction: column; gap: 4px; flex: 1; }
+        .em-name { font-weight: 600; color: var(--ink); font-size: 14.5px; line-height: 1.3; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+        .em-desc { font-size: 12.5px; color: var(--sub); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+        .em-price { display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; margin-top: 2px; }
+        .em-price b { font-size: 17px; color: var(--ink); }
+        .em-price s { font-size: 12.5px; color: #9aa3af; }
+        .em-price span { font-size: 12px; color: var(--sub); }
+        .em-stock { font-size: 12px; font-weight: 600; }
+        .em-stock.ok { color: #137333; } .em-stock.low { color: #b06000; } .em-stock.none { color: #b3261e; }
+        .em-buy { margin-top: auto; padding-top: 8px; }
+        .em-add { width: 100%; border: 0; border-radius: 10px; padding: 7px; font-weight: 600; font-size: 14px; background: #e8f0fe; color: #1967d2; }
+        .em-add:hover { background: #d7e5fd; }
+        .em-add:disabled { background: #f1f3f4; color: #9aa3af; }
+        .em-step { display: flex; align-items: center; border-radius: 10px; background: var(--brand); color: #fff; overflow: hidden; }
+        .em-step button { border: 0; background: none; color: inherit; width: 36px; height: 34px; font-size: 17px; flex: none; }
+        .em-step button:hover { background: rgba(255, 255, 255, .15); }
+        .em-step button:disabled { opacity: .4; }
+        .em-step input { flex: 1; min-width: 0; border: 0; background: none; color: inherit; text-align: center; font-weight: 700; font-size: 15px; -moz-appearance: textfield; }
+        .em-step input::-webkit-inner-spin-button { -webkit-appearance: none; }
+        .em-step.sm { background: var(--soft); color: var(--ink); border-radius: 9px; width: 108px; }
+        .em-step.sm button { width: 30px; height: 30px; font-size: 15px; }
+        .em-step.sm button:hover { background: #e8ebf0; }
+        .em-pages { display: flex; justify-content: center; gap: 6px; margin: 18px 0 6px; flex-wrap: wrap; }
+        .em-pages button { border: 1px solid #dde3ea; background: #fff; border-radius: 10px; min-width: 38px; height: 38px; font-weight: 600; color: #374151; }
+        .em-pages button.on { background: var(--ink); color: #fff; border-color: var(--ink); }
+        .em-pages button:disabled { opacity: .4; }
+        .em-skel { border-radius: 16px; background: linear-gradient(90deg, #f1f3f6 25%, #e8ebf0 37%, #f1f3f6 63%); background-size: 400% 100%; animation: emsk 1.3s ease infinite; height: 300px; }
+        @keyframes emsk { 0% { background-position: 100% 50%; } 100% { background-position: 0 50%; } }
+        .em-empty { grid-column: 1 / -1; text-align: center; color: var(--sub); padding: 40px 10px; }
+        .em-empty i { font-size: 36px; color: #c3cfe2; display: block; margin-bottom: 6px; }
+        /* cart */
+        .em-cart { position: sticky; top: 76px; padding: 16px; display: flex; flex-direction: column; max-height: calc(100vh - 96px); }
+        .em-cart h2 { font-size: 17px; font-weight: 600; margin: 0; display: flex; align-items: center; gap: 8px; }
+        .em-cart h2 .n { font-size: 12px; background: var(--brand); color: #fff; border-radius: 10px; padding: 1px 8px; }
+        .em-cart .clear { margin-left: auto; border: 0; background: none; color: var(--sub); font-size: 13px; }
+        .em-cart .clear:hover { color: #b3261e; }
+        .em-lines { overflow-y: auto; margin: 10px -4px 0; padding: 0 4px; flex: 1; min-height: 60px; }
+        .em-line { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px 10px; padding: 10px 0; border-top: 1px solid var(--line); align-items: center; }
+        .em-line:first-child { border-top: 0; }
+        .em-line .nm { font-weight: 600; font-size: 14px; color: var(--ink); line-height: 1.3; }
+        .em-line .pr { font-size: 12.5px; color: var(--sub); }
+        .em-line .pr .dyn { color: #b06000; font-weight: 600; }
+        .em-line .tot { font-weight: 700; color: var(--ink); text-align: right; font-size: 14px; }
+        .em-line .rm { border: 0; background: none; color: #9aa3af; font-size: 13px; padding: 0; }
+        .em-line .rm:hover { color: #b3261e; }
+        .em-cart-empty { text-align: center; color: var(--sub); padding: 26px 6px; font-size: 14px; }
+        .em-cart-empty i { font-size: 32px; color: #c3cfe2; display: block; margin-bottom: 6px; }
+        .em-sum { border-top: 1px solid var(--line); margin-top: 8px; padding-top: 12px; }
+        .em-sum .row1 { display: flex; justify-content: space-between; align-items: baseline; }
+        .em-sum .row1 b { font-size: 22px; color: var(--ink); }
+        .em-note { font-size: 12.5px; color: #8a5a00; background: #fff4d6; border-radius: 9px; padding: 6px 10px; margin-top: 8px; }
+        .em-go { width: 100%; border-radius: 12px; padding: 11px; font-weight: 600; margin-top: 12px; font-size: 15px; }
+        .em-bar { display: none; }
+        /* checkout */
+        .em-modal .modal-content { border-radius: 18px; }
+        .em-sec { font-size: 12px; text-transform: uppercase; letter-spacing: .05em; font-weight: 700; color: #6b7280; margin: 18px 0 8px; display: flex; gap: 8px; align-items: center; }
+        .em-sec b { width: 20px; height: 20px; border-radius: 50%; background: #e8f0fe; color: #1967d2; display: grid; place-items: center; font-size: 11px; }
+        .em-sec:first-child { margin-top: 0; }
+        .em-co-item { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 8px 12px; align-items: center; padding: 9px 0; border-top: 1px solid var(--line); font-size: 14px; }
+        .em-co-item:first-child { border-top: 0; }
+        .em-co-item .nm { font-weight: 600; color: var(--ink); }
+        .em-co-item .sub { font-size: 12.5px; color: var(--sub); }
+        .em-co-item .tot { font-weight: 700; min-width: 76px; text-align: right; }
+        .em-co-item.dyn { background: #fffaf0; margin: 0 -10px; padding: 9px 10px; border-radius: 10px; border-top: 0; margin-top: 4px; }
+        .em-unit { display: flex; gap: 6px; align-items: center; }
+        .em-unit .input-group { width: 120px; }
+        .em-unit .disc { width: 86px; }
+        .em-unit .input-group-text { padding: 0 8px; font-size: 13px; }
+        .em-unit input { font-size: 14px; }
+        .em-co-total { display: flex; justify-content: space-between; align-items: baseline; border-top: 2px solid var(--line); margin-top: 6px; padding-top: 10px; }
+        .em-co-total b { font-size: 20px; }
+        .em-pay { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+        .em-pay label { border: 1px solid #dde3ea; border-radius: 12px; padding: 10px; text-align: center; cursor: pointer; font-weight: 600; font-size: 14px; }
+        .em-pay label i { display: block; font-size: 20px; color: #6b7280; margin-bottom: 2px; }
+        .em-pay input { display: none; }
+        .em-pay label:has(input:checked) { border-color: var(--brand); background: #f3f7ff; box-shadow: 0 0 0 1px var(--brand) inset; color: #1967d2; }
+        .em-pay label:has(input:checked) i { color: var(--brand); }
+        .em-pay label:has(input:disabled) { opacity: .4; cursor: not-allowed; }
+        .em-collect { border-radius: 12px; padding: 10px 14px; font-size: 14px; margin-top: 12px; display: flex; gap: 10px; align-items: center; background: #e6f4ea; color: #0d5323; }
+        .em-collect.many { background: #fff4d6; color: #6b4500; }
+        .em-collect i { font-size: 20px; }
+        .em-err { white-space: pre-line; }
+        .em-modal .select2-container--default .select2-selection--multiple { border: 1px solid #ced4da; border-radius: 10px; min-height: 42px; padding: 2px 4px; }
+        .em-modal .select2-container--default.select2-container--focus .select2-selection--multiple { border-color: #8ab4f8; box-shadow: 0 0 0 3px #e8f0fe; }
+        .em-modal .select2-container--default .select2-selection--multiple .select2-selection__choice { background: #e8f0fe; border: 0; border-radius: 8px; color: #174ea6; padding: 2px 8px; margin-top: 5px; }
+        #submissionOverlay { position: fixed; inset: 0; background: rgba(255, 255, 255, .75); z-index: 2000; display: none; place-items: center; }
+        #submissionOverlay.show { display: grid; }
+        #submissionDialog { background: #fff; border-radius: 16px; padding: 22px 26px; text-align: center; box-shadow: 0 12px 34px rgba(0, 0, 0, .15); max-width: 320px; }
+        .em-toast { position: fixed; left: 50%; bottom: 84px; transform: translateX(-50%); background: #1f2937; color: #fff; border-radius: 12px; padding: 9px 16px; font-size: 14px; z-index: 2100; box-shadow: 0 8px 24px rgba(0, 0, 0, .2); }
+        @media (max-width: 991px) {
+            .em-cart { position: static; max-height: none; }
+            .em-bar { display: flex; position: fixed; left: 12px; right: 12px; bottom: 12px; z-index: 1030; background: #1f2937; color: #fff; border-radius: 14px; padding: 10px 12px 10px 16px; align-items: center; gap: 10px; box-shadow: 0 10px 28px rgba(0, 0, 0, .25); }
+            .em-bar.empty { display: none; }
+            .em-bar .t { flex: 1; font-size: 14px; }
+            .em-bar .t b { font-size: 17px; }
+            .em-bar .btn { border-radius: 10px; font-weight: 600; }
+            .em { padding-bottom: 76px; }
         }
-
-        .left-section,
-        .right-section {
-            background: #ffffff;
-            border-radius: 8px;
-            padding: 20px;
-            box-shadow: 0 4px 6px rgba(0, 0, 0, 0.1);
-        }
-
-        .product-card {
-            border: 1px solid #dee2e6;
-            border-radius: 8px;
-            padding: 15px;
-            margin-bottom: 20px;
-        }
-
-        .product-card img {
-            max-width: 100%;
-            border-radius: 8px;
-        }
-
-        .btn-quantity {
-            display: inline-flex;
-            align-items: center;
-        }
-
-        .dynamic-price-badge {
-            font-size: 0.7rem;
-            background-color: #ff9800;
-            color: white;
-            padding: 2px 8px;
-            border-radius: 10px;
-            margin-left: 5px;
-        }
-
-        .cashflow-badge {
-            font-size: 0.7rem;
-            background-color: #6f42c1;
-            color: white;
-            padding: 2px 8px;
-            border-radius: 10px;
-            margin-left: 5px;
-        }
-
-        .fixed-price-badge {
-            font-size: 0.7rem;
-            background-color: #4caf50;
-            color: white;
-            padding: 2px 8px;
-            border-radius: 10px;
-            margin-left: 5px;
-        }
-
-        .cart-item-dynamic {
-            background-color: #fff3e0;
-            border-left: 3px solid #ff9800;
-        }
-
-        .cart-item-fixed {
-            background-color: #e8f5e9;
-            border-left: 3px solid #4caf50;
-        }
-
-        .dynamic-item-row {
-            background-color: #fff8e1;
-        }
-
-        .dynamic-item-row .unit-price-input {
-            width: 100px !important;
-        }
-
-        .dynamic-item-row .discount-input {
-            width: 70px !important;
-        }
-
-        .price-to-be-set {
-            color: #ff9800;
-            font-style: italic;
-            font-size: 0.85rem;
-        }
-
-        .unit-number {
-            font-size: 0.75rem;
-            color: #666;
-        }
-
-        #submissionOverlay {
-            position: fixed;
-            inset: 0;
-            width: 100%;
-            height: 100%;
-            background: rgba(0, 0, 0, 0.55);
-            z-index: 2000;
-            display: none;
-            align-items: center;
-            justify-content: center;
-        }
-
-        #submissionOverlay.show {
-            display: flex;
-        }
-
-        #submissionDialog {
-            width: 450px;
-            max-width: calc(100% - 30px);
-            background: #ffffff;
-            border-radius: 8px;
-            padding: 28px 25px;
-            text-align: center;
-            box-shadow: 0 8px 30px rgba(0, 0, 0, 0.30);
-        }
-
-        #submissionDialog .spinner-border {
-            width: 3rem;
-            height: 3rem;
-            margin-bottom: 15px;
-        }
-
-        #submissionMessage {
-            margin: 0;
-            font-size: 16px;
-            color: #444;
-        }
-
-        #orderConfirmationModal {
-            z-index: 1055;
-        }
-
-        .select2-container {
-            width: 100% !important;
-        }
-
-        .select2-container--default .select2-selection--multiple {
-            min-height: 38px;
-            border: 1px solid #ced4da;
+        @media (max-width: 576px) {
+            .em-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+            .em-body { padding: 8px 10px 10px; }
+            .em-name { font-size: 13.5px; }
+            .em-desc { display: none; }
+            .em-pay { grid-template-columns: 1fr 1fr 1fr; }
+            .em-co-item { grid-template-columns: minmax(0, 1fr) auto; }
+            .em-co-item .em-unit { grid-column: 1 / -1; }
         }
     </style>
-
 </head>
 
-
 <body>
-
     <?php include 'includes/header.php'; ?>
-
     <?php include 'inactive_session_expire_check.php'; ?>
 
-
     <main id="main" class="main">
-
         <div class="pagetitle">
-
-            <h1>
-                <?php echo getPageTitle(); ?>
-            </h1>
-
+            <h1><?php echo getPageTitle(); ?></h1>
             <?php echo generateDynamicBreadcrumb(); ?>
-
         </div>
 
-
-        <section class="section dashboard">
-
-            <div class="row">
-
-                <div class="col-12">
-
-                    <div class="card">
-
-                        <div class="card-body">
-
-                            <br>
-
-
-                            <!-- ITEMS PER PAGE -->
-
-                            <div class="container">
-
-                                <div class="row">
-
-                                    <div class="col-md-12 text-end">
-
-                                        <label
-                                            for="itemsPerPage"
-                                            class="form-label mb-1">
-
-                                            Items per page:
-
-                                        </label>
-
-
-                                        <select
-                                            class="form-select d-inline-block w-auto"
-                                            id="itemsPerPage">
-
-                                            <option value="5">5</option>
-                                            <option value="10">10</option>
-                                            <option value="20">20</option>
-                                            <option value="50">50</option>
-                                            <option value="100">100</option>
-
-                                        </select>
-
-                                    </div>
-
-                                </div>
-
-                            </div>
-
-
-                            <div class="container py-5">
-
-                                <div class="row">
-
-
-                                    <!-- PRODUCTS -->
-
-                                    <div class="col-md-6">
-
-                                        <div class="row mb-3">
-
-                                            <div class="col-md-12">
-
-                                                <div class="input-group">
-
-                                                    <input
-                                                        type="text"
-                                                        id="searchInput"
-                                                        class="form-control"
-                                                        placeholder="Search products..."
-                                                        value="<?php echo isset($_GET['search']) ? htmlspecialchars($_GET['search']) : ''; ?>">
-
-
-                                                    <button
-                                                        id="searchButton"
-                                                        class="btn btn-primary"
-                                                        type="button">
-
-                                                        <i class="bi bi-search"></i>
-                                                        Search
-
-                                                    </button>
-
-
-                                                    <?php if (isset($_GET['search']) && !empty($_GET['search'])): ?>
-
-                                                        <button
-                                                            id="clearSearch"
-                                                            class="btn btn-outline-secondary"
-                                                            type="button">
-
-                                                            <i class="bi bi-x"></i>
-                                                            Clear
-
-                                                        </button>
-
-                                                    <?php endif; ?>
-
-                                                </div>
-
-                                            </div>
-
-                                        </div>
-
-
-                                        <div id="productList">
-                                        </div>
-
-
-                                        <div id="paginationContainer">
-                                        </div>
-
-                                    </div>
-
-
-                                    <!-- CART -->
-
-                                    <div class="col-md-6">
-
-                                        <div class="right-section">
-
-                                            <h4>
-                                                Cart Summary
-                                            </h4>
-
-
-                                            <ul
-                                                id="cartList"
-                                                class="list-group mb-3">
-                                            </ul>
-
-
-                                            <h5>
-
-                                                Total:
-
-                                                <span
-                                                    id="cartTotal"
-                                                    class="text-success">
-
-                                                    ₹0
-
-                                                </span>
-
-                                            </h5>
-
-
-                                            <button
-                                                type="button"
-                                                class="btn btn-success w-100 mt-3"
-                                                onclick="placeOrder()">
-
-                                                Place Order
-
-                                            </button>
-
-                                        </div>
-
-                                    </div>
-
-                                </div>
-
-                            </div>
-
+        <section class="section em">
+            <div class="row g-3">
+                <div class="col-lg-8">
+                    <div class="em-card em-top">
+                        <div class="em-search" id="emSearchBox">
+                            <i class="bi bi-search"></i>
+                            <input type="search" id="searchInput" placeholder="Search products" value="<?php echo $h($startSearch); ?>" autocomplete="off" aria-label="Search products">
+                            <button type="button" class="x" id="clearSearch" aria-label="Clear search"><i class="bi bi-x-circle-fill"></i></button>
                         </div>
-
+                        <select id="itemsPerPage" aria-label="Products per page">
+                            <?php foreach ([12, 24, 48, 96] as $n): ?><option value="<?php echo $n; ?>"><?php echo $n; ?> per page</option><?php endforeach; ?>
+                        </select>
+                        <span class="em-found" id="emFound"></span>
                     </div>
-
+                    <div class="em-grid" id="productList"></div>
+                    <div class="em-pages" id="paginationContainer"></div>
                 </div>
 
+                <div class="col-lg-4" id="emCartCol">
+                    <aside class="em-card em-cart" aria-label="Cart">
+                        <h2><i class="bi bi-bag"></i> Cart <span class="n cart-count" style="display:none">0</span><button type="button" class="clear" id="emClear" hidden>Empty cart</button></h2>
+                        <div class="em-lines" id="cartList"></div>
+                        <div class="em-sum">
+                            <div class="row1"><span>Total</span><b id="cartTotal">₹0</b></div>
+                            <div class="em-note" id="emDynNote" hidden><i class="bi bi-pencil-square me-1"></i>Some items have no fixed price. You set their price at checkout.</div>
+                            <button type="button" class="btn btn-success em-go" id="emCheckout" disabled><i class="bi bi-arrow-right-circle me-1"></i> Checkout</button>
+                        </div>
+                    </aside>
+                </div>
             </div>
 
+            <div class="em-bar empty" id="emBar">
+                <div class="t"><span id="emBarCount">0 items</span> · <b id="emBarTotal">₹0</b></div>
+                <button type="button" class="btn btn-light btn-sm" id="emBarCart">Cart</button>
+                <button type="button" class="btn btn-success btn-sm" id="emBarGo">Checkout</button>
+            </div>
         </section>
-
     </main>
 
-
-    <!-- CHECKOUT MODAL -->
-
-    <div
-        class="modal fade"
-        id="orderConfirmationModal"
-        tabindex="-1"
-        aria-labelledby="orderConfirmationModalLabel"
-        aria-hidden="true"
-        data-bs-backdrop="static"
-        data-bs-keyboard="false">
-
-        <div class="modal-dialog modal-lg">
-
-            <div class="modal-content">
-
-
+    <!-- Checkout -->
+    <div class="modal fade em-modal" id="orderConfirmationModal" tabindex="-1" aria-labelledby="orderConfirmationModalLabel" aria-hidden="true" data-bs-backdrop="static" data-bs-keyboard="false">
+        <div class="modal-dialog modal-lg modal-dialog-scrollable modal-fullscreen-sm-down">
+            <form class="modal-content" id="orderForm" novalidate>
                 <div class="modal-header">
-
-                    <h5
-                        class="modal-title"
-                        id="orderConfirmationModalLabel">
-
-                        Checkout Page
-
-                    </h5>
-
-
-                    <button
-                        type="button"
-                        class="btn-close"
-                        data-bs-dismiss="modal"
-                        aria-label="Close">
-                    </button>
-
+                    <h5 class="modal-title" id="orderConfirmationModalLabel">Checkout</h5>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
                 </div>
-
-
-                <form id="orderForm">
-
-                    <div class="modal-body">
-
-
-                        <!-- ORDER SUMMARY -->
-
-                        <div class="row mb-4">
-
-                            <div class="col-md-12">
-
-                                <h5>
-                                    Order Summary
-                                </h5>
-
-
-                                <div class="table-responsive">
-
-                                    <table class="table table-bordered">
-
-                                        <thead>
-
-                                            <tr>
-
-                                                <th>Item</th>
-                                                <th>Unit #</th>
-                                                <th>Unit Price</th>
-                                                <th>Discount %</th>
-                                                <th>Total</th>
-                                                <th>Action</th>
-
-                                            </tr>
-
-                                        </thead>
-
-
-                                        <tbody id="orderSummaryBody">
-                                        </tbody>
-
-
-                                        <tfoot>
-
-                                            <tr>
-
-                                                <th
-                                                    colspan="4"
-                                                    class="text-end">
-
-                                                    Total:
-
-                                                </th>
-
-
-                                                <th id="orderTotal">
-                                                    ₹0.00
-                                                </th>
-
-
-                                                <th></th>
-
-                                            </tr>
-
-                                        </tfoot>
-
-                                    </table>
-
-                                </div>
-
-                            </div>
-
-                        </div>
-
-
-                        <!-- BENEFICIARY + PAYMENT -->
-
-                        <div class="row">
-
-                            <div class="col-md-6">
-
-                                <label
-                                    for="beneficiarySelect"
-                                    class="form-label">
-
-                                    Search and Select Beneficiaries
-
-                                </label>
-
-
-                                <select
-                                    id="beneficiarySelect"
-                                    name="beneficiaries"
-                                    class="form-select js-data-ajax-multiple"
-                                    multiple="multiple"
-                                    required>
-                                </select>
-
-
-                                <div class="form-text text-muted">
-
-                                    First-time user?
-
-                                    <a
-                                        href="register_beneficiary.php"
-                                        target="_blank">
-
-                                        Register here
-
-                                    </a>
-
-                                </div>
-
-
-                                <div class="invalid-feedback">
-
-                                    Please select at least one beneficiary.
-
-                                </div>
-
-                            </div>
-
-
-                            <div class="col-md-6">
-
-                                <div
-                                    id="multipleBeneficiaryWarning"
-                                    class="alert alert-danger mt-2"
-                                    style="display:none;">
-
-                                    You have selected multiple beneficiaries.
-
-                                    Please collect ₹
-                                    <span id="totalCollectionAmount">0</span>
-
-                                    (₹
-                                    <span id="orderTotalPerBeneficiary">0</span>
-                                    ×
-                                    <span id="beneficiaryCount">0</span>
-                                    beneficiaries).
-
-                                </div>
-
-
-                                <label
-                                    for="paymentMode"
-                                    class="form-label">
-
-                                    Payment Mode
-
-                                </label>
-
-
-                                <select
-                                    id="paymentMode"
-                                    class="form-select"
-                                    required>
-
-                                    <option value="">
-                                        Select Payment Mode
-                                    </option>
-
-                                    <option value="cash">Cash</option>
-
-                                    <option value="online">Online Payment</option>
-
-                                    <option value="freebie">Freebies (no payment required)</option>
-
-                                </select>
-
-                            </div>
-
-                        </div>
-
-
-                        <!-- TRANSACTION ID -->
-
-                        <div class="row mt-3">
-
-                            <div
-                                class="col-md-6"
-                                id="transactionIdContainer"
-                                style="display:none;">
-
-                                <label
-                                    for="transactionId"
-                                    class="form-label">
-
-                                    Transaction ID
-
-                                </label>
-
-
-                                <input
-                                    type="text"
-                                    id="transactionId"
-                                    class="form-control"
-                                    placeholder="Enter transaction ID">
-
-
-                                <div class="form-text text-muted">
-
-                                    Record payment for all selected purchases in one go.
-
-                                    <a
-                                        href="https://secure.paytmpayments.com/link/paymentForm/47760/LL_790393889"
-                                        target="_blank">
-
-                                        Quick Payment
-
-                                    </a>
-
-                                </div>
-
-                            </div>
-
-                        </div>
-
-
-                        <!-- REMARKS -->
-
-                        <div class="row mt-3">
-
-                            <div class="col-md-12">
-
-                                <label
-                                    for="remarks"
-                                    class="form-label">
-
-                                    Remarks
-
-                                </label>
-
-
-                                <textarea
-                                    id="remarks"
-                                    class="form-control"
-                                    rows="2"
-                                    placeholder="Any additional remarks"></textarea>
-
-                            </div>
-
-                        </div>
-
+                <div class="modal-body">
+                    <div class="em-sec"><b>1</b> Items</div>
+                    <div id="orderSummaryBody"></div>
+                    <div class="em-co-total"><span>Order total</span><b id="orderTotal">₹0.00</b></div>
+
+                    <div class="em-sec"><b>2</b> Who is it for?</div>
+                    <select id="beneficiarySelect" name="beneficiaries" multiple="multiple" style="width:100%"></select>
+                    <div class="form-text">Search by name, ID or phone. The same order is made for each person you add. New here? <a href="register_beneficiary.php" target="_blank" rel="noopener">Register a beneficiary</a></div>
+
+                    <div class="em-sec"><b>3</b> Payment</div>
+                    <div class="em-pay" role="radiogroup" aria-label="Payment">
+                        <label><input type="radio" name="paymentMode" value="cash"><i class="bi bi-cash-coin"></i>Cash</label>
+                        <label><input type="radio" name="paymentMode" value="online"><i class="bi bi-phone"></i>Online</label>
+                        <label><input type="radio" name="paymentMode" value="freebie"><i class="bi bi-gift"></i>Free</label>
                     </div>
-
-
-                    <div class="modal-footer">
-
-                        <button
-                            type="button"
-                            class="btn btn-secondary"
-                            data-bs-dismiss="modal">
-
-                            Cancel
-
-                        </button>
-
-
-                        <button
-                            type="submit"
-                            id="submitOrderBtn"
-                            class="btn btn-primary">
-
-                            Checkout
-
-                        </button>
-
+                    <div id="transactionIdContainer" class="mt-3" hidden>
+                        <label class="form-label fw-semibold" for="transactionId">Transaction ID</label>
+                        <input type="text" id="transactionId" class="form-control" placeholder="From the payment app or receipt" autocomplete="off">
+                        <div class="form-text">One payment can cover all the people in this order. <a href="https://secure.paytmpayments.com/link/paymentForm/47760/LL_790393889" target="_blank" rel="noopener">Open the payment link</a></div>
                     </div>
+                    <div class="em-collect" id="emCollect" hidden><i class="bi bi-wallet2"></i><span></span></div>
 
-                </form>
-
-            </div>
-
+                    <div class="em-sec"><b>4</b> Remarks <span class="text-muted fw-normal text-lowercase" style="letter-spacing:0">(optional)</span></div>
+                    <textarea id="remarks" class="form-control" rows="2" placeholder="Anything to note about this order"></textarea>
+                    <div class="alert alert-danger em-err mt-3 mb-0" id="emErr" hidden></div>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-light" data-bs-dismiss="modal">Back to products</button>
+                    <button type="submit" id="submitOrderBtn" class="btn btn-primary px-4"><i class="bi bi-check2-circle me-1"></i> Place order</button>
+                </div>
+            </form>
         </div>
-
     </div>
 
-
-    <!-- SUBMISSION OVERLAY -->
-
-    <div
-        id="submissionOverlay"
-        aria-hidden="true">
-
+    <div id="submissionOverlay" aria-hidden="true">
         <div id="submissionDialog">
-
-            <div
-                class="spinner-border"
-                role="status">
-
-                <span class="visually-hidden">
-                    Loading...
-                </span>
-
-            </div>
-
-
-            <p id="submissionMessage">
-
-                Submission in progress.
-                Please do not close or reload this page.
-
-            </p>
-
+            <div class="spinner-border text-primary" role="status"><span class="visually-hidden">Loading…</span></div>
+            <p class="mt-2 mb-0" id="submissionMessage">Placing the order. Please do not close or reload this page.</p>
         </div>
-
     </div>
 
-
-    <!-- BACK TO TOP -->
-
-    <a
-        href="#"
-        class="back-to-top d-flex align-items-center justify-content-center">
-
-        <i class="bi bi-arrow-up-short"></i>
-
-    </a>
-
-
+    <a href="#" class="back-to-top d-flex align-items-center justify-content-center"><i class="bi bi-arrow-up-short"></i></a>
     <script src="../assets_new/js/main.js"></script>
-
-
     <script>
-        /* =========================================================
-           GLOBAL VARIABLES
-        ========================================================== */
+        (function() {
+            const ME = <?php echo json_encode([
+                'associatenumber' => (string)($associatenumber ?? ''),
+                'fullname' => (string)($fullname ?? ''),
+                'doj' => (string)($doj ?? ''),
+                'email' => (string)($email ?? ''),
+            ]); ?>;
+            const $id = (s) => document.getElementById(s);
+            const esc = (v) => v === null || v === undefined ? '' : String(v).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#039;' }[c]));
+            const money = (n) => '₹' + (Math.round((+n || 0) * 100) / 100).toLocaleString('en-IN', { minimumFractionDigits: 0, maximumFractionDigits: 2 });
+            const money2 = (n) => '₹' + (+n || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+            const yes = (v) => v === true || v === 1 || v === '1' || v === 't' || v === 'true';
+            const toast = (m) => { const t = document.createElement('div'); t.className = 'em-toast'; t.textContent = m; document.body.appendChild(t); setTimeout(() => t.remove(), 2200); };
 
-        let pageNumber =
-            <?php
-            echo isset($_GET['page'])
-                ? max(1, intval($_GET['page']))
-                : (isset($_SESSION['emart_page'])
-                    ? $_SESSION['emart_page']
-                    : 1);
-            ?>;
+            let page = <?php echo (int)$startPage; ?>, search = <?php echo json_encode($startSearch); ?>, per = <?php echo (int)$startPer; ?>;
+            let totalPages = 1, products = [], loadSeq = 0;
+            if (![12, 24, 48, 96].includes(per)) per = 12;
+            $id('itemsPerPage').value = per;
 
+            /* ---------------- cart: [{id, name, price, count, unitName, unitQty, stock, isFixedPrice, isCashflow, units:[{price, discount}]}] */
+            let cart = [];
+            try { cart = JSON.parse(sessionStorage.getItem('emartCart') || '[]') || []; } catch (e) { cart = []; }
+            const save = () => { try { sessionStorage.setItem('emartCart', JSON.stringify(cart)); } catch (e) { } };
+            const inCart = (id) => cart.find(i => i.id == id);
+            const unitTotal = (u) => (parseFloat(u.price) || 0) * (1 - (parseFloat(u.discount) || 0) / 100);
+            const lineTotal = (i) => i.isFixedPrice ? i.price * i.count : (i.units || []).reduce((s, u) => s + unitTotal(u), 0);
+            const orderTotal = () => cart.reduce((s, i) => s + lineTotal(i), 0);
 
-        let currentSearchTerm =
-            <?php
-            echo json_encode(
-                isset($_GET['search'])
-                    ? $_GET['search']
-                    : (isset($_SESSION['emart_search'])
-                        ? $_SESSION['emart_search']
-                        : '')
-            );
-            ?>;
-
-
-        let itemsPerPage =
-            <?php
-            echo isset($_GET['itemsPerPage'])
-                ? max(5, min(100, intval($_GET['itemsPerPage'])))
-                : (isset($_SESSION['emart_items_per_page'])
-                    ? $_SESSION['emart_items_per_page']
-                    : 5);
-            ?>;
-
-
-        let totalPages = 1;
-        let cart = [];
-        let products = [];
-        let isCheckoutModalOpen = false;
-
-
-        /* =========================================================
-           DOM READY
-        ========================================================== */
-
-        document.addEventListener('DOMContentLoaded', function() {
-
-            const urlParams = new URLSearchParams(window.location.search);
-
-
-            if (urlParams.has('itemsPerPage')) {
-                itemsPerPage = parseInt(urlParams.get('itemsPerPage'));
-                sessionStorage.setItem('emartItemsPerPage', itemsPerPage);
-            } else if (sessionStorage.getItem('emartItemsPerPage')) {
-                itemsPerPage = parseInt(sessionStorage.getItem('emartItemsPerPage'));
+            function setCount(p, n) {
+                const stock = parseInt(p.in_stock ?? p.stock) || 0;
+                n = Math.max(0, Math.min(parseInt(n) || 0, stock));
+                const idx = cart.findIndex(i => i.id == p.id);
+                if (n === 0) { if (idx >= 0) cart.splice(idx, 1); }
+                else {
+                    const fixed = yes(p.is_fixed_price ?? p.isFixedPrice);
+                    const old = idx >= 0 ? cart[idx] : null;
+                    const price = parseFloat(p.price) || 0;
+                    const units = fixed ? [] : Array.from({ length: n }, (_, k) => (old && old.units && old.units[k]) ? old.units[k] : { price, discount: 0 });
+                    const item = {
+                        id: parseInt(p.id), name: p.name, price, count: n, unitName: p.unit_name ?? p.unitName, unitQty: p.unit_quantity ?? p.unitQty,
+                        stock, isFixedPrice: fixed, isCashflow: yes(p.is_cashflow ?? p.isCashflow), units
+                    };
+                    if (idx >= 0) cart[idx] = item; else cart.push(item);
+                }
+                save(); renderCart(); paintProduct(p.id);
             }
 
-
-            document.getElementById('itemsPerPage').value = itemsPerPage;
-
-
-            document
-                .getElementById('itemsPerPage')
-                .addEventListener('change', function() {
-
-                    itemsPerPage = parseInt(this.value);
-
-                    sessionStorage.setItem('emartItemsPerPage', itemsPerPage);
-
-                    fetch('update_session.php', {
-                        method: 'POST',
-                        headers: {
-                            'Content-Type': 'application/x-www-form-urlencoded'
-                        },
-                        body: `itemsPerPage=${itemsPerPage}`
-                    });
-
-                    loadProducts(1, currentSearchTerm);
-                });
-
-
-            loadProducts(pageNumber, currentSearchTerm);
-
-
-            document
-                .getElementById('searchButton')
-                .addEventListener('click', function() {
-
-                    const searchTerm = document
-                        .getElementById('searchInput')
-                        .value
-                        .trim();
-
-                    loadProducts(1, searchTerm);
-                });
-
-
-            const clearSearchBtn = document.getElementById('clearSearch');
-
-            if (clearSearchBtn) {
-                clearSearchBtn.addEventListener('click', function() {
-
-                    document.getElementById('searchInput').value = '';
-                    loadProducts(1, '');
-                });
-            }
-
-
-            document
-                .getElementById('searchInput')
-                .addEventListener('keypress', function(e) {
-
-                    if (e.key === 'Enter') {
-                        const searchTerm = this.value.trim();
-                        loadProducts(1, searchTerm);
-                    }
-                });
-
-
-            window.addEventListener('popstate', function() {
-
-                const params = new URLSearchParams(window.location.search);
-
-                const page = parseInt(params.get('page')) || 1;
-                const searchTerm = params.get('search') || '';
-                const newItemsPerPage = parseInt(params.get('itemsPerPage')) || 5;
-
-                itemsPerPage = newItemsPerPage;
-
-                document.getElementById('itemsPerPage').value = itemsPerPage;
-                document.getElementById('searchInput').value = searchTerm;
-
-                loadProducts(page, searchTerm);
-            });
-
-
-            const checkoutModalElement =
-                document.getElementById('orderConfirmationModal');
-
-
-            if (checkoutModalElement) {
-
-                checkoutModalElement.addEventListener('shown.bs.modal', function() {
-                    isCheckoutModalOpen = true;
-                    initialiseBeneficiarySelect();
-                });
-
-
-                checkoutModalElement.addEventListener('hidden.bs.modal', function() {
-
-                    isCheckoutModalOpen = false;
-
-                    const select = $('#beneficiarySelect');
-
-                    if (select.hasClass('select2-hidden-accessible')) {
-                        select.select2('destroy');
-                    }
-
-                    document
-                        .getElementById('orderForm')
-                        .classList
-                        .remove('was-validated');
-                });
-            }
-
-
-            $('#paymentMode').on('change', function() {
-
-                const paymentMode = $(this).val();
-
-                if (paymentMode === 'online') {
-                    $('#transactionIdContainer').show();
-                    $('#transactionId').prop('required', true);
-                } else {
-                    $('#transactionIdContainer').hide();
-                    $('#transactionId').prop('required', false);
-                    $('#transactionId').val('');
-                }
-
-                updateBeneficiaryWarning();
-            });
-
-
-            $('#beneficiarySelect').on('change', function() {
-                updateBeneficiaryWarning();
-            });
-
-
-            $('#orderForm').on('submit', function(e) {
-
-                e.preventDefault();
-
-                const form = this;
-
-
-                if (!form.checkValidity()) {
-                    e.stopPropagation();
-                    form.classList.add('was-validated');
-                    return;
-                }
-
-
-                const beneficiaries = $('#beneficiarySelect').val() || [];
-
-                if (beneficiaries.length === 0) {
-                    $('#beneficiarySelect').addClass('is-invalid');
-                    return;
-                }
-
-                $('#beneficiarySelect').removeClass('is-invalid');
-
-
-                if (cart.length === 0) {
-                    alert('Your cart is empty.');
-                    closeCheckoutModal();
-                    return;
-                }
-
-
-                $('#submitOrderBtn').prop('disabled', true);
-
-                showSubmissionOverlay();
-
-
-                const paymentMode = $('#paymentMode').val();
-
-                const transactionId =
-                    paymentMode === 'online' ?
-                    $('#transactionId').val().trim() :
-                    '';
-
-                const remarks = $('#remarks').val().trim();
-
-
-                /* =================================================
-                   BUILD CART DATA — including isCashflow
-                   (the ONLY place changed for cashflow flag)
-                ================================================== */
-
-                const cartData = [];
-
-
-                cart.forEach(function(item) {
-
-                    if (item.isFixedPrice) {
-
-                        cartData.push({
-                            productId: item.id,
-                            count: item.count,
-                            productPoints: item.price * item.count,
-                            customPrice: null,
-                            discount: 0,
-                            isFixedPrice: true,
-                            isCashflow: !!item.isCashflow
-                        });
-
-                    } else {
-
-                        const units = item.units || [];
-
-                        units.forEach(function(unitData, index) {
-
-                            const price = parseFloat(unitData.price) || 0;
-                            const discount = parseFloat(unitData.discount) || 0;
-                            const finalPrice = price * (1 - discount / 100);
-
-                            cartData.push({
-                                productId: item.id,
-                                count: 1,
-                                productPoints: finalPrice,
-                                customPrice: price,
-                                discount: discount,
-                                isFixedPrice: false,
-                                isCashflow: !!item.isCashflow,
-                                unitNumber: index + 1
-                            });
-
-                        });
-
-                    }
-
-                });
-
-
-                const totalPoints = cartData.reduce(function(sum, item) {
-                    return sum + (parseFloat(item.productPoints) || 0);
-                }, 0);
-
-
-                const orderData = new URLSearchParams({
-
-                    'form-type': 'orders',
-
-                    'associatenumber': "<?php echo htmlspecialchars($associatenumber, ENT_QUOTES); ?>",
-                    'fullname': "<?php echo htmlspecialchars($fullname, ENT_QUOTES); ?>",
-                    'doj': "<?php echo htmlspecialchars($doj, ENT_QUOTES); ?>",
-                    'email': "<?php echo htmlspecialchars($email, ENT_QUOTES); ?>",
-
-                    'totalPoints': totalPoints.toFixed(2),
-                    'cart': JSON.stringify(cartData),
-                    'paymentMode': paymentMode,
-                    'transactionId': transactionId,
-                    'remarks': remarks,
-                    'beneficiaries': JSON.stringify(beneficiaries)
-
-                });
-
-
-                fetch('process_order.php', {
-                        method: 'POST',
-                        headers: {
-                            'Content-Type': 'application/x-www-form-urlencoded'
-                        },
-                        body: orderData
+            /* ---------------- products */
+            function load(pg, term) {
+                page = Math.max(1, parseInt(pg) || 1); search = term;
+                const my = ++loadSeq;
+                $id('productList').innerHTML = Array.from({ length: Math.min(per, 8) }, () => '<div class="em-skel"></div>').join('');
+                const u = new URLSearchParams(); if (page > 1) u.set('page', page); if (search) u.set('search', search); if (per !== 12) u.set('itemsPerPage', per);
+                history.replaceState(null, '', u.toString() ? '?' + u : location.pathname);
+                $id('emSearchBox').classList.toggle('has', !!search);
+                return fetch(`search_products.php?page=${page}&search=${encodeURIComponent(search)}&itemsPerPage=${per}&source=emart`, { credentials: 'same-origin' })
+                    .then(r => { if (!r.ok) throw new Error(r.status); return r.json(); })
+                    .then(d => {
+                        if (my !== loadSeq) return;
+                        products = d.products || []; totalPages = parseInt(d.totalPages) || 1;
+                        // keep cart stock in step with the latest numbers
+                        products.forEach(p => { const c = inCart(p.id); if (c) c.stock = parseInt(p.in_stock) || 0; });
+                        const n = parseInt(d.totalItems);
+                        $id('emFound').textContent = isNaN(n) ? '' : (search ? `${n} match${n === 1 ? '' : 'es'}` : `${n} product${n === 1 ? '' : 's'}`);
+                        renderProducts(); renderPages();
                     })
-                    .then(function(response) {
-
-                        if (!response.ok) {
-                            throw new Error('Server returned HTTP ' + response.status);
-                        }
-
-                        return response.json();
-                    })
-                    .then(function(data) {
-
-                        console.log('Order response:', data);
-
-                        if (data.status === 'success') {
-
-                            alert(data.message || 'Order placed successfully.');
-
-                            hideSubmissionOverlay();
-
-                            closeCheckoutModal(function() {
-
-                                cleanupModalArtifacts();
-
-                                window.location.href =
-                                    'order_confirmation.php?id=' +
-                                    encodeURIComponent(data.order_id);
-
-                            });
-
-                        } else {
-
-                            hideSubmissionOverlay();
-                            $('#submitOrderBtn').prop('disabled', false);
-
-                            alert(data.message || 'Unable to place the order.');
-                        }
-
-                    })
-                    .catch(function(error) {
-
-                        console.error('Order submission error:', error);
-
-                        hideSubmissionOverlay();
-                        $('#submitOrderBtn').prop('disabled', false);
-
-                        alert('An error occurred while placing the order. Please try again.');
-                    });
-
+                    .catch(() => { if (my === loadSeq) $id('productList').innerHTML = '<div class="em-empty"><i class="bi bi-wifi-off"></i>Could not load products. <a href="#" id="emRetry">Try again</a></div>'; });
+            }
+            function productHtml(p) {
+                const stock = parseInt(p.in_stock) || 0, c = inCart(p.id), n = c ? c.count : 0;
+                const fixed = yes(p.is_fixed_price), cf = yes(p.is_cashflow);
+                const disc = parseFloat(p.discount_percentage) || 0, orig = parseFloat(p.original_price) || 0, price = parseFloat(p.price) || 0;
+                const shown = disc > 0 ? orig * (1 - disc / 100) : price;
+                const unit = `${p.unit_quantity && p.unit_quantity != 1 ? esc(p.unit_quantity) + ' ' : ''}${esc(p.unit_name || 'unit')}`;
+                return `
+                    <div class="em-img">${p.image ? `<img src="${esc(p.image)}" alt="" loading="lazy" onerror="this.replaceWith(Object.assign(document.createElement('i'),{className:'bi bi-box-seam ph'}))">` : '<i class="bi bi-box-seam ph"></i>'}</div>
+                    <div class="em-tags">${!fixed ? '<span class="em-tag dyn">Set price</span>' : ''}${cf ? '<span class="em-tag cf">Cash flow</span>' : ''}${disc > 0 ? `<span class="em-tag off">${disc}% off</span>` : ''}</div>
+                    <div class="em-body">
+                        <div class="em-name" title="${esc(p.name)}">${esc(p.name)}</div>
+                        ${p.description ? `<div class="em-desc">${esc(p.description)}</div>` : ''}
+                        <div class="em-price">${fixed ? `<b>${money(shown)}</b>${disc > 0 ? `<s>${money(orig)}</s>` : ''}` : `<b>${money(price)}</b>`}<span>per ${unit}</span></div>
+                        <div class="em-stock ${stock <= 0 ? 'none' : stock <= 5 ? 'low' : 'ok'}">${stock <= 0 ? 'Out of stock' : stock <= 5 ? `Only ${stock} left` : `${stock} in stock`}</div>
+                        <div class="em-buy">${stock <= 0 ? '<button type="button" class="em-add" disabled>Out of stock</button>'
+                            : n ? `<div class="em-step"><button type="button" data-dec aria-label="One less"><i class="bi bi-dash"></i></button><input type="number" inputmode="numeric" value="${n}" min="0" max="${stock}" aria-label="Quantity"><button type="button" data-inc aria-label="One more" ${n >= stock ? 'disabled' : ''}><i class="bi bi-plus"></i></button></div>`
+                            : '<button type="button" class="em-add" data-inc><i class="bi bi-plus-lg me-1"></i>Add</button>'}</div>
+                    </div>`;
+            }
+            function renderProducts() {
+                const box = $id('productList');
+                if (!products.length) { box.innerHTML = `<div class="em-empty"><i class="bi bi-search"></i>${search ? `Nothing matches “${esc(search)}”.` : 'No products yet.'}</div>`; return; }
+                box.innerHTML = products.map(p => `<article class="em-card em-prod ${(parseInt(p.in_stock) || 0) <= 0 ? 'out' : ''} ${inCart(p.id) ? 'in-cart' : ''}" data-id="${p.id}">${productHtml(p)}</article>`).join('');
+            }
+            function paintProduct(id) {
+                const el = document.querySelector(`.em-prod[data-id="${id}"]`), p = products.find(x => x.id == id);
+                if (!el || !p) return;
+                const had = document.activeElement && el.contains(document.activeElement) && document.activeElement.tagName === 'INPUT';
+                el.innerHTML = productHtml(p); el.classList.toggle('in-cart', !!inCart(id));
+                if (had) { const i = el.querySelector('input'); if (i) { i.focus(); i.select(); } }
+            }
+            function renderPages() {
+                const c = $id('paginationContainer');
+                if (totalPages <= 1) { c.innerHTML = ''; return; }
+                const nums = new Set([1, totalPages, page - 1, page, page + 1].filter(n => n >= 1 && n <= totalPages));
+                let html = `<button type="button" data-page="${page - 1}" ${page <= 1 ? 'disabled' : ''} aria-label="Previous"><i class="bi bi-chevron-left"></i></button>`, last = 0;
+                [...nums].sort((a, b) => a - b).forEach(n => { if (n - last > 1) html += '<button type="button" disabled>…</button>'; html += `<button type="button" data-page="${n}" class="${n === page ? 'on' : ''}">${n}</button>`; last = n; });
+                c.innerHTML = html + `<button type="button" data-page="${page + 1}" ${page >= totalPages ? 'disabled' : ''} aria-label="Next"><i class="bi bi-chevron-right"></i></button>`;
+            }
+            $id('productList').addEventListener('click', (e) => {
+                if (e.target.closest('#emRetry')) { e.preventDefault(); load(page, search); return; }
+                const card = e.target.closest('.em-prod'); if (!card) return;
+                const p = products.find(x => x.id == card.dataset.id); if (!p) return;
+                const n = inCart(p.id)?.count || 0;
+                if (e.target.closest('[data-inc]')) { if (n >= (parseInt(p.in_stock) || 0)) toast(`Only ${p.in_stock} in stock.`); else setCount(p, n + 1); }
+                else if (e.target.closest('[data-dec]')) setCount(p, n - 1);
+            });
+            $id('productList').addEventListener('change', (e) => {
+                if (e.target.tagName !== 'INPUT') return;
+                const p = products.find(x => x.id == e.target.closest('.em-prod').dataset.id); if (!p) return;
+                const v = parseInt(e.target.value) || 0, stock = parseInt(p.in_stock) || 0;
+                if (v > stock) toast(`Only ${stock} in stock.`);
+                setCount(p, v);
+            });
+            $id('paginationContainer').addEventListener('click', (e) => { const b = e.target.closest('[data-page]'); if (b && !b.disabled) { load(b.dataset.page, search); window.scrollTo({ top: 0, behavior: 'smooth' }); } });
+            let typing; $id('searchInput').addEventListener('input', (e) => { clearTimeout(typing); typing = setTimeout(() => load(1, e.target.value.trim()), 300); });
+            $id('searchInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') { clearTimeout(typing); load(1, e.target.value.trim()); } });
+            $id('clearSearch').addEventListener('click', () => { $id('searchInput').value = ''; load(1, ''); $id('searchInput').focus(); });
+            $id('itemsPerPage').addEventListener('change', (e) => {
+                per = parseInt(e.target.value);
+                fetch('update_session.php', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: 'itemsPerPage=' + per }).catch(() => { });
+                load(1, search);
             });
 
-
-            renderCart();
-            updateCartCount();
-
-        });
-
-
-        /* =========================================================
-           SUBMISSION OVERLAY
-        ========================================================== */
-
-        function showSubmissionOverlay() {
-
-            const overlay = document.getElementById('submissionOverlay');
-
-            if (!overlay) return;
-
-            overlay.classList.add('show');
-            overlay.setAttribute('aria-hidden', 'false');
-
-            document.body.style.overflow = 'hidden';
-        }
-
-
-        function hideSubmissionOverlay() {
-
-            const overlay = document.getElementById('submissionOverlay');
-
-            if (!overlay) return;
-
-            overlay.classList.remove('show');
-            overlay.setAttribute('aria-hidden', 'true');
-        }
-
-
-        /* =========================================================
-           LOAD PRODUCTS
-        ========================================================== */
-
-        function loadProducts(page = 1, searchTerm = '') {
-
-            const productList = document.getElementById('productList');
-
-            productList.innerHTML = `
-                <div class="text-center my-5">
-                    <div class="spinner-border" role="status">
-                        <span class="visually-hidden">Loading...</span>
-                    </div>
-                </div>
-            `;
-
-
-            updateUrl(page, searchTerm);
-
-            pageNumber = parseInt(page);
-            currentSearchTerm = searchTerm;
-
-
-            return fetch(
-                    `search_products.php?page=${page}` +
-                    `&search=${encodeURIComponent(searchTerm)}` +
-                    `&itemsPerPage=${itemsPerPage}` +
-                    `&source=emart`
-                )
-                .then(function(response) {
-
-                    if (!response.ok) {
-                        throw new Error('Network response was not ok');
-                    }
-
-                    return response.json();
-                })
-                .then(function(data) {
-
-                    products = data.products || [];
-                    totalPages = parseInt(data.totalPages) || 1;
-
-                    renderProducts(products);
-                    renderPagination();
-
-                    return data;
-                })
-                .catch(function(error) {
-
-                    console.error('Error loading products:', error);
-
-                    productList.innerHTML = `
-                        <div class="alert alert-danger">
-                            Error loading products. Please try again.
-                        </div>
-                    `;
-
-                    throw error;
-                });
-        }
-
-
-        /* =========================================================
-           UPDATE URL
-        ========================================================== */
-
-        function updateUrl(page, searchTerm) {
-
-            const urlParams = new URLSearchParams();
-
-            if (page > 1) {
-                urlParams.set('page', page);
+            /* ---------------- cart panel */
+            function renderCart() {
+                const list = $id('cartList'), count = cart.reduce((s, i) => s + i.count, 0);
+                document.querySelectorAll('.cart-count').forEach(el => { el.textContent = count; el.style.display = count ? 'inline-block' : 'none'; });
+                $id('emClear').hidden = !cart.length;
+                if (!cart.length) list.innerHTML = '<div class="em-cart-empty"><i class="bi bi-bag"></i>Your cart is empty.<br>Add products to start an order.</div>';
+                else list.innerHTML = cart.map(i => `
+                    <div class="em-line" data-id="${i.id}">
+                        <div><div class="nm">${esc(i.name)}</div>
+                            <div class="pr">${i.isFixedPrice ? `${money(i.price)} each` : '<span class="dyn">Price set at checkout</span>'}${i.isCashflow ? ' · cash flow' : ''}</div></div>
+                        <div class="tot">${i.isFixedPrice ? money(lineTotal(i)) : ''}</div>
+                        <div class="em-step sm"><button type="button" data-dec aria-label="One less"><i class="bi bi-dash"></i></button><input type="number" value="${i.count}" min="0" max="${i.stock}" aria-label="Quantity"><button type="button" data-inc aria-label="One more" ${i.count >= i.stock ? 'disabled' : ''}><i class="bi bi-plus"></i></button></div>
+                        <div class="text-end"><button type="button" class="rm" data-rm>Remove</button></div>
+                    </div>`).join('');
+                const hasDyn = cart.some(i => !i.isFixedPrice), fixedTotal = cart.filter(i => i.isFixedPrice).reduce((s, i) => s + lineTotal(i), 0);
+                $id('cartTotal').textContent = money(fixedTotal) + (hasDyn ? ' +' : '');
+                $id('emDynNote').hidden = !hasDyn;
+                $id('emCheckout').disabled = !cart.length;
+                $id('emBar').classList.toggle('empty', !cart.length);
+                $id('emBarCount').textContent = count + ' item' + (count === 1 ? '' : 's');
+                $id('emBarTotal').textContent = money(fixedTotal) + (hasDyn ? ' +' : '');
             }
+            $id('cartList').addEventListener('click', (e) => {
+                const line = e.target.closest('.em-line'); if (!line) return;
+                const i = inCart(line.dataset.id); if (!i) return;
+                if (e.target.closest('[data-rm]')) setCount(i, 0);
+                else if (e.target.closest('[data-inc]')) { if (i.count >= i.stock) toast(`Only ${i.stock} in stock.`); else setCount(i, i.count + 1); }
+                else if (e.target.closest('[data-dec]')) setCount(i, i.count - 1);
+            });
+            $id('cartList').addEventListener('change', (e) => { if (e.target.tagName !== 'INPUT') return; const i = inCart(e.target.closest('.em-line').dataset.id); if (i) setCount(i, e.target.value); });
+            $id('emClear').addEventListener('click', () => { if (!confirm('Remove everything from the cart?')) return; const ids = cart.map(i => i.id); cart = []; save(); renderCart(); ids.forEach(paintProduct); });
+            $id('emBarCart').addEventListener('click', () => $id('emCartCol').scrollIntoView({ behavior: 'smooth' }));
 
-            if (searchTerm) {
-                urlParams.set('search', searchTerm);
+            /* ---------------- checkout */
+            const modalEl = $id('orderConfirmationModal');
+            const modal = bootstrap.Modal.getOrCreateInstance(modalEl, { backdrop: 'static', keyboard: false });
+            const payMode = () => (document.querySelector('input[name=paymentMode]:checked') || {}).value || '';
+            const people = () => $('#beneficiarySelect').val() || [];
+            function openCheckout() {
+                if (!cart.length) { toast('Your cart is empty.'); return; }
+                document.querySelectorAll('input[name=paymentMode]').forEach(r => r.checked = false);
+                $id('transactionId').value = ''; $id('remarks').value = ''; $id('emErr').hidden = true;
+                $id('submitOrderBtn').disabled = false;
+                renderCheckout(); modal.show();
             }
-
-            if (itemsPerPage != 5) {
-                urlParams.set('itemsPerPage', itemsPerPage);
-            }
-
-            history.pushState(
-                null,
-                '',
-                urlParams.toString() ? `?${urlParams}` : window.location.pathname
-            );
-        }
-
-
-        /* =========================================================
-           RENDER PRODUCTS
-        ========================================================== */
-
-        function renderProducts(productsList) {
-
-            const productList = document.getElementById('productList');
-
-            productList.innerHTML = '';
-
-
-            if (!productsList.length) {
-
-                productList.innerHTML = `
-                    <div class="alert alert-info">
-                        No products found matching your search.
-                    </div>
-                `;
-
-                return;
-            }
-
-
-            productsList.forEach(function(product) {
-
-                const cartItem = cart.find(item => item.id == product.id);
-                const currentQuantity = cartItem ? cartItem.count : 0;
-
-                const hasDiscount = parseFloat(product.discount_percentage) > 0;
-                const originalPrice = parseFloat(product.original_price) || 0;
-                const productPrice = parseFloat(product.price) || 0;
-                const discountPercentage = parseFloat(product.discount_percentage) || 0;
-
-                const displayPrice = hasDiscount ?
-                    (originalPrice * (1 - discountPercentage / 100)).toFixed(2) :
-                    productPrice.toFixed(2);
-
-                const stock = parseInt(product.in_stock) || 0;
-                const stockStatus = stock <= 0;
-                const lowStock = stock > 0 && stock <= 5;
-
-                const isFixed =
-                    product.is_fixed_price == true ||
-                    product.is_fixed_price == 1;
-
-                const isCashflow =
-                    product.is_cashflow == true ||
-                    product.is_cashflow == 1 ||
-                    product.is_cashflow === 't';
-
-                const cashflowBadge = isCashflow ?
-                    `<span class="cashflow-badge">Cash Flow</span>` :
-                    '';
-
-                const priceTypeBadge = (isFixed ?
-                    `<span class="fixed-price-badge">Fixed Price</span>` :
-                    `<span class="dynamic-price-badge">Dynamic Price</span>`
-                ) + cashflowBadge;
-
-
-                const productCard = document.createElement('div');
-
-                productCard.className =
-                    'product-card mb-4 p-3 border rounded bg-white';
-
-                productCard.innerHTML = `
-
-                    <div class="d-flex">
-
-                        <div
-                            class="col-6 me-3"
-                            style="height:150px;">
-
-                            <img
-                                src="${escapeHtml(product.image)}"
-                                alt="${escapeHtml(product.name)}"
-                                class="img-fluid h-100 w-100 object-fit-cover rounded">
-
-                        </div>
-
-
-                        <div class="flex-grow-1">
-
-                            <h5 class="mb-1">
-                                ${escapeHtml(product.name)}
-                            </h5>
-
-
-                            <small class="text-muted">
-                                Product Id- ${product.id}
-                            </small>
-
-
-                            ${priceTypeBadge}
-
-
-                            ${
-                                parseFloat(product.rating) > 0
-                                ? `
-                                    <div class="d-flex align-items-center mb-1">
-
-                                        <div class="text-warning">
-                                            ${'★'.repeat(Math.round(parseFloat(product.rating)))}
-                                            ${'☆'.repeat(5 - Math.round(parseFloat(product.rating)))}
-                                        </div>
-
-                                        <small class="text-muted ms-2">
-                                            ${product.review_count || 0} reviews
-                                        </small>
-
-                                    </div>
-                                  `
-                                : ''
-                            }
-
-
-                            ${
-                                product.description
-                                ? `
-                                    <p
-                                        class="text-muted small mb-2"
-                                        style="
-                                            display:-webkit-box;
-                                            -webkit-line-clamp:2;
-                                            -webkit-box-orient:vertical;
-                                            overflow:hidden;
-                                        ">
-                                        ${escapeHtml(product.description)}
-                                    </p>
-                                  `
-                                : ''
-                            }
-
-
-                            <div class="mb-2">
-
-                                ${
-                                    hasDiscount
-                                    ? `
-                                        <span class="text-danger fs-5 fw-bold">
-                                            ₹${displayPrice}
-                                        </span>
-
-                                        <span class="text-decoration-line-through text-muted ms-2">
-                                            ₹${originalPrice.toFixed(2)}
-                                        </span>
-
-                                        <span class="badge bg-danger ms-2">
-                                            ${discountPercentage}% off
-                                        </span>
-                                      `
-                                    : `
-                                        <span class="fs-5 fw-bold">
-                                            ₹${displayPrice}
-                                        </span>
-                                      `
-                                }
-
-                                <span class="text-muted">
-                                    for ${product.unit_quantity}
-                                    ${escapeHtml(product.unit_name)}
-                                </span>
-
-                                ${
-                                    !isFixed
-                                    ? `
-                                        <br>
-                                        <small class="text-warning">
-                                            Price can be set at checkout
-                                        </small>
-                                      `
-                                    : ''
-                                }
-
+            $id('emCheckout').addEventListener('click', openCheckout);
+            $id('emBarGo').addEventListener('click', openCheckout);
+            function renderCheckout() {
+                $id('orderSummaryBody').innerHTML = cart.map(i => i.isFixedPrice
+                    ? `<div class="em-co-item"><div><div class="nm">${esc(i.name)}</div><div class="sub">${i.count} × ${money2(i.price)}${i.isCashflow ? ' · cash flow' : ''}</div></div><div></div><div class="tot">${money2(lineTotal(i))}</div></div>`
+                    : (i.units || []).map((u, k) => `
+                        <div class="em-co-item dyn" data-id="${i.id}" data-unit="${k}">
+                            <div><div class="nm">${esc(i.name)}</div><div class="sub">Unit ${k + 1} of ${i.units.length}${i.isCashflow ? ' · cash flow' : ''} · set the price</div></div>
+                            <div class="em-unit">
+                                <div class="input-group input-group-sm"><span class="input-group-text">₹</span><input type="number" class="form-control" data-f="price" value="${u.price}" min="0" step="0.01" aria-label="Price for unit ${k + 1}"></div>
+                                <div class="input-group input-group-sm disc"><input type="number" class="form-control" data-f="discount" value="${u.discount}" min="0" max="100" step="0.01" aria-label="Discount for unit ${k + 1}"><span class="input-group-text">%</span></div>
+                                <button type="button" class="btn btn-sm btn-link text-danger p-0 ms-1" data-rmu title="Remove this unit" aria-label="Remove this unit"><i class="bi bi-x-lg"></i></button>
                             </div>
-
-
-                            ${
-                                stockStatus
-                                ? `
-                                    <div class="text-danger mb-2">
-                                        Out of Stock
-                                    </div>
-                                  `
-                                : lowStock
-                                ? `
-                                    <div class="text-danger mb-2">
-                                        Only ${stock} left in stock
-                                    </div>
-
-                                    ${quantityControl(product, currentQuantity, stock)}
-                                  `
-                                : `
-                                    <div class="text-success mb-2">
-                                        In Stock (${stock} available)
-                                    </div>
-
-                                    ${quantityControl(product, currentQuantity, stock)}
-                                  `
-                            }
-
-                        </div>
-
-                    </div>
-
-                `;
-
-                productList.appendChild(productCard);
-
+                            <div class="tot">${money2(unitTotal(u))}</div>
+                        </div>`).join('')).join('');
+                totals();
+            }
+            function totals() {
+                const t = orderTotal();
+                $id('orderTotal').textContent = money2(t);
+                // nothing to pay -> free; something to pay -> cash or online
+                const free = document.querySelector('input[name=paymentMode][value=freebie]');
+                document.querySelectorAll('input[name=paymentMode]').forEach(r => { r.disabled = (t > 0) === (r.value === 'freebie'); if (r.disabled) r.checked = false; });
+                if (t <= 0) free.checked = true;
+                $id('transactionIdContainer').hidden = payMode() !== 'online';
+                const n = people().length, mode = payMode(), box = $id('emCollect');
+                if (!n || !mode) { box.hidden = true; return; }
+                box.hidden = false; box.classList.toggle('many', n > 1);
+                $('span', box).html(mode === 'freebie' ? `Nothing to collect. ${n > 1 ? `The items go to all ${n} people.` : ''}`
+                    : `Collect <b>${money2(t * n)}</b> ${mode === 'cash' ? 'in cash' : 'online'}${n > 1 ? ` in total: ${money2(t)} × ${n} people.` : '.'}`);
+            }
+            $id('orderSummaryBody').addEventListener('input', (e) => {
+                const row = e.target.closest('.em-co-item.dyn'); if (!row) return;
+                const i = inCart(row.dataset.id), u = i && i.units[row.dataset.unit]; if (!u) return;
+                let v = parseFloat(e.target.value); if (isNaN(v) || v < 0) v = 0;
+                if (e.target.dataset.f === 'discount' && v > 100) { v = 100; e.target.value = 100; }
+                u[e.target.dataset.f] = v; save();
+                row.querySelector('.tot').textContent = money2(unitTotal(u)); totals();
             });
-        }
-
-
-        /* =========================================================
-           QUANTITY CONTROL
-        ========================================================== */
-
-        function quantityControl(product, currentQuantity, stock) {
-
-            return `
-                <div class="btn-quantity d-flex align-items-center">
-
-                    <button
-                        class="btn btn-sm btn-outline-secondary"
-                        type="button"
-                        onclick="decreaseCount(${product.id})">
-                        <i class="bi bi-dash"></i>
-                    </button>
-
-
-                    <input
-                        type="number"
-                        id="count${product.id}"
-                        class="form-control mx-2 text-center stock-input"
-                        value="${currentQuantity}"
-                        min="0"
-                        max="${stock}"
-                        onchange="validateQuantityInput(${product.id})"
-                        oninput="validateQuantityInput(${product.id})"
-                        style="width:60px;">
-
-
-                    <button
-                        class="btn btn-sm btn-primary"
-                        type="button"
-                        onclick="increaseCount(${product.id})">
-                        <i class="bi bi-plus"></i>
-                    </button>
-
-                </div>
-            `;
-        }
-
-
-        /* =========================================================
-           PAGINATION
-        ========================================================== */
-
-        function renderPagination() {
-
-            const container = document.getElementById('paginationContainer');
-
-            container.innerHTML = '';
-
-            if (totalPages <= 1) return;
-
-
-            let html = `
-                <nav aria-label="Page navigation">
-                    <ul class="pagination justify-content-center">
-
-                        <li class="page-item ${pageNumber === 1 ? 'disabled' : ''}">
-
-                            <a
-                                class="page-link"
-                                href="#"
-                                onclick="
-                                    loadProducts(${pageNumber - 1}, currentSearchTerm);
-                                    return false;
-                                ">
-                                &laquo;
-                            </a>
-
-                        </li>
-            `;
-
-
-            for (let i = 1; i <= totalPages; i++) {
-
-                html += `
-                    <li class="page-item ${i === pageNumber ? 'active' : ''}">
-
-                        <a
-                            class="page-link"
-                            href="#"
-                            onclick="
-                                loadProducts(${i}, currentSearchTerm);
-                                return false;
-                            ">
-                            ${i}
-                        </a>
-
-                    </li>
-                `;
-            }
-
-
-            html += `
-                        <li class="page-item ${pageNumber >= totalPages ? 'disabled' : ''}">
-
-                            <a
-                                class="page-link"
-                                href="#"
-                                onclick="
-                                    loadProducts(${pageNumber + 1}, currentSearchTerm);
-                                    return false;
-                                ">
-                                &raquo;
-                            </a>
-
-                        </li>
-
-                    </ul>
-                </nav>
-            `;
-
-
-            container.innerHTML = html;
-        }
-
-
-        /* =========================================================
-           CART UPDATE
-        ========================================================== */
-
-        function updateCart(
-            productId,
-            productName,
-            price,
-            count,
-            unitName,
-            isFixedPrice,
-            isCashflow
-        ) {
-
-            const id = parseInt(productId);
-
-            const fixed =
-                isFixedPrice == true ||
-                isFixedPrice == 1;
-
-            const cashflowFlag =
-                isCashflow == true ||
-                isCashflow == 1 ||
-                isCashflow === 't';
-
-            const existingIndex = cart.findIndex(item => item.id == id);
-
-
-            if (count > 0) {
-
-                let units = [];
-
-
-                if (!fixed && existingIndex >= 0) {
-
-                    const oldUnits = cart[existingIndex].units || [];
-
-                    for (let i = 0; i < count; i++) {
-
-                        if (oldUnits[i]) {
-                            units.push({
-                                price: parseFloat(oldUnits[i].price) || 0,
-                                discount: parseFloat(oldUnits[i].discount) || 0
-                            });
-                        } else {
-                            units.push({
-                                price: parseFloat(price) || 0,
-                                discount: 0
-                            });
-                        }
-                    }
-
-                } else if (!fixed) {
-
-                    for (let i = 0; i < count; i++) {
-                        units.push({
-                            price: parseFloat(price) || 0,
-                            discount: 0
-                        });
-                    }
-                }
-
-
-                const cartItem = {
-                    id: id,
-                    name: productName,
-                    price: parseFloat(price) || 0,
-                    count: parseInt(count),
-                    unitName: unitName,
-                    isFixedPrice: fixed,
-                    isCashflow: cashflowFlag,
-                    units: units
-                };
-
-
-                if (existingIndex >= 0) {
-                    cart[existingIndex] = cartItem;
-                } else {
-                    cart.push(cartItem);
-                }
-
-            } else {
-
-                if (existingIndex >= 0) {
-                    cart.splice(existingIndex, 1);
-                }
-            }
-
-
-            renderCart();
-            updateCartCount();
-        }
-
-
-        /* =========================================================
-           RENDER CART
-        ========================================================== */
-
-        function renderCart() {
-
-            const cartList = document.getElementById('cartList');
-            const cartTotal = document.getElementById('cartTotal');
-
-            cartList.innerHTML = '';
-
-            let total = 0;
-            let hasDynamicItems = false;
-
-
-            cart.forEach(function(item) {
-
-                const isFixed = item.isFixedPrice;
-
-                let itemTotal = 0;
-                let priceDisplay = '';
-
-
-                if (isFixed) {
-
-                    itemTotal = item.price * item.count;
-                    total += itemTotal;
-
-                    priceDisplay = `₹${item.price.toFixed(2)}`;
-
-                } else {
-
-                    hasDynamicItems = true;
-
-                    priceDisplay = `
-                        <span class="price-to-be-set">
-                            Price to be set at checkout
-                        </span>
-                    `;
-                }
-
-
-                const listItem = document.createElement('li');
-
-                listItem.className = `
-                    list-group-item
-                    d-flex
-                    justify-content-between
-                    align-items-center
-                    ${isFixed ? 'cart-item-fixed' : 'cart-item-dynamic'}
-                `;
-
-
-                listItem.innerHTML = `
-
-                    <div>
-
-                        <div>
-                            ${escapeHtml(item.name)}
-                        </div>
-
-
-                        <small class="text-muted">
-
-                            ${item.count} × ${priceDisplay}
-
-                            ${
-                                item.isCashflow
-                                ? `<span class="cashflow-badge">Cash Flow</span>`
-                                : ''
-                            }
-
-                            ${
-                                !isFixed
-                                ? `<span class="badge bg-warning text-dark">Dynamic</span>`
-                                : ''
-                            }
-
-                        </small>
-
-                    </div>
-
-
-                    <div>
-
-                        ${
-                            isFixed
-                            ? `<span class="me-3">₹${itemTotal.toFixed(2)}</span>`
-                            : ''
-                        }
-
-
-                        <button
-                            type="button"
-                            class="btn btn-sm btn-outline-danger"
-                            onclick="removeFromCart(${item.id})">
-                            <i class="bi bi-x"></i>
-                        </button>
-
-                    </div>
-                `;
-
-
-                cartList.appendChild(listItem);
+            $id('orderSummaryBody').addEventListener('click', (e) => {
+                if (!e.target.closest('[data-rmu]')) return;
+                const row = e.target.closest('.em-co-item.dyn'), i = inCart(row.dataset.id); if (!i) return;
+                i.units.splice(+row.dataset.unit, 1); i.count = i.units.length;
+                if (!i.count) cart.splice(cart.indexOf(i), 1);
+                save(); renderCart(); paintProduct(i.id);
+                if (!cart.length) { modal.hide(); return; }
+                renderCheckout();
             });
-
-
-            if (hasDynamicItems) {
-
-                const noteItem = document.createElement('li');
-
-                noteItem.className = 'list-group-item text-warning bg-light';
-
-                noteItem.innerHTML = `
-                    <small>
-                        <i class="bi bi-info-circle"></i>
-                        Dynamic item prices will be set at checkout.
-                    </small>
-                `;
-
-                cartList.appendChild(noteItem);
-            }
-
-
-            cartTotal.textContent = `₹${total.toFixed(2)}`;
-        }
-
-
-        /* =========================================================
-           REMOVE FROM MAIN CART
-        ========================================================== */
-
-        function removeFromCart(productId) {
-
-            const id = parseInt(productId);
-
-            const index = cart.findIndex(item => item.id == id);
-
-            if (index === -1) return;
-
-            cart.splice(index, 1);
-
-            renderCart();
-            updateCartCount();
-            renderProducts(products);
-        }
-
-
-        /* =========================================================
-           CART COUNT
-        ========================================================== */
-
-        function updateCartCount() {
-
-            const totalItems = cart.reduce(function(sum, item) {
-                return sum + item.count;
-            }, 0);
-
-
-            document
-                .querySelectorAll('.cart-count')
-                .forEach(function(element) {
-
-                    element.textContent = totalItems;
-
-                    element.style.display =
-                        totalItems > 0 ? 'inline-block' : 'none';
-                });
-        }
-
-
-        /* =========================================================
-           INCREASE
-        ========================================================== */
-
-        function increaseCount(productId) {
-
-            const input = document.getElementById(`count${productId}`);
-            if (!input) return;
-
-            const currentCount = parseInt(input.value) || 0;
-
-            const product = products.find(p => p.id == productId);
-            if (!product) return;
-
-            const stock = parseInt(product.in_stock) || 0;
-
-
-            if (currentCount < stock) {
-
-                const newCount = currentCount + 1;
-                input.value = newCount;
-
-                updateCart(
-                    product.id,
-                    product.name,
-                    parseFloat(product.price) || 0,
-                    newCount,
-                    product.unit_name,
-                    product.is_fixed_price,
-                    product.is_cashflow
-                );
-
-            } else {
-
-                alert(`You cannot order more than ${stock} items of this product.`);
-            }
-        }
-
-
-        /* =========================================================
-           DECREASE
-        ========================================================== */
-
-        function decreaseCount(productId) {
-
-            const input = document.getElementById(`count${productId}`);
-            if (!input) return;
-
-            const currentCount = parseInt(input.value) || 0;
-
-            const product = products.find(p => p.id == productId);
-            if (!product) return;
-
-
-            if (currentCount > 0) {
-
-                const newCount = currentCount - 1;
-                input.value = newCount;
-
-                updateCart(
-                    product.id,
-                    product.name,
-                    parseFloat(product.price) || 0,
-                    newCount,
-                    product.unit_name,
-                    product.is_fixed_price,
-                    product.is_cashflow
-                );
-            }
-        }
-
-
-        /* =========================================================
-           VALIDATE QUANTITY
-        ========================================================== */
-
-        function validateQuantityInput(productId) {
-
-            const input = document.getElementById(`count${productId}`);
-            const product = products.find(p => p.id == productId);
-
-            if (!input || !product) return;
-
-            let value = parseInt(input.value);
-            if (isNaN(value)) value = 0;
-
-            const stock = parseInt(product.in_stock) || 0;
-
-            if (value < 0) value = 0;
-
-            if (value > stock) {
-                value = stock;
-                alert(`You cannot order more than ${stock} items of this product.`);
-            }
-
-            input.value = value;
-
-            updateCart(
-                product.id,
-                product.name,
-                parseFloat(product.price) || 0,
-                value,
-                product.unit_name,
-                product.is_fixed_price,
-                product.is_cashflow
-            );
-        }
-
-
-        /* =========================================================
-           PLACE ORDER
-        ========================================================== */
-
-        function placeOrder() {
-
-            console.log('Place Order clicked. Cart:', cart);
-
-
-            if (!cart || cart.length === 0) {
-                alert('Your cart is empty!');
-                return;
-            }
-
-
-            renderCheckoutSummary();
-
-
-            $('#beneficiarySelect').val(null).trigger('change');
-            $('#paymentMode').val('');
-            $('#transactionId').val('');
-            $('#transactionIdContainer').hide();
-            $('#remarks').val('');
-
-            $('#submitOrderBtn').prop('disabled', false);
-
-            document
-                .getElementById('orderForm')
-                .classList
-                .remove('was-validated');
-
-
-            const modalElement = document.getElementById('orderConfirmationModal');
-
-            if (!modalElement) {
-                console.error('orderConfirmationModal not found.');
-                return;
-            }
-
-
-            try {
-
-                const checkoutModal = bootstrap.Modal.getOrCreateInstance(
-                    modalElement, {
-                        backdrop: 'static',
-                        keyboard: false
-                    }
-                );
-
-                isCheckoutModalOpen = true;
-                checkoutModal.show();
-
-                console.log('Checkout modal opened.');
-
-            } catch (error) {
-
-                console.error('Unable to open checkout modal:', error);
-
-                alert('Unable to open checkout page. Please refresh the page and try again.');
-            }
-        }
-
-
-        /* =========================================================
-           RENDER CHECKOUT SUMMARY
-        ========================================================== */
-
-        function renderCheckoutSummary() {
-
-            const body = document.getElementById('orderSummaryBody');
-
-            body.innerHTML = '';
-
-
-            cart.forEach(function(item) {
-
-                const cashflowBadgeHtml = item.isCashflow ?
-                    `<span class="cashflow-badge">Cash Flow</span>` :
-                    '';
-
-
-                if (item.isFixedPrice) {
-
-                    const itemTotal = item.price * item.count;
-
-                    const row = document.createElement('tr');
-
-                    row.className = 'fixed-item-row';
-
-                    row.innerHTML = `
-
-                        <td>
-                            ${escapeHtml(item.name)}
-                            ${cashflowBadgeHtml}
-                        </td>
-
-                        <td>${item.count}</td>
-
-                        <td>
-                            <span class="fw-bold">₹${item.price.toFixed(2)}</span>
-                        </td>
-
-                        <td>
-                            <span class="text-muted">0%</span>
-                        </td>
-
-                        <td class="item-total">₹${itemTotal.toFixed(2)}</td>
-
-                        <td>
-                            <button
-                                type="button"
-                                class="btn btn-sm btn-outline-danger"
-                                onclick="removeCartItemFromCheckout(${item.id})">
-                                <i class="bi bi-x"></i>
-                            </button>
-                        </td>
-
-                    `;
-
-                    body.appendChild(row);
-
-                } else {
-
-                    const units = item.units || [];
-
-                    units.forEach(function(unitData, unitIndex) {
-
-                        const price = parseFloat(unitData.price) || 0;
-                        const discount = parseFloat(unitData.discount) || 0;
-                        const finalPrice = price * (1 - discount / 100);
-
-                        const row = document.createElement('tr');
-
-                        row.className = 'dynamic-item-row';
-                        row.setAttribute('data-product-id', item.id);
-                        row.setAttribute('data-unit-index', unitIndex);
-
-                        row.innerHTML = `
-
-                            <td>
-                                ${escapeHtml(item.name)}
-                                ${cashflowBadgeHtml}
-                            </td>
-
-                            <td>
-                                <span class="unit-number">Unit #${unitIndex + 1}</span>
-                            </td>
-
-                            <td>
-                                <input
-                                    type="number"
-                                    class="form-control form-control-sm unit-price-input"
-                                    value="${price}"
-                                    min="0"
-                                    step="0.01"
-                                    data-product-id="${item.id}"
-                                    data-unit-index="${unitIndex}"
-                                    oninput="updateDynamicPrice(${item.id}, ${unitIndex})">
-                            </td>
-
-                            <td>
-                                <input
-                                    type="number"
-                                    class="form-control form-control-sm discount-input"
-                                    value="${discount}"
-                                    min="0"
-                                    max="100"
-                                    step="0.01"
-                                    data-product-id="${item.id}"
-                                    data-unit-index="${unitIndex}"
-                                    oninput="updateDynamicPrice(${item.id}, ${unitIndex})">
-                            </td>
-
-                            <td class="item-total">₹${finalPrice.toFixed(2)}</td>
-
-                            <td>
-                                <button
-                                    type="button"
-                                    class="btn btn-sm btn-outline-danger"
-                                    title="Remove this unit"
-                                    onclick="removeDynamicUnitFromCheckout(${item.id}, ${unitIndex})">
-                                    <i class="bi bi-x"></i>
-                                </button>
-                            </td>
-
-                        `;
-
-                        body.appendChild(row);
+            document.querySelectorAll('input[name=paymentMode]').forEach(r => r.addEventListener('change', () => { totals(); if (payMode() === 'online') setTimeout(() => $id('transactionId').focus(), 50); }));
+            modalEl.addEventListener('shown.bs.modal', () => {
+                const sel = $('#beneficiarySelect');
+                if (sel.hasClass('select2-hidden-accessible')) sel.select2('destroy');
+                sel.empty().select2({
+                    dropdownParent: $('#orderConfirmationModal'), width: '100%', minimumInputLength: 2, closeOnSelect: true,
+                    placeholder: 'Search by name, ID or phone',
+                    ajax: { url: 'search_beneficiaries.php', dataType: 'json', delay: 250, data: (p) => ({ q: p.term }), processResults: (d) => ({ results: d.results || [] }) }
+                }).on('change', totals);
+                setTimeout(() => sel.select2('open'), 150);
+            });
+            modalEl.addEventListener('hidden.bs.modal', () => { const sel = $('#beneficiarySelect'); if (sel.hasClass('select2-hidden-accessible')) sel.select2('destroy'); });
+
+            $id('orderForm').addEventListener('submit', (e) => {
+                e.preventDefault();
+                const err = (m) => { $id('emErr').textContent = m; $id('emErr').hidden = false; $id('emErr').scrollIntoView({ block: 'nearest' }); };
+                const who = people(), mode = payMode(), txn = $id('transactionId').value.trim();
+                if (!cart.length) { err('Your cart is empty.'); return; }
+                if (!who.length) { err('Please add at least one person this order is for.'); $('#beneficiarySelect').select2('open'); return; }
+                if (!mode) { err('Please choose how they are paying.'); return; }
+                if (mode === 'online' && !txn) { err('Please enter the transaction ID of the online payment.'); $id('transactionId').focus(); return; }
+                $id('emErr').hidden = true;
+
+                // same request as before the redesign
+                const lines = [];
+                cart.forEach(i => {
+                    if (i.isFixedPrice) lines.push({ productId: i.id, count: i.count, productPoints: i.price * i.count, customPrice: null, discount: 0, isFixedPrice: true, isCashflow: !!i.isCashflow });
+                    else i.units.forEach((u, k) => {
+                        const price = parseFloat(u.price) || 0, discount = parseFloat(u.discount) || 0;
+                        lines.push({ productId: i.id, count: 1, productPoints: price * (1 - discount / 100), customPrice: price, discount, isFixedPrice: false, isCashflow: !!i.isCashflow, unitNumber: k + 1 });
                     });
-                }
-            });
-
-
-            updateOrderTotal();
-        }
-
-
-        /* =========================================================
-           REMOVE COMPLETE CART ITEM FROM CHECKOUT
-        ========================================================== */
-
-        function removeCartItemFromCheckout(productId) {
-
-            const id = parseInt(productId);
-
-            const cartIndex = cart.findIndex(item => item.id == id);
-
-            if (cartIndex === -1) return;
-
-            cart.splice(cartIndex, 1);
-
-            renderCart();
-            updateCartCount();
-            renderProducts(products);
-
-
-            if (cart.length === 0) {
-                closeCheckoutModal();
-                return;
-            }
-
-            renderCheckoutSummary();
-        }
-
-
-        /* =========================================================
-           REMOVE ONLY ONE DYNAMIC UNIT
-        ========================================================== */
-
-        function removeDynamicUnitFromCheckout(productId, unitIndex) {
-
-            const id = parseInt(productId);
-            const cartIndex = cart.findIndex(item => item.id == id);
-
-            if (cartIndex === -1) return;
-
-            const item = cart[cartIndex];
-
-            if (!item.units || !item.units[unitIndex]) return;
-
-            item.units.splice(unitIndex, 1);
-            item.count = item.units.length;
-
-
-            if (item.count <= 0) {
-                cart.splice(cartIndex, 1);
-            }
-
-
-            renderCart();
-            updateCartCount();
-            renderProducts(products);
-
-
-            if (cart.length === 0) {
-                closeCheckoutModal();
-                return;
-            }
-
-            renderCheckoutSummary();
-        }
-
-
-        /* =========================================================
-           UPDATE DYNAMIC PRICE
-        ========================================================== */
-
-        function updateDynamicPrice(productId, unitIndex) {
-
-            const id = parseInt(productId);
-
-            const item = cart.find(cartItem => cartItem.id == id);
-
-            if (!item || !item.units || !item.units[unitIndex]) return;
-
-
-            const row = document.querySelector(
-                `.dynamic-item-row[data-product-id="${id}"][data-unit-index="${unitIndex}"]`
-            );
-
-            if (!row) return;
-
-
-            const priceInput = row.querySelector('.unit-price-input');
-            const discountInput = row.querySelector('.discount-input');
-
-            let price = parseFloat(priceInput.value) || 0;
-            let discount = parseFloat(discountInput.value) || 0;
-
-            if (price < 0) price = 0;
-            if (discount < 0) discount = 0;
-            if (discount > 100) discount = 100;
-
-            priceInput.value = price;
-            discountInput.value = discount;
-
-
-            item.units[unitIndex] = {
-                price: price,
-                discount: discount
-            };
-
-
-            const finalPrice = price * (1 - discount / 100);
-            const totalCell = row.querySelector('.item-total');
-
-            if (totalCell) {
-                totalCell.textContent = `₹${finalPrice.toFixed(2)}`;
-            }
-
-            updateOrderTotal();
-        }
-
-
-        /* =========================================================
-           CALCULATE ORDER TOTAL
-        ========================================================== */
-
-        function calculateOrderTotal() {
-
-            let total = 0;
-
-            cart.forEach(function(item) {
-
-                if (item.isFixedPrice) {
-
-                    total += item.price * item.count;
-
-                } else {
-
-                    const units = item.units || [];
-
-                    units.forEach(function(unit) {
-
-                        const price = parseFloat(unit.price) || 0;
-                        const discount = parseFloat(unit.discount) || 0;
-
-                        total += price * (1 - discount / 100);
-                    });
-                }
-            });
-
-            return total;
-        }
-
-
-        /* =========================================================
-           UPDATE ORDER TOTAL
-        ========================================================== */
-
-        function updateOrderTotal() {
-
-            const total = calculateOrderTotal();
-
-            document.getElementById('orderTotal').textContent =
-                `₹${total.toFixed(2)}`;
-
-            updateFreebieOptionBasedOnTotal();
-            updateBeneficiaryWarning();
-        }
-
-
-        /* =========================================================
-           PAYMENT OPTIONS
-        ========================================================== */
-
-        function updateFreebieOptionBasedOnTotal() {
-
-            const total = calculateOrderTotal();
-            const paymentModeSelect = $('#paymentMode');
-
-            const freebieOption = paymentModeSelect.find('option[value="freebie"]');
-            const cashOption = paymentModeSelect.find('option[value="cash"]');
-            const onlineOption = paymentModeSelect.find('option[value="online"]');
-
-
-            if (total > 0) {
-
-                cashOption.prop('disabled', false);
-                onlineOption.prop('disabled', false);
-                freebieOption.prop('disabled', true);
-
-                if (paymentModeSelect.val() === 'freebie') {
-                    paymentModeSelect.val('');
-                }
-
-            } else {
-
-                cashOption.prop('disabled', true);
-                onlineOption.prop('disabled', true);
-                freebieOption.prop('disabled', false);
-
-                paymentModeSelect.val('freebie');
-            }
-        }
-
-
-        /* =========================================================
-           INITIALISE BENEFICIARY SELECT2
-        ========================================================== */
-
-        function initialiseBeneficiarySelect() {
-
-            const select = $('#beneficiarySelect');
-
-            if (select.hasClass('select2-hidden-accessible')) {
-                select.select2('destroy');
-            }
-
-
-            select.select2({
-
-                dropdownParent: $('#orderConfirmationModal'),
-
-                ajax: {
-                    url: 'search_beneficiaries.php',
-                    dataType: 'json',
-                    delay: 250,
-                    data: function(params) {
-                        return {
-                            q: params.term
-                        };
-                    },
-                    processResults: function(data) {
-                        return {
-                            results: data.results || []
-                        };
-                    }
-                },
-
-                minimumInputLength: 2,
-                placeholder: 'Search by name, ID, or contact',
-                allowClear: false,
-                closeOnSelect: true,
-                width: '100%'
-            });
-
-
-            select.val(null).trigger('change');
-        }
-
-
-        /* =========================================================
-           BENEFICIARY WARNING
-        ========================================================== */
-
-        function updateBeneficiaryWarning() {
-
-            const selectedBeneficiaries = $('#beneficiarySelect').val() || [];
-            const beneficiaryCount = selectedBeneficiaries.length;
-
-            const orderTotal = calculateOrderTotal();
-            const warningDiv = $('#multipleBeneficiaryWarning');
-
-
-            if (beneficiaryCount > 1) {
-
-                const totalCollection = orderTotal * beneficiaryCount;
-
-                $('#totalCollectionAmount').text(totalCollection.toFixed(2));
-                $('#orderTotalPerBeneficiary').text(orderTotal.toFixed(2));
-                $('#beneficiaryCount').text(beneficiaryCount);
-
-                warningDiv.show();
-
-            } else {
-
-                warningDiv.hide();
-            }
-        }
-
-
-        /* =========================================================
-           CLOSE CHECKOUT MODAL
-        ========================================================== */
-
-        function closeCheckoutModal(callback) {
-
-            const modalElement = document.getElementById('orderConfirmationModal');
-
-            if (!modalElement) {
-                if (callback) callback();
-                return;
-            }
-
-
-            const modalInstance = bootstrap.Modal.getInstance(modalElement);
-
-
-            if (!modalInstance || !modalElement.classList.contains('show')) {
-
-                isCheckoutModalOpen = false;
-                if (callback) callback();
-                return;
-            }
-
-
-            const handler = function() {
-                isCheckoutModalOpen = false;
-                if (callback) callback();
-            };
-
-
-            modalElement.addEventListener('hidden.bs.modal', handler, {
-                once: true
-            });
-
-            modalInstance.hide();
-        }
-
-
-        /* =========================================================
-           CLEAN BOOTSTRAP MODAL ARTIFACTS
-        ========================================================== */
-
-        function cleanupModalArtifacts() {
-
-            document
-                .querySelectorAll('.modal-backdrop')
-                .forEach(function(backdrop) {
-                    backdrop.remove();
                 });
+                const total = lines.reduce((s, l) => s + (parseFloat(l.productPoints) || 0), 0);
+                const body = new URLSearchParams({
+                    'form-type': 'orders', associatenumber: ME.associatenumber, fullname: ME.fullname, doj: ME.doj, email: ME.email,
+                    totalPoints: total.toFixed(2), cart: JSON.stringify(lines), paymentMode: mode, transactionId: mode === 'online' ? txn : '',
+                    remarks: $id('remarks').value.trim(), beneficiaries: JSON.stringify(who)
+                });
+                $id('submitOrderBtn').disabled = true; $id('submissionOverlay').classList.add('show');
+                window.onbeforeunload = () => true;
+                fetch('process_order.php', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body })
+                    .then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+                    .then(d => {
+                        window.onbeforeunload = null;
+                        if (d.status === 'success') {
+                            cart = []; save();
+                            location.href = 'order_confirmation.php?id=' + encodeURIComponent(d.order_id);
+                            return;
+                        }
+                        $id('submissionOverlay').classList.remove('show'); $id('submitOrderBtn').disabled = false;
+                        err(d.message || 'The order could not be placed.');
+                        load(page, search);   // refresh stock numbers
+                    })
+                    .catch(() => {
+                        window.onbeforeunload = null;
+                        $id('submissionOverlay').classList.remove('show'); $id('submitOrderBtn').disabled = false;
+                        err('Could not reach the server. Check your connection and try again. The order was not placed if you do not see a confirmation.');
+                    });
+            });
 
-
-            document.body.classList.remove('modal-open');
-
-            document.body.style.overflow = '';
-            document.body.style.paddingRight = '';
-            document.body.style.removeProperty('padding-right');
-
-            hideSubmissionOverlay();
-        }
-
-
-        /* =========================================================
-           HTML ESCAPE
-        ========================================================== */
-
-        function escapeHtml(value) {
-
-            if (value === null || value === undefined) return '';
-
-            return String(value)
-                .replace(/&/g, '&amp;')
-                .replace(/</g, '&lt;')
-                .replace(/>/g, '&gt;')
-                .replace(/"/g, '&quot;')
-                .replace(/'/g, '&#039;');
-        }
+            renderCart();
+            load(page, search);
+        })();
     </script>
-
 </body>
 
 </html>

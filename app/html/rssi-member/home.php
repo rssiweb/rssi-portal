@@ -30,7 +30,8 @@ $hmInitials = function (?string $name): string {
 $hmAvatar = function (?string $name, ?string $photo, int $size = 36, string $cls = '') use ($h, $hmInitials) {
   $st = "width:{$size}px;height:{$size}px;font-size:" . round($size * .38) . "px";
   return $photo
-    ? '<img class="hm-av ' . $cls . '" style="' . $st . '" src="' . $h($photo) . '" alt="" loading="lazy" data-i="' . $h($hmInitials($name)) . '">'
+    ? '<img class="hm-av ' . $cls . '" style="' . $st . '" src="' . $h($photo) . '" alt="" loading="lazy" data-i="' . $h($hmInitials($name)) . '"'
+      . ' onerror="var s=document.createElement(\'span\');s.className=this.className;s.style.cssText=this.style.cssText;s.textContent=this.dataset.i;this.replaceWith(s)">'
     : '<span class="hm-av ' . $cls . '" style="' . $st . '">' . $h($hmInitials($name)) . '</span>';
 };
 $hmNum = fn($v) => rtrim(rtrim(number_format((float)$v, 1, '.', ''), '0'), '.');
@@ -285,8 +286,15 @@ $isSunday = date('w') === '0';
     .pc-vid { margin-top: 12px; }
     /* photo grid like Facebook: 1 wide, 2 side by side, 3 = one big + two, 4+ = 2x2 with "+N" */
     .pg { margin-top: 12px; display: grid; gap: 4px; border-radius: 12px; overflow: hidden; }
-    .pg button { border: 0; padding: 0; background: var(--soft); position: relative; overflow: hidden; cursor: zoom-in; min-height: 0; }
-    .pg img { width: 100%; height: 100%; object-fit: cover; display: block; transition: transform .25s; }
+    .pg button { border: 0; padding: 0; position: relative; overflow: hidden; cursor: zoom-in; min-height: 0;
+                 background: linear-gradient(90deg, #eef1f6 25%, #e3e8f0 37%, #eef1f6 63%); background-size: 400% 100%; animation: sk 1.4s ease infinite; }
+    .pg button.ok { animation: none; background: var(--soft); }
+    .pg img { width: 100%; height: 100%; object-fit: cover; display: block; opacity: 0; transition: opacity .35s ease, transform .25s; }
+    .pg img.ok { opacity: 1; }
+    .pg.n1 button:not(.ok) { min-height: 280px; }
+    /* a small spinning ring in the middle of a photo that is still loading */
+    .pg button:not(.ok)::after { content: ''; position: absolute; left: 50%; top: 50%; width: 30px; height: 30px; margin: -15px 0 0 -15px; border-radius: 50%;
+      border: 3px solid rgba(26, 115, 232, .18); border-top-color: #1a73e8; animation: pvspin .8s linear infinite; }
     .pg button:hover img { transform: scale(1.02); }
     .pg.n1 { display: block; }
     .pg.n1 img { height: auto; max-height: 560px; object-fit: contain; }
@@ -298,8 +306,18 @@ $isSunday = date('w') === '0';
     @media (max-width: 575px) { .pg.n2 { grid-auto-rows: 170px; } .pg.n3 { grid-template-rows: 130px 130px; } .pg.n4 { grid-auto-rows: 140px; } }
     /* photo viewer */
     .pv .modal-content { background: transparent; border: 0; }
-    .pv-stage { position: relative; display: flex; align-items: center; justify-content: center; min-height: 60vh; user-select: none; touch-action: pan-y; }
-    .pv-stage img { max-width: 100%; max-height: 84vh; object-fit: contain; border-radius: 10px; }
+    /* two layers: the photo from the post shows at once, clear; a sharper copy swaps in over it when it arrives */
+    .pv-stage { position: relative; display: grid; place-items: center; min-height: 60vh; user-select: none; touch-action: pan-y; }
+    .pv-stage > img { grid-area: 1 / 1; width: 100%; height: 84vh; object-fit: contain; transition: opacity .3s ease; }
+    .pv-stage .pv-lo { opacity: 0; }               /* the photo from the post: clear, shown as soon as it is ready */
+    .pv-stage .pv-lo.ready { opacity: 1; }
+    #photoModal.show { background: rgba(10, 14, 22, .92); }
+    .pv-stage .pv-hi { opacity: 0; }
+    .pv-stage .pv-hi.on { opacity: 1; }
+    .pv-spin { grid-area: 1 / 1; z-index: 2; width: 52px; height: 52px; border-radius: 50%; border: 4px solid rgba(255, 255, 255, .3); border-top-color: #fff; background: rgba(15, 23, 42, .55); box-shadow: 0 2px 12px rgba(0, 0, 0, .35); animation: pvspin .8s linear infinite; opacity: 0; transition: opacity .2s; pointer-events: none; }
+    .pv-spin.on { opacity: 1; }
+    .pv-spin.mini { width: 28px; height: 28px; border-width: 3px; align-self: start; justify-self: end; margin: 14px; }   /* sharper copy on its way */
+    @keyframes pvspin { to { transform: rotate(360deg); } }
     .pv-nav { position: absolute; top: 50%; transform: translateY(-50%); border: 0; width: 44px; height: 44px; border-radius: 50%; background: rgba(255, 255, 255, .9); color: #1f2937; font-size: 18px; box-shadow: 0 2px 10px rgba(0, 0, 0, .25); }
     .pv-nav.prev { left: 6px; } .pv-nav.next { right: 6px; }
     .pv-top { display: flex; align-items: center; color: #fff; margin-bottom: 8px; }
@@ -350,6 +368,7 @@ $isSunday = date('w') === '0';
     .cm-vr:hover { text-decoration: underline; }
     .cm-sub .rp:hover, .cm-sub .lk:hover { color: var(--blue); }
     .cm-sub .lk.on { color: var(--blue); }
+    .vis { display: inline-block; font-size: 10.5px; font-weight: 600; border-radius: 10px; padding: 0 7px; margin-left: 6px; vertical-align: 1px; background: #fef3e0; color: #8a5a00; }
     .cm-sub .lk.r-clap { color: #b06000; } .cm-sub .lk.r-love { color: #c5221f; } .cm-sub .lk.r-celebrate { color: #7b1fa2; }
     .crx { display: inline-flex; }
     .crx .rx-pick { left: 0; transform: translateY(6px); padding: 3px 5px; }
@@ -372,8 +391,17 @@ $isSunday = date('w') === '0';
     .lb-pane { display: none; } .lb-pane.on { display: block; }
     .lb-row { display: flex; align-items: center; gap: 10px; padding: 7px 4px; border-radius: 10px; }
     .lb-row.me { background: #f1f6ff; }
-    .lb-rk { width: 26px; text-align: center; font-weight: 700; color: var(--sub); font-size: 14px; flex: none; }
-    .lb-rk.m1, .lb-rk.m2, .lb-rk.m3 { font-size: 18px; }
+    .lb-rk { width: 26px; height: 26px; line-height: 26px; border-radius: 50%; text-align: center; font-weight: 700; color: var(--sub); font-size: 13px; flex: none; }
+    .lb-rk.m1 { background: #fdf0c4; color: #8a6100; }   /* gold */
+    .lb-rk.m2 { background: #e9edf2; color: #4b5563; }   /* silver */
+    .lb-rk.m3 { background: #f6e3d3; color: #8a4b16; }   /* bronze */
+    .hm-h .hi { width: 30px; height: 30px; border-radius: 9px; display: inline-flex; align-items: center; justify-content: center; font-size: 15px; flex: none; }
+    .hm-h .hi.gem { background: #e8f0fe; color: #1a73e8; }
+    .hm-h .hi.ann { background: #fdecea; color: #c5221f; }
+    .hm-h .hi.rec { background: #fef3e0; color: #b06000; }
+    .hm-h .hi.pol { background: #e6f4ea; color: #1e8e3e; }
+    .hm-h .hi.lnk { background: #f1f3f4; color: #5f6368; }
+    .hm-h .t { display: inline-flex; align-items: center; gap: 9px; }
     .lb-row .nm { min-width: 0; flex: 1; font-size: 14px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .lb-row .nm small { display: block; color: var(--sub); font-weight: 400; font-size: 12px; }
     .lb-g { font-weight: 700; color: #7a4b00; background: #fff4d6; border-radius: 20px; padding: 2px 10px; font-size: 13px; white-space: nowrap; }
@@ -667,7 +695,7 @@ $isSunday = date('w') === '0';
 
           <!-- Gems leaderboard -->
           <div class="hm-card">
-            <div class="hm-h"><span>💎 Gems leaderboard</span><a class="r" href="gems-mart.php">Gems mart</a></div>
+            <div class="hm-h"><span class="t"><span class="hi gem"><i class="bi bi-gem"></i></span>Gems leaderboard</span><a class="r" href="gems-mart.php">Gems mart</a></div>
             <div class="lb-tabs" role="tablist">
               <?php $first = true; foreach ($boards as $k => $b): ?>
                 <button type="button" data-lb="<?php echo $k; ?>" class="<?php echo $first ? 'on' : ''; ?>"><?php echo $h($b['label']); ?></button>
@@ -679,7 +707,7 @@ $isSunday = date('w') === '0';
                   <div class="hm-none">No gems awarded <?php echo $k === 'month' ? 'this month' : ($k === 'year' ? 'this year' : ''); ?> yet.</div>
                 <?php else: foreach ($b['top'] as $r): $rk = (int)$r['rk']; ?>
                   <div class="lb-row <?php echo $r['id'] === $me ? 'me' : ''; ?>">
-                    <span class="lb-rk m<?php echo $rk; ?>"><?php echo [1 => '🥇', 2 => '🥈', 3 => '🥉'][$rk] ?? $rk; ?></span>
+                    <span class="lb-rk m<?php echo $rk; ?>"><?php echo $rk; ?></span>
                     <?php echo $hmAvatar($r['fullname'], $r['photo'], 32); ?>
                     <span class="nm"><?php echo $h($r['fullname']); ?><small><?php echo (int)$r['awards']; ?> award<?php echo $r['awards'] == 1 ? '' : 's'; ?></small></span>
                     <span class="lb-g"><?php echo $hmNum($r['gems']); ?></span>
@@ -689,7 +717,7 @@ $isSunday = date('w') === '0';
                     <?php if ($b['mine'] && (int)$b['mine']['rk'] > 5): ?>
                       You're <b>#<?php echo (int)$b['mine']['rk']; ?></b> of <?php echo $b['count']; ?> with <b><?php echo $hmNum($b['mine']['gems']); ?></b> gems.
                     <?php elseif ($b['mine']): ?>
-                      You're in the top 5 — well done! 🎉
+                      You're in the top 5 — well done!
                     <?php else: ?>
                       No gems for you <?php echo $k === 'all' ? 'yet' : 'in this period'; ?>. Recognitions earn gems.
                     <?php endif; ?>
@@ -701,21 +729,21 @@ $isSunday = date('w') === '0';
 
           <!-- Work anniversaries -->
           <div class="hm-card">
-            <div class="hm-h"><span>🎊 Work anniversaries</span><span class="r text-muted">Next 7 days</span></div>
+            <div class="hm-h"><span class="t"><span class="hi ann"><i class="bi bi-calendar-heart"></i></span>Work anniversaries</span><span class="r text-muted">Next 7 days</span></div>
             <?php if (!$anniv): ?>
               <div class="hm-none">No work anniversaries this week.</div>
             <?php else: foreach (array_slice($anniv, 0, 6) as $a): ?>
               <div class="an-row">
                 <?php echo $hmAvatar($a['fullname'], $a['photo'], 36); ?>
                 <span class="nm"><?php echo $h($a['fullname']); ?><small><?php echo $a['years']; ?> year<?php echo $a['years'] == 1 ? '' : 's'; ?> at RSSI</small></span>
-                <span class="an-when <?php echo $a['in'] === 0 ? 'today' : ''; ?>"><?php echo $a['in'] === 0 ? 'Today 🎉' : ($a['in'] === 1 ? 'Tomorrow' : date('D, j M', strtotime($a['on']))); ?></span>
+                <span class="an-when <?php echo $a['in'] === 0 ? 'today' : ''; ?>"><?php echo $a['in'] === 0 ? 'Today' : ($a['in'] === 1 ? 'Tomorrow' : date('D, j M', strtotime($a['on']))); ?></span>
               </div>
             <?php endforeach; if (count($anniv) > 6): ?><div class="hm-none mt-1">+<?php echo count($anniv) - 6; ?> more this week</div><?php endif; endif; ?>
           </div>
 
           <!-- Opinion poll -->
           <div class="hm-card">
-            <div class="hm-h"><span>Opinion poll</span><a class="r" href="polls.php" title="View poll archives">Archives →</a></div>
+            <div class="hm-h"><span class="t"><span class="hi pol"><i class="bi bi-bar-chart"></i></span>Opinion poll</span><a class="r" href="polls.php" title="View poll archives">Archives →</a></div>
                         <?php
                         // Get the latest active poll
                         $latest_poll = get_latest_active_poll($con);
@@ -796,7 +824,7 @@ $isSunday = date('w') === '0';
 
           <!-- Recognitions -->
           <div class="hm-card">
-            <div class="hm-h"><span>🏅 Recognitions</span><a class="r" href="my_certificate.php">My certificates</a></div>
+            <div class="hm-h"><span class="t"><span class="hi rec"><i class="bi bi-award"></i></span>Recognitions</span><a class="r" href="my_certificate.php">My certificates</a></div>
             <?php if (!$recognitions): ?>
               <div class="hm-none">No recognitions to show yet.</div>
             <?php else: foreach ($recognitions as $r): ?>
@@ -810,7 +838,7 @@ $isSunday = date('w') === '0';
 
           <!-- Quick links -->
           <div class="hm-card ql-links">
-            <div class="hm-h"><span>Quick links</span></div>
+            <div class="hm-h"><span class="t"><span class="hi lnk"><i class="bi bi-link-45deg"></i></span>Quick links</span></div>
             <a href="https://drive.google.com/drive/u/0/folders/14FVzPdcCP-w1Oy22Xwrexn7_XWSFqTaI" target="_blank" rel="noopener"><i class="bi bi-box-arrow-up-right"></i> Class Schedule (Google Drive)</a>
             <a href="https://ncert.nic.in/textbook.php" target="_blank" rel="noopener"><i class="bi bi-box-arrow-up-right"></i> NCERT Textbooks PDF (I–XII)</a>
           </div>
@@ -851,7 +879,9 @@ $isSunday = date('w') === '0';
         <div class="modal-content">
           <div class="pv-top"><span class="c" id="pvCount"></span><button type="button" class="btn-close btn-close-white ms-auto" data-bs-dismiss="modal" aria-label="Close"></button></div>
           <div class="pv-stage" id="pvStage">
-            <img id="photoModalImg" src="" alt="Photo">
+            <img class="pv-lo" id="pvLo" src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" alt="">
+            <img class="pv-hi" id="photoModalImg" src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" alt="Photo">
+            <span class="pv-spin" id="pvSpin" aria-hidden="true"></span>
             <button type="button" class="pv-nav prev" id="pvPrev" aria-label="Previous photo"><i class="bi bi-chevron-left"></i></button>
             <button type="button" class="pv-nav next" id="pvNext" aria-label="Next photo"><i class="bi bi-chevron-right"></i></button>
           </div>
@@ -1412,7 +1442,12 @@ $isSunday = date('w') === '0';
           <div class="cm"></div>` : `<div class="pc-note">${p.status === 'rejected' ? 'This post was not approved, so only you can see it.' : 'Waiting for an admin to approve it. Reactions and comments open once it is published.'}</div>`}
         </article>`;
       }
+      // photos in posts: a shimmer until each one has loaded, then it fades in
+      const markLoaded = (img) => { img.classList.add('ok'); img.parentElement && img.parentElement.classList.add('ok'); };
+      document.addEventListener('load', (e) => { if (e.target.tagName === 'IMG' && e.target.closest('.pg')) markLoaded(e.target); }, true);
+      document.addEventListener('error', (e) => { if (e.target.tagName === 'IMG' && e.target.closest('.pg')) markLoaded(e.target); }, true);
       function clampLong(el) {
+        $$('.pg img', el).forEach(img => { if (img.complete && img.naturalWidth) markLoaded(img); });
         const b = $('.pc-body', el);
         if (b.scrollHeight > 260) { b.classList.add('clamp'); b.insertAdjacentHTML('afterend', '<button type="button" class="pc-more" data-act="more">Show more</button>'); }
         $$('a', b).forEach(a => { a.target = '_blank'; a.rel = 'noopener'; });
@@ -1534,7 +1569,7 @@ $isSunday = date('w') === '0';
       function replyTo(el, p, item) {
         const th = item.closest('.cm-thread'); if (!th) return;
         let form = $('.cm-rform', th);
-        const name = $('.cm-bub .n', item).textContent;
+        const name = $('.cm-bub .n', item).firstChild.textContent;   // without the "Website" tag
         if (!form) {
           th.insertAdjacentHTML('beforeend', `<form class="cm-form cm-rform">${boxHtml('Reply to ' + name + '…', 26)}</form>`);
           form = $('.cm-rform', th);
@@ -1546,7 +1581,7 @@ $isSunday = date('w') === '0';
         $('textarea', form).focus();
       }
       function comment(c, isReply) {
-        return `<div class="cm-item ${isReply ? 'reply' : ''}" data-cid="${c.id}">${avatar(c.author, isReply ? 26 : 32)}<div style="min-width:0"><div class="cm-bub"><div class="n">${esc(c.author.name)}</div><div class="t">${c.html}</div>${cLikes(c.reactions)}</div>
+        return `<div class="cm-item ${isReply ? 'reply' : ''}" data-cid="${c.id}">${avatar(c.author, isReply ? 26 : 32)}<div style="min-width:0"><div class="cm-bub"><div class="n">${esc(c.author.name)}${c.author.visitor ? '<span class="vis" title="Commented on the website, signed in with Google">Website</span>' : ''}</div><div class="t">${c.html}</div>${cLikes(c.reactions)}</div>
           <div class="cm-sub"><span title="${esc(full(c.created_at))}">${esc(ago(c.created_at))}</span><span class="rx crx">${cBtn(c.my_reaction)}<span class="rx-pick" role="menu">${Object.keys(EMO).map(k => `<button type="button" data-creact="${k}" title="${LBL[k]}" aria-label="${LBL[k]}">${EMO[k]}</button>`).join('')}</span></span><button type="button" class="rp" data-act="reply">Reply</button>${c.can_delete ? '<button type="button" data-act="delcomment">Delete</button>' : ''}</div></div></div>`;
       }
       const cBtn = (r) => `<button type="button" class="lk ${r ? 'on r-' + r : ''}" data-act="likecomment" aria-pressed="${r ? 'true' : 'false'}">${r ? LBL[r] : 'Like'}</button>`;
@@ -1583,17 +1618,42 @@ $isSunday = date('w') === '0';
         bootstrap.Modal.getOrCreateInstance($('#reactorsModal')).show();
         try {
           const d = await api({ action: 'reactors', event_id: p.id });
-          body.innerHTML = d.people.map(x => `<div class="d-flex align-items-center gap-2 py-1">${avatar(x, 34)}<span class="flex-grow-1">${esc(x.name)}</span><span style="font-size:18px">${EMO[x.reaction] || '👍'}</span></div>`).join('') || '<div class="text-muted">No reactions yet.</div>';
+          body.innerHTML = d.people.map(x => `<div class="d-flex align-items-center gap-2 py-1">${avatar(x, 34)}<span class="flex-grow-1">${esc(x.name)}${x.visitor ? ' <span class="vis">Website</span>' : ''}</span><span style="font-size:18px">${EMO[x.reaction] || '👍'}</span></div>`).join('') || '<div class="text-muted">No reactions yet.</div>';
         } catch (e) { body.innerHTML = `<div class="text-danger">${esc(e.message)}</div>`; }
       }
 
       /* photo viewer: arrows, keyboard and swipe */
       const pv = { list: [], i: 0 };
+      // full-size photos that are already in the browser, so going back to one is instant
+      const pvCache = new Set();
+      const preload = (u) => !u || pvCache.has(u) ? Promise.resolve(true) : new Promise(res => { const im = new Image(); im.onload = () => { pvCache.add(u); res(im.naturalWidth > 1); }; im.onerror = () => res(false); im.src = u; });
+      let pvTok = 0;
+      // The photo from the post shows at once, clear. A sharper copy loads in the background and swaps in
+      // quietly (small spinner in the corner). The big spinner shows only while there is nothing to show yet.
       function pvShow() {
         const ph = pv.list[pv.i]; if (!ph) return;
-        $('#photoModalImg').src = ph.large || ph.src;
+        const tok = ++pvTok, big = ph.large || ph.src, lo = $('#pvLo'), hi = $('#photoModalImg'), sp = $('#pvSpin');
+        const spin = (k) => { sp.className = 'pv-spin' + (k === 'big' ? ' on' : k === 'mini' ? ' on mini' : ''); };
         $('#pvCount').textContent = pv.list.length > 1 ? `${pv.i + 1} / ${pv.list.length}` : '';
         $('#pvPrev').hidden = $('#pvNext').hidden = pv.list.length < 2;
+        hi.classList.remove('on');
+        lo.classList.remove('ready');
+        let loReady = false, waiting = false;
+        const shown = () => { if (tok !== pvTok) return; loReady = true; lo.classList.add('ready'); if (waiting) spin('mini'); };
+        lo.onload = lo.onerror = shown;
+        lo.src = ph.src;
+        if (lo.complete && lo.naturalWidth) shown();
+        if (pvCache.has(big)) { hi.src = big; hi.classList.add('on'); spin(''); }
+        else {
+          waiting = true; spin(loReady ? 'mini' : 'big');
+          preload(big).then((ok) => {
+            if (tok !== pvTok) return;
+            waiting = false; spin('');
+            if (ok) { hi.src = big; requestAnimationFrame(() => hi.classList.add('on')); }   // else: the clear photo from the post stays
+          });
+        }
+        // get the next and previous photos ready
+        [1, -1].forEach(d => { const n = pv.list[(pv.i + d + pv.list.length) % pv.list.length]; if (n) { preload(n.large || n.src); preload(n.src); } });
       }
       function viewer(list, i) { pv.list = list; pv.i = i; pvShow(); bootstrap.Modal.getOrCreateInstance($('#photoModal')).show(); }
       const pvStep = (d) => { if (pv.list.length < 2) return; pv.i = (pv.i + d + pv.list.length) % pv.list.length; pvShow(); };

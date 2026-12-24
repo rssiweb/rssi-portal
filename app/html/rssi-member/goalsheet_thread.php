@@ -669,7 +669,8 @@ if (!function_exists('gt_parse')) {
             .gt-metric-v { font-size: 1.15rem; font-weight: 600; }
             .gt-metric select { min-width: 100px; }
             /* Chat-style thread: own comments on the right, everyone else on the left */
-            .gt-thread { background: #f4f6fa; border-radius: 10px; padding: .75rem; max-height: 420px; overflow-y: auto; overscroll-behavior: contain; }
+            /* no overscroll-behavior: contain here; it trapped the mouse wheel over short or locked threads, so the page would not scroll */
+            .gt-thread { background: #f4f6fa; border-radius: 10px; padding: .75rem; max-height: 420px; overflow-y: auto; }
             .gt-thread:has(.gt-empty) { background: transparent; padding: 0; }
             .gt-day { text-align: center; margin: .25rem 0 .6rem; }
             .gt-day span { background: #e3e8f0; color: #5f6b7a; font-size: .72rem; padding: .1rem .65rem; border-radius: 10px; }

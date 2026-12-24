@@ -248,12 +248,13 @@ function rcb_tools()
         ],
         'get_my_certificates_and_gems' => [
             'page' => 'document.php',
-            'description' => "Certificates/badges awarded to the user (latest first) and the user's gems balance (earned minus redeemed, rejected redemptions excluded).",
+            'description' => "Certificates/badges awarded to the user (latest first) and the user's gems balance (earned minus voucher/bank redemptions, rejected ones excluded, minus Gems Mart orders, refunded ones excluded).",
             'params' => $S(),
             'run' => function () use ($me) {
                 $earned = (float)rcb_one("SELECT COALESCE(SUM(gems),0) AS g FROM certificate WHERE awarded_to_id=$1", [$me])['g'];
                 $redeemed = (float)rcb_one("SELECT COALESCE(SUM(redeem_gems_point),0) AS g FROM gems WHERE user_id=$1 AND (reviewer_status IS NULL OR reviewer_status<>'Rejected')", [$me])['g'];
-                return ['gems_earned' => $earned, 'gems_redeemed_or_pending' => $redeemed, 'gems_balance' => $earned - $redeemed, 'redeem_minimum' => 1000,
+                $mart = (float)rcb_one("SELECT COALESCE(SUM(oi.product_points),0) AS g FROM order_items oi JOIN orders o ON o.id = oi.order_id WHERE o.order_by=$1 AND (oi.status IS NULL OR oi.status<>'Refunded')", [$me])['g'];
+                return ['gems_earned' => $earned, 'gems_redeemed_or_pending' => $redeemed, 'gems_spent_in_gems_mart' => $mart, 'gems_balance' => $earned - $redeemed - $mart, 'redeem_minimum' => 1000,
                     'certificates' => rcb_q("SELECT certificate_no, badge_name, issuedon::date AS issued_on, gems, comment FROM certificate WHERE awarded_to_id=$1 ORDER BY issuedon DESC LIMIT 15", [$me])];
             },
         ],

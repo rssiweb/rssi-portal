@@ -13,6 +13,16 @@ if (!isLoggedIn("aid")) {
 
 validation();
 
+/*
+ * Cash flow: money coming in (earnings) and going out (expenses).
+ * Uses the existing helpers, unchanged:
+ *   get_balance.php       current balance
+ *   get_transactions.php  history (filters, pages)
+ *   get_summary.php       totals and categories for a date range (max 90 days)
+ *   add_transaction.php   saves rows[i][type|amount|category_name|transaction_date|notes|receipt]
+ *   export_csv.php        CSV download for a date range (max 90 days)
+ * Expenses cannot take the balance below zero (checked in add_transaction.php).
+ */
 $aid = $_SESSION['aid'] ?? ($associatenumber ?? 'unknown');
 
 // -------- Categories --------
@@ -20,7 +30,7 @@ $catRes = pg_query($con, "SELECT id, name, type FROM cashflow_categories
                           WHERE is_active = TRUE ORDER BY type, name");
 $categories = pg_fetch_all($catRes) ?: [];
 
-// -------- Balance (initial paint) — computed inline from transactions --------
+// -------- Balance (first paint) --------
 $balRes = pg_query($con, "
     SELECT
         COALESCE(SUM(CASE WHEN type = 'earning' THEN amount ELSE 0 END), 0)  AS total_earnings,
@@ -28,18 +38,15 @@ $balRes = pg_query($con, "
         COALESCE(SUM(CASE WHEN type = 'earning' THEN amount ELSE -amount END), 0) AS current_balance
     FROM cashflow_transactions
 ");
-$balance = pg_fetch_assoc($balRes) ?: [
-    'total_earnings'  => 0,
-    'total_expenses'  => 0,
-    'current_balance' => 0
-];
+$balance = pg_fetch_assoc($balRes) ?: ['total_earnings' => 0, 'total_expenses' => 0, 'current_balance' => 0];
 
-// -------- Flash messages --------
+// -------- Flash messages (kept for older links) --------
 $flashSuccess = $_SESSION['cashflow_flash_success'] ?? null;
 unset($_SESSION['cashflow_flash_success']);
-
 $flashError = $_SESSION['cashflow_flash_error'] ?? null;
 unset($_SESSION['cashflow_flash_error']);
+$h = fn($v) => htmlspecialchars((string)($v ?? ''), ENT_QUOTES, 'UTF-8');
+$inr = fn($n) => '₹' . number_format((float)$n, 2);
 ?>
 <!doctype html>
 <html lang="en">
@@ -48,146 +55,144 @@ unset($_SESSION['cashflow_flash_error']);
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <?php include 'includes/meta.php' ?>
-    <title>Cashflow Portal</title>
-
     <link href="../img/favicon.ico" rel="icon">
     <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.2.3/dist/css/bootstrap.min.css" rel="stylesheet">
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css">
     <link href="../assets_new/css/style.css?v=1.1.0" rel="stylesheet">
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
-
     <style>
-        .balance-card {
-            background: linear-gradient(135deg, #1e3c72 0%, #2a5298 100%);
-            color: white;
-            border-radius: 1.5rem;
-            padding: 1.5rem 2rem;
-            box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.15);
+        .cf { --line: #eceff4; --sub: #6b7280; --soft: #f6f8fb; --ink: #1f2937; --in: #0b8043; --in-bg: #e6f4ea; --out: #c5221f; --out-bg: #fdecea; }
+        .cf-card { background: #fff; border-radius: 16px; box-shadow: 0 1px 2px rgba(15, 23, 42, .04), 0 6px 18px rgba(15, 23, 42, .05); padding: 18px 20px; margin-bottom: 18px; }
+        .cf-card h2 { font-size: 17px; font-weight: 600; color: var(--ink); margin: 0; }
+        .cf-sub { color: var(--sub); font-size: 13px; }
+        /* top */
+        .cf-top { display: grid; grid-template-columns: 1.25fr 1fr 1fr 1fr; gap: 14px; margin-bottom: 18px; }
+        .cf-bal { background: linear-gradient(135deg, #1e3c72 0%, #2a5298 100%); color: #fff; border-radius: 16px; padding: 18px 20px; box-shadow: 0 10px 25px -8px rgba(30, 60, 114, .45); }
+        .cf-bal small { opacity: .8; font-size: 13px; }
+        .cf-bal b { display: block; font-size: 30px; line-height: 1.15; margin: 4px 0 6px; }
+        .cf-bal b.neg { color: #fecaca; }
+        .cf-bal { position: relative; }
+        .cf-bal.busy::after { content: ''; position: absolute; top: 18px; right: 18px; width: 16px; height: 16px; border: 2px solid rgba(255,255,255,.35); border-top-color: #fff; border-radius: 50%; animation: cfspin .8s linear infinite; }
+        @keyframes cfspin { to { transform: rotate(360deg); } }
+        .cf-bal .all { font-size: 12.5px; opacity: .8; display: flex; gap: 12px; flex-wrap: wrap; }
+        .cf-stat { background: #fff; border-radius: 16px; padding: 16px 18px; box-shadow: 0 1px 2px rgba(15, 23, 42, .04), 0 6px 18px rgba(15, 23, 42, .05); }
+        .cf-stat small { color: var(--sub); font-size: 13px; display: flex; align-items: center; gap: 6px; }
+        .cf-stat small i { width: 24px; height: 24px; border-radius: 8px; display: grid; place-items: center; font-size: 13px; }
+        .cf-stat b { display: block; font-size: 22px; color: var(--ink); margin-top: 6px; }
+        .cf-load { display: inline-block; height: 1em; width: 7.5em; max-width: 100%; vertical-align: -2px; border-radius: 8px; background: linear-gradient(90deg, #eef1f5 25%, #e2e6ec 37%, #eef1f5 63%); background-size: 400% 100%; animation: cfsk 1.3s ease infinite; }
+        .cf-bal .cf-load { background: linear-gradient(90deg, rgba(255,255,255,.18) 25%, rgba(255,255,255,.32) 37%, rgba(255,255,255,.18) 63%); background-size: 400% 100%; }
+        .cf-sum.loading { display: block; }
+        .cf-sum.loading .cf-load { display: block; height: 12px; width: 100%; margin: 10px 0; }
+        .cf-sum.loading .cf-load:nth-child(odd) { width: 70%; }
+        .cf-stat .in { background: var(--in-bg); color: var(--in); } .cf-stat .out { background: var(--out-bg); color: var(--out); } .cf-stat .net { background: #e8f0fe; color: #1a73e8; }
+        /* entry */
+        .cf-entry-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; }
+        .cf-entry-head .bal { margin-left: auto; font-size: 13px; color: var(--sub); }
+        .cf-entry-head .bal b { color: var(--ink); }
+        .cf-row { display: grid; grid-template-columns: 150px 140px 1fr 150px 1.2fr 150px 34px; gap: 8px; align-items: start; padding: 10px; border-radius: 14px; background: var(--soft); margin-bottom: 8px; }
+        .cf-row label.l { display: none; font-size: 12px; color: var(--sub); font-weight: 600; margin-bottom: 2px; }
+        .cf-type { display: grid; grid-template-columns: 1fr 1fr; background: #fff; border: 1px solid #dde3ea; border-radius: 10px; overflow: hidden; height: 34px; }
+        .cf-type label { display: grid; place-items: center; font-size: 13px; font-weight: 600; cursor: pointer; color: #4b5563; margin: 0; }
+        .cf-type input { display: none; }
+        .cf-type label:has(input[value=earning]:checked) { background: var(--in); color: #fff; }
+        .cf-type label:has(input[value=expense]:checked) { background: var(--out); color: #fff; }
+        .cf-row .form-control, .cf-row .form-select { height: 34px; font-size: 14px; border-radius: 10px; border-color: #dde3ea; }
+        .cf-amt { position: relative; }
+        .cf-amt span { position: absolute; left: 10px; top: 50%; transform: translateY(-50%); color: var(--sub); font-size: 14px; }
+        .cf-amt input { padding-left: 22px; font-weight: 600; }
+        .cf-file { position: relative; }
+        .cf-file label.btn { width: 100%; height: 34px; border-radius: 10px; border: 1px dashed #b9c3d0; background: #fff; font-size: 13px; color: #4b5563; display: flex; align-items: center; justify-content: center; gap: 6px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; padding: 0 8px; }
+        .cf-file label.btn.has { border-style: solid; border-color: #8ab4f8; color: #1967d2; background: #f3f7ff; }
+        .cf-file input { position: absolute; width: 1px; height: 1px; opacity: 0; }
+        .cf-rm { border: 0; background: none; color: #9aa3af; width: 34px; height: 34px; border-radius: 10px; }
+        .cf-rm:hover:not(:disabled) { color: var(--out); background: #fff; }
+        .cf-rm:disabled { opacity: .3; }
+        .cf-row.bad { box-shadow: 0 0 0 2px #f28b82 inset; }
+        .cf-entry-foot { display: flex; align-items: center; gap: 10px 16px; flex-wrap: wrap; margin-top: 10px; }
+        .cf-entry-foot .tot { font-size: 14px; color: var(--sub); flex: 1; }
+        .cf-entry-foot .tot b.in { color: var(--in); } .cf-entry-foot .tot b.out { color: var(--out); }
+        .cf-entry-foot .btn { border-radius: 10px; font-weight: 600; white-space: nowrap; }
+        .cf-warn { border-radius: 12px; padding: 9px 12px; font-size: 13.5px; margin-top: 10px; display: none; }
+        .cf-warn.on { display: block; }
+        .cf-warn.bad { background: var(--out-bg); color: #8c1d18; }
+        .cf-warn.ok { background: var(--in-bg); color: #0d5323; }
+        /* history */
+        .cf-filters { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 12px 0; }
+        .cf-chip { border: 1px solid #dde3ea; background: #fff; border-radius: 20px; padding: 5px 13px; font-size: 13.5px; font-weight: 500; color: #374151; }
+        .cf-chip:hover { border-color: #b9c3d0; }
+        .cf-chip.on { background: #1f2937; border-color: #1f2937; color: #fff; }
+        .cf-seg { display: inline-flex; background: #eef1f5; border-radius: 10px; padding: 3px; }
+        .cf-seg button { border: 0; background: none; border-radius: 8px; padding: 4px 11px; font-size: 13px; font-weight: 600; color: #4b5563; }
+        .cf-seg button.on { background: #fff; color: var(--ink); box-shadow: 0 1px 2px rgba(0, 0, 0, .08); }
+        .cf-seg button.on[data-type=earning] { color: var(--in); } .cf-seg button.on[data-type=expense] { color: var(--out); }
+        .cf-filters .form-select, .cf-filters .form-control { width: auto; height: 34px; font-size: 13.5px; border-radius: 10px; }
+        .cf-find { position: relative; flex: 1 1 220px; }
+        .cf-find i { position: absolute; left: 11px; top: 50%; transform: translateY(-50%); color: #9aa3af; }
+        .cf-find input { width: 100% !important; padding-left: 32px; }
+        .cf-custom { display: none; gap: 6px; align-items: center; font-size: 13px; color: var(--sub); }
+        .cf-custom.on { display: inline-flex; }
+        .cf-range { font-size: 13px; color: var(--sub); }
+        .cf-range.err { color: var(--out); }
+        /* range summary */
+        .cf-sum { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; background: var(--soft); border-radius: 14px; padding: 14px; margin-bottom: 14px; }
+        .cf-sum h3 { font-size: 13px; font-weight: 700; margin: 0 0 8px; display: flex; justify-content: space-between; }
+        .cf-sum h3.in { color: var(--in); } .cf-sum h3.out { color: var(--out); }
+        .cf-bar { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 10px; font-size: 13px; margin-bottom: 6px; }
+        .cf-bar .t { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #374151; }
+        .cf-bar .v { font-weight: 600; color: var(--ink); }
+        .cf-bar .track { grid-column: 1 / -1; height: 6px; background: #e3e7ee; border-radius: 4px; overflow: hidden; }
+        .cf-bar .track i { display: block; height: 100%; border-radius: 4px; }
+        .cf-sum .net { grid-column: 1 / -1; display: flex; gap: 18px; flex-wrap: wrap; font-size: 14px; border-top: 1px solid #e3e7ee; padding-top: 10px; }
+        .cf-sum .net b.in { color: var(--in); } .cf-sum .net b.out { color: var(--out); }
+        /* table */
+        .cf-table { width: 100%; border-collapse: collapse; font-size: 14px; }
+        .cf-table th { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--sub); font-weight: 600; padding: 8px 10px; border-bottom: 1px solid var(--line); text-align: left; white-space: nowrap; }
+        .cf-table td { padding: 11px 10px; border-bottom: 1px solid var(--line); vertical-align: middle; }
+        .cf-table tr:last-child td { border-bottom: 0; }
+        .cf-table .amt { text-align: right; font-weight: 700; white-space: nowrap; }
+        .cf-table .amt.in { color: var(--in); } .cf-table .amt.out { color: var(--out); }
+        .cf-dot { width: 32px; height: 32px; border-radius: 10px; display: grid; place-items: center; font-size: 15px; flex: none; }
+        .cf-dot.in { background: var(--in-bg); color: var(--in); } .cf-dot.out { background: var(--out-bg); color: var(--out); }
+        .cf-what { display: flex; gap: 10px; align-items: center; }
+        .cf-what b { display: block; font-weight: 600; color: var(--ink); }
+        .cf-what span { font-size: 12.5px; color: var(--sub); }
+        .cf-table .by { font-size: 12.5px; color: var(--sub); white-space: nowrap; }
+        .cf-table .by b { color: #374151; font-weight: 500; display: block; }
+        .cf-rcpt { font-size: 13px; text-decoration: none; white-space: nowrap; }
+        .cf-pages { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 12px; font-size: 13px; color: var(--sub); }
+        .cf-pages .btns { display: flex; gap: 4px; }
+        .cf-pages button { border: 1px solid #dde3ea; background: #fff; border-radius: 9px; min-width: 34px; height: 34px; font-weight: 600; color: #374151; font-size: 13px; }
+        .cf-pages button.on { background: #1f2937; color: #fff; border-color: #1f2937; }
+        .cf-pages button:disabled { opacity: .4; }
+        .cf-empty { text-align: center; color: var(--sub); padding: 34px 10px; }
+        .cf-empty i { font-size: 32px; color: #c3cfe2; display: block; margin-bottom: 6px; }
+        .cf-skel td { padding: 14px 10px; } .cf-skel span { display: block; height: 14px; border-radius: 6px; background: linear-gradient(90deg, #f1f3f6 25%, #e8ebf0 37%, #f1f3f6 63%); background-size: 400% 100%; animation: cfsk 1.3s ease infinite; }
+        @keyframes cfsk { 0% { background-position: 100% 50%; } 100% { background-position: 0 50%; } }
+        .cf-toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); background: #1f2937; color: #fff; border-radius: 12px; padding: 10px 18px; font-size: 14px; z-index: 2000; box-shadow: 0 8px 24px rgba(0, 0, 0, .2); }
+        @media (max-width: 1199px) {
+            .cf-row { grid-template-columns: 1fr 1fr 1fr; }
+            .cf-row label.l { display: block; }
+            .cf-row .notes { grid-column: span 2; }
+            .cf-row .cf-rm { position: absolute; right: 6px; top: 6px; }
+            .cf-row { position: relative; padding-top: 12px; }
         }
-
-        .balance-card .balance-amount {
-            font-size: 2.75rem;
-            font-weight: 700;
-        }
-
-        .summary-chip {
-            background: rgba(255, 255, 255, 0.15);
-            border-radius: 2rem;
-            padding: 0.5rem 1.2rem;
-            font-size: 0.95rem;
-            display: inline-flex;
-            align-items: center;
-            gap: 0.4rem;
-        }
-
-        .table thead th {
-            font-size: 0.8rem;
-            text-transform: uppercase;
-            color: #6b7280;
-            font-weight: 600;
-            white-space: nowrap;
-        }
-
-        .badge-earning {
-            background: #d1fae5;
-            color: #065f46;
-            font-weight: 500;
-            padding: 0.35rem 0.75rem;
-            border-radius: 2rem;
-        }
-
-        .badge-expense {
-            background: #fee2e2;
-            color: #991b1b;
-            font-weight: 500;
-            padding: 0.35rem 0.75rem;
-            border-radius: 2rem;
-        }
-
-        .form-label {
-            font-size: 0.85rem;
-            font-weight: 500;
-            color: #374151;
-        }
-
-        .note-badge {
-            background: #f3f4f6;
-            color: #374151;
-            font-size: 0.75rem;
-            padding: 0.2rem 0.6rem;
-            border-radius: 1rem;
-        }
-
-        .negative-balance {
-            color: #fecaca !important;
-        }
-
-        .filter-bar {
-            background: #f9fafb;
-            border-radius: 1rem;
-            padding: 1rem 1.25rem;
-            border: 1px solid #eef0f3;
-        }
-
-        .filter-bar .form-label {
-            margin-bottom: 0.25rem;
-        }
-
-        .filter-bar .form-control,
-        .filter-bar .form-select {
-            font-size: 0.875rem;
-        }
-
-        .search-feedback {
-            font-size: 0.78rem;
-            color: #6b7280;
-            margin-top: 0.35rem;
-            min-height: 1.1em;
-        }
-
-        .search-feedback.error {
-            color: #b91c1c;
-        }
-
-        .table-hover tbody tr:hover {
-            background-color: #f9fafb;
-        }
-
-        .cf-pagination .page-link {
-            border-radius: 0.5rem;
-            margin: 0 0.15rem;
-            color: #1e3c72;
-            border-color: #e5e7eb;
-            font-size: 0.85rem;
-        }
-
-        .cf-pagination .page-item.active .page-link {
-            background: #1e3c72;
-            border-color: #1e3c72;
-            color: #fff;
-        }
-
-        .cf-pagination .page-item.disabled .page-link {
-            color: #cbd5e1;
-        }
-
-        /* Multi-row transaction grid */
-        .txn-row {
-            background: #fff;
-            border-radius: 0.75rem;
-            padding: 0.75rem 0.5rem;
-            transition: background 0.15s;
-        }
-
-        .txn-row:hover {
-            background: #fafbfc;
-        }
-
-        .remove-row-btn {
-            width: 34px;
-            height: 34px;
-            padding: 0;
-            line-height: 1;
+        @media (max-width: 991px) { .cf-top { grid-template-columns: 1fr 1fr; } .cf-bal { grid-column: 1 / -1; } }
+        @media (max-width: 576px) {
+            .cf-card { padding: 14px; }
+            .cf-top { grid-template-columns: 1fr 1fr 1fr; gap: 8px; }
+            .cf-stat { padding: 10px 12px; } .cf-stat b { font-size: 16px; } .cf-stat small i { display: none; }
+            .cf-row { grid-template-columns: 1fr 1fr; }
+            .cf-row .notes { grid-column: 1 / -1; }
+            .cf-sum { grid-template-columns: 1fr; }
+            .cf-table thead { display: none; }
+            .cf-table tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; border-bottom: 1px solid var(--line); padding: 8px 0; }
+            .cf-table td { border: 0; padding: 2px 4px; }
+            .cf-table td.d { display: none; }
+            .cf-table td.amt { grid-column: 2; grid-row: 1; }
+            .cf-table td.by, .cf-table td.r { grid-column: 1 / -1; padding-left: 46px; }
+            .cf-table td.r.none { display: none; }
+            .cf-table .by b { display: inline; }
+            .cf-table .by b::after { content: ' · '; color: var(--sub); }
+            .cf-entry-foot .btn { flex: 1; }
         }
     </style>
 </head>
@@ -202,1266 +207,314 @@ unset($_SESSION['cashflow_flash_error']);
             <?php echo generateDynamicBreadcrumb(); ?>
         </div>
 
-        <section class="section dashboard">
-            <div class="row">
-                <div class="col-12">
-                    <div class="card">
-                        <div class="card-body">
-                            <br>
-
-                            <!-- Balance summary -->
-                            <div class="row g-4 mb-4">
-                                <div class="col-12">
-                                    <div class="balance-card d-flex flex-column justify-content-between">
-                                        <div>
-                                            <div class="d-flex justify-content-between align-items-start">
-                                                <span class="opacity-75"><i class="bi bi-piggy-bank me-1"></i>Current balance</span>
-                                                <span class="summary-chip"><i class="bi bi-arrow-repeat"></i> Live</span>
-                                            </div>
-                                            <div class="balance-amount mt-3" id="currentBalanceDisplay">
-                                                ₹<?php echo number_format($balance['current_balance'], 2); ?>
-                                            </div>
-                                            <div class="d-flex gap-4 mt-3 opacity-75 small">
-                                                <span>
-                                                    <i class="bi bi-arrow-down-circle me-1"></i>Earnings:
-                                                    <span id="totalEarningsDisplay">₹<?php echo number_format($balance['total_earnings'], 2); ?></span>
-                                                </span>
-                                                <span>
-                                                    <i class="bi bi-arrow-up-circle me-1"></i>Expenses:
-                                                    <span id="totalExpensesDisplay">₹<?php echo number_format($balance['total_expenses'], 2); ?></span>
-                                                </span>
-                                            </div>
-                                        </div>
-                                    </div>
-                                </div>
-                            </div>
-
-                            <!-- Add transactions (multi-row) -->
-                            <div class="card mb-4">
-                                <div class="card-header d-flex justify-content-between align-items-center flex-wrap gap-2">
-                                    <span><i class="bi bi-pencil-square me-2"></i>Add transactions</span>
-                                    <span class="badge bg-light text-dark rounded-pill px-3 py-2">
-                                        Balance: <span id="quickBalanceHint">₹<?php echo number_format($balance['current_balance'], 2); ?></span>
-                                    </span>
-                                </div>
-                                <div class="card-body">
-                                    <form id="transactionForm" enctype="multipart/form-data">
-                                        <!-- Column headers (desktop only) -->
-                                        <div class="row g-2 align-items-center mb-2 d-none d-lg-flex px-2">
-                                            <div class="col-lg-1"><label class="form-label small mb-0">Type</label></div>
-                                            <div class="col-lg-2"><label class="form-label small mb-0">Amount (₹)</label></div>
-                                            <div class="col-lg-2"><label class="form-label small mb-0">Category</label></div>
-                                            <div class="col-lg-2"><label class="form-label small mb-0">Date</label></div>
-                                            <div class="col-lg-3"><label class="form-label small mb-0">Notes / Description</label></div>
-                                            <div class="col-lg-2"><label class="form-label small mb-0">Receipt</label></div>
-                                        </div>
-
-                                        <div id="txnRows"></div>
-
-                                        <div class="d-flex justify-content-between align-items-center mt-3 flex-wrap gap-2">
-                                            <button type="button" class="btn btn-outline-primary btn-sm rounded-pill" id="addRowBtn">
-                                                <i class="bi bi-plus-circle me-1"></i>Add row
-                                            </button>
-                                            <button type="submit" class="btn btn-primary" id="submitTransactionBtn">
-                                                <i class="bi bi-check-lg me-1"></i>Save all
-                                            </button>
-                                        </div>
-                                    </form>
-                                    <div id="formMessage" class="mt-3"></div>
-                                </div>
-                            </div>
-
-                            <!-- Transaction history -->
-                            <div class="card">
-                                <div class="card-header d-flex justify-content-between align-items-center flex-wrap gap-2">
-                                    <span><i class="bi bi-table me-2"></i>Transaction history</span>
-                                    <span class="text-secondary small" id="rowCountInfo"></span>
-                                </div>
-
-                                <div class="card-body">
-                                    <!-- Filter bar -->
-                                    <div class="filter-bar mb-3">
-                                        <!-- Quick range chips -->
-                                        <div class="d-flex flex-wrap gap-2 mb-2">
-                                            <button type="button" class="btn btn-sm btn-outline-primary rounded-pill" id="quickLast7Btn">
-                                                <i class="bi bi-calendar-week me-1"></i>Last 7 days
-                                            </button>
-                                            <button type="button" class="btn btn-sm btn-outline-primary rounded-pill" id="quickThisMonthBtn">
-                                                <i class="bi bi-calendar-month me-1"></i>This month
-                                            </button>
-                                            <button type="button" class="btn btn-sm btn-outline-primary rounded-pill" id="quickLast90Btn">
-                                                <i class="bi bi-calendar-range me-1"></i>Last 90 days
-                                            </button>
-                                            <button type="button" class="btn btn-sm btn-outline-secondary rounded-pill ms-auto" id="viewDetailsBtn">
-                                                <i class="bi bi-bar-chart-line me-1"></i>View details
-                                            </button>
-                                        </div>
-
-                                        <div class="row g-2 align-items-end">
-                                            <div class="col-6 col-md-2">
-                                                <label class="form-label small">From date</label>
-                                                <input type="date" class="form-control form-control-sm" id="fFrom">
-                                            </div>
-                                            <div class="col-6 col-md-2">
-                                                <label class="form-label small">To date</label>
-                                                <input type="date" class="form-control form-control-sm" id="fTo">
-                                            </div>
-                                            <div class="col-6 col-md-2">
-                                                <label class="form-label small">Category</label>
-                                                <select class="form-select form-select-sm" id="fCategory">
-                                                    <option value="">All</option>
-                                                    <?php foreach ($categories as $c): ?>
-                                                        <option value="<?php echo htmlspecialchars($c['name']); ?>">
-                                                            <?php echo htmlspecialchars($c['name']); ?>
-                                                        </option>
-                                                    <?php endforeach; ?>
-                                                </select>
-                                            </div>
-                                            <div class="col-6 col-md-2">
-                                                <label class="form-label small">Type</label>
-                                                <select class="form-select form-select-sm" id="fType">
-                                                    <option value="">All</option>
-                                                    <option value="earning">Earning</option>
-                                                    <option value="expense">Expense</option>
-                                                </select>
-                                            </div>
-                                            <div class="col-12 col-md-4">
-                                                <label class="form-label small">Search (notes / category / amount)</label>
-                                                <input type="text" class="form-control form-control-sm" id="fSearch"
-                                                    placeholder="e.g. electricity bill, donation, 5000">
-                                            </div>
-                                        </div>
-
-                                        <div class="row g-2 align-items-center mt-2">
-                                            <div class="col-12 col-md-7">
-                                                <div class="search-feedback" id="dateFeedback"></div>
-                                            </div>
-                                            <div class="col-12 col-md-5 d-flex justify-content-md-end gap-2">
-                                                <button type="button" class="btn btn-sm btn-outline-secondary rounded-pill" id="clearFiltersBtn">
-                                                    <i class="bi bi-arrow-counterclockwise me-1"></i>Clear
-                                                </button>
-                                                <button type="button" class="btn btn-sm btn-primary rounded-pill" id="applyFiltersBtn">
-                                                    <i class="bi bi-search me-1"></i>Search
-                                                </button>
-                                                <button type="button" class="btn btn-sm btn-success rounded-pill" id="exportCsvBtn">
-                                                    <i class="bi bi-download me-1"></i>Export
-                                                </button>
-                                            </div>
-                                        </div>
-                                    </div>
-
-                                    <!-- Table -->
-                                    <div class="table-responsive">
-                                        <table class="table table-hover align-middle mb-0" id="cashflowTable">
-                                            <thead>
-                                                <tr>
-                                                    <th>Date</th>
-                                                    <th>Type</th>
-                                                    <th>Category</th>
-                                                    <th>Notes</th>
-                                                    <th>Receipt</th>
-                                                    <th class="text-end">Amount (₹)</th>
-                                                    <th>Created By</th>
-                                                </tr>
-                                            </thead>
-                                            <tbody id="tableBody">
-                                                <tr>
-                                                    <td colspan="7" class="text-center text-muted py-4">
-                                                        <span class="spinner-border spinner-border-sm me-2"></span>Loading…
-                                                    </td>
-                                                </tr>
-                                            </tbody>
-                                        </table>
-                                    </div>
-
-                                    <!-- Pagination -->
-                                    <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mt-3">
-                                        <div class="small text-secondary" id="pageInfo"></div>
-                                        <nav>
-                                            <ul class="pagination pagination-sm cf-pagination mb-0" id="pagination"></ul>
-                                        </nav>
-                                    </div>
-                                </div>
-                            </div>
-
-                            <p class="text-muted small mt-3">
-                                <i class="bi bi-info-circle me-1"></i>Expenses cannot exceed current balance.
-                                Receipts are stored in Google Drive.
-                            </p>
-                        </div>
-                    </div>
+        <section class="section cf">
+            <!-- where the money stands -->
+            <div class="cf-top">
+                <div class="cf-bal">
+                    <small><i class="bi bi-piggy-bank me-1"></i>Current balance</small>
+                    <b id="currentBalanceDisplay" class="<?php echo (float)$balance['current_balance'] < 0 ? 'neg' : ''; ?>"><?php echo $inr($balance['current_balance']); ?></b>
+                    <div class="all"><span>All time in <span id="totalEarningsDisplay"><?php echo $inr($balance['total_earnings']); ?></span></span><span>out <span id="totalExpensesDisplay"><?php echo $inr($balance['total_expenses']); ?></span></span></div>
                 </div>
+                <div class="cf-stat" aria-busy="true"><small><i class="bi bi-arrow-down-left in"></i><span id="mLabelIn">In this month</span></small><b id="mIn"><span class="cf-load"></span></b></div>
+                <div class="cf-stat" aria-busy="true"><small><i class="bi bi-arrow-up-right out"></i>Out this month</small><b id="mOut"><span class="cf-load"></span></b></div>
+                <div class="cf-stat" aria-busy="true"><small><i class="bi bi-plus-slash-minus net"></i>Net this month</small><b id="mNet"><span class="cf-load"></span></b></div>
             </div>
+
+            <!-- add -->
+            <div class="cf-card">
+                <div class="cf-entry-head">
+                    <h2><i class="bi bi-pencil-square me-1"></i> Record money in or out</h2>
+                    <span class="bal">Balance now <b id="quickBalanceHint"><?php echo $inr($balance['current_balance']); ?></b></span>
+                </div>
+                <form id="transactionForm" enctype="multipart/form-data" novalidate>
+                    <div id="txnRows"></div>
+                    <div class="cf-warn" id="cfWarn"></div>
+                    <div class="cf-entry-foot">
+                        <button type="button" class="btn btn-light" id="addRowBtn"><i class="bi bi-plus-lg me-1"></i>Add another</button>
+                        <div class="tot" id="cfTot"></div>
+                        <button type="submit" class="btn btn-primary px-4" id="submitTransactionBtn"><i class="bi bi-check-lg me-1"></i>Save</button>
+                    </div>
+                </form>
+            </div>
+
+            <!-- history -->
+            <div class="cf-card">
+                <div class="d-flex align-items-center gap-2 flex-wrap">
+                    <h2><i class="bi bi-clock-history me-1"></i> History</h2>
+                    <span class="cf-sub ms-auto" id="rowCountInfo"></span>
+                    <button type="button" class="btn btn-sm btn-light" id="exportCsvBtn" style="border-radius:9px"><i class="bi bi-download me-1"></i>Export CSV</button>
+                </div>
+                <div class="cf-filters">
+                    <div class="d-flex flex-wrap gap-2" id="cfPeriods">
+                        <button type="button" class="cf-chip on" data-p="all">All time</button>
+                        <button type="button" class="cf-chip" data-p="month">This month</button>
+                        <button type="button" class="cf-chip" data-p="lastmonth">Last month</button>
+                        <button type="button" class="cf-chip" data-p="7">Last 7 days</button>
+                        <button type="button" class="cf-chip" data-p="90">Last 90 days</button>
+                        <button type="button" class="cf-chip" data-p="custom"><i class="bi bi-calendar-range me-1"></i>Dates</button>
+                    </div>
+                    <span class="cf-custom" id="cfCustom"><input type="date" class="form-control" id="fFrom" aria-label="From date"> to <input type="date" class="form-control" id="fTo" aria-label="To date"></span>
+                    <span class="cf-range" id="dateFeedback"></span>
+                </div>
+                <div class="cf-filters" style="margin-top:0">
+                    <div class="cf-seg" id="fType" role="group" aria-label="Type">
+                        <button type="button" class="on" data-type="">All</button>
+                        <button type="button" data-type="earning">Money in</button>
+                        <button type="button" data-type="expense">Money out</button>
+                    </div>
+                    <select class="form-select" id="fCategory" aria-label="Category">
+                        <option value="">All categories</option>
+                        <?php foreach ($categories as $c): ?><option value="<?php echo $h($c['name']); ?>" data-type="<?php echo $h($c['type']); ?>"><?php echo $h($c['name']); ?></option><?php endforeach; ?>
+                    </select>
+                    <div class="cf-find"><i class="bi bi-search"></i><input type="search" class="form-control" id="fSearch" placeholder="Search notes, category or amount" aria-label="Search"></div>
+                </div>
+
+                <div class="cf-sum" id="cfSum" hidden></div>
+
+                <div class="table-responsive">
+                    <table class="cf-table" id="cashflowTable">
+                        <thead><tr><th>Date</th><th>What</th><th>Receipt</th><th>Added by</th><th style="text-align:right">Amount</th></tr></thead>
+                        <tbody id="tableBody"></tbody>
+                    </table>
+                </div>
+                <div class="cf-pages"><span id="pageInfo"></span><div class="btns" id="pagination"></div></div>
+            </div>
+            <p class="text-muted small"><i class="bi bi-info-circle me-1"></i>Money out cannot take the balance below zero. Receipts are saved in Google Drive. Summaries and exports cover up to 90 days at a time.</p>
         </section>
     </main>
 
-    <!-- ============================= -->
-    <!-- Details Modal                 -->
-    <!-- ============================= -->
-    <div class="modal fade" id="detailsModal" tabindex="-1" aria-labelledby="detailsModalLabel" aria-hidden="true">
-        <div class="modal-dialog modal-lg modal-dialog-centered">
-            <div class="modal-content" style="border-radius:1rem;">
-                <div class="modal-header">
-                    <h5 class="modal-title" id="detailsModalLabel">
-                        <i class="bi bi-bar-chart-line me-2"></i>Financial summary
-                    </h5>
-                    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
-                </div>
-
-                <div class="modal-body">
-                    <div class="small text-secondary mb-3" id="detailsRangeInfo"></div>
-
-                    <div class="row g-3 mb-4">
-                        <div class="col-md-4">
-                            <div class="card bg-light border-0 h-100">
-                                <div class="card-body text-center">
-                                    <div class="small text-muted mb-1">Total earnings</div>
-                                    <div class="h4 fw-bold text-success mb-0" id="detTotalEarnings">₹0.00</div>
-                                </div>
-                            </div>
-                        </div>
-                        <div class="col-md-4">
-                            <div class="card bg-light border-0 h-100">
-                                <div class="card-body text-center">
-                                    <div class="small text-muted mb-1">Total expenses</div>
-                                    <div class="h4 fw-bold text-danger mb-0" id="detTotalExpenses">₹0.00</div>
-                                </div>
-                            </div>
-                        </div>
-                        <div class="col-md-4">
-                            <div class="card bg-light border-0 h-100">
-                                <div class="card-body text-center">
-                                    <div class="small text-muted mb-1">Net balance</div>
-                                    <div class="h4 fw-bold mb-0" id="detNetBalance">₹0.00</div>
-                                </div>
-                            </div>
-                        </div>
-                    </div>
-
-                    <div class="row g-3 mb-4">
-                        <div class="col-md-6">
-                            <div class="card border-0 shadow-sm">
-                                <div class="card-body">
-                                    <div class="small fw-semibold mb-2">Earnings vs Expenses</div>
-                                    <canvas id="chartTotals" height="180"></canvas>
-                                </div>
-                            </div>
-                        </div>
-                        <div class="col-md-6">
-                            <div class="card border-0 shadow-sm">
-                                <div class="card-body">
-                                    <div class="small fw-semibold mb-2">Category-wise split</div>
-                                    <canvas id="chartCategories" height="180"></canvas>
-                                </div>
-                            </div>
-                        </div>
-                    </div>
-
-                    <div class="row g-3">
-                        <div class="col-md-6">
-                            <h6 class="fw-semibold text-success">
-                                <i class="bi bi-arrow-down-circle me-1"></i>Earnings by category
-                            </h6>
-                            <div class="table-responsive">
-                                <table class="table table-sm mb-0">
-                                    <thead>
-                                        <tr>
-                                            <th>Category</th>
-                                            <th class="text-end">Amount</th>
-                                        </tr>
-                                    </thead>
-                                    <tbody id="detEarningTable"></tbody>
-                                </table>
-                            </div>
-                        </div>
-                        <div class="col-md-6">
-                            <h6 class="fw-semibold text-danger">
-                                <i class="bi bi-arrow-up-circle me-1"></i>Expenses by category
-                            </h6>
-                            <div class="table-responsive">
-                                <table class="table table-sm mb-0">
-                                    <thead>
-                                        <tr>
-                                            <th>Category</th>
-                                            <th class="text-end">Amount</th>
-                                        </tr>
-                                    </thead>
-                                    <tbody id="detExpenseTable"></tbody>
-                                </table>
-                            </div>
-                        </div>
-                    </div>
-                </div>
-
-                <div class="modal-footer">
-                    <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Close</button>
-                </div>
-            </div>
-        </div>
-    </div>
-
-    <!-- Template for one transaction row -->
     <template id="txnRowTemplate">
-        <div class="row g-2 align-items-end txn-row mb-2 pb-2 border-bottom">
-            <div class="col-lg-1 col-6">
-                <label class="form-label small d-lg-none">Type</label>
-                <select class="form-select form-select-sm" name="rows[__idx__][type]" required>
-                    <option value="earning">Earning</option>
-                    <option value="expense">Expense</option>
-                </select>
-            </div>
-            <div class="col-lg-2 col-6">
-                <label class="form-label small d-lg-none">Amount (₹)</label>
-                <input type="number" step="0.01" min="0.01" class="form-control form-control-sm"
-                    name="rows[__idx__][amount]" placeholder="0.00" required>
-            </div>
-            <div class="col-lg-2 col-6">
-                <label class="form-label small d-lg-none">Category</label>
-                <select class="form-select form-select-sm" name="rows[__idx__][category_name]" required>
-                    <option value="">Select</option>
-                    <?php foreach ($categories as $c): ?>
-                        <option value="<?php echo htmlspecialchars($c['name']); ?>"
-                            data-type="<?php echo $c['type']; ?>">
-                            <?php echo htmlspecialchars($c['name']); ?>
-                        </option>
-                    <?php endforeach; ?>
-                </select>
-            </div>
-            <div class="col-lg-2 col-6">
-                <label class="form-label small d-lg-none">Date</label>
-                <input type="date" class="form-control form-control-sm"
-                    name="rows[__idx__][transaction_date]" required>
-            </div>
-            <div class="col-lg-3 col-6">
-                <label class="form-label small d-lg-none">Notes</label>
-                <input type="text" class="form-control form-control-sm"
-                    name="rows[__idx__][notes]" placeholder="e.g. Bill no, donor">
-            </div>
-            <div class="col-lg-2 col-4">
-                <label class="form-label small d-lg-none">Receipt</label>
-                <input type="file" class="form-control form-control-sm"
-                    name="rows[__idx__][receipt]"
-                    accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png"
-                    onchange="validateReceipt(this)">
-            </div>
-            <div class="col-lg-auto col-2 text-end">
-                <button type="button" class="btn btn-sm btn-outline-danger remove-row-btn"
-                    title="Remove row">
-                    <i class="bi bi-x-lg"></i>
-                </button>
-            </div>
+        <div class="cf-row earning">
+            <div><label class="l">Type</label>
+                <div class="cf-type"><label><input type="radio" name="rows[__idx__][type]" value="earning" checked>In</label><label><input type="radio" name="rows[__idx__][type]" value="expense">Out</label></div></div>
+            <div><label class="l">Amount</label><div class="cf-amt"><span>₹</span><input type="number" step="0.01" min="0.01" inputmode="decimal" class="form-control" name="rows[__idx__][amount]" placeholder="0.00" aria-label="Amount"></div></div>
+            <div><label class="l">Category</label>
+                <select class="form-select" name="rows[__idx__][category_name]" aria-label="Category">
+                    <option value="">Category</option>
+                    <?php foreach ($categories as $c): ?><option value="<?php echo $h($c['name']); ?>" data-type="<?php echo $h($c['type']); ?>"><?php echo $h($c['name']); ?></option><?php endforeach; ?>
+                </select></div>
+            <div><label class="l">Date</label><input type="date" class="form-control" name="rows[__idx__][transaction_date]" aria-label="Date"></div>
+            <div class="notes"><label class="l">Notes</label><input type="text" class="form-control" name="rows[__idx__][notes]" maxlength="500" placeholder="e.g. Bill no., donor name" aria-label="Notes"></div>
+            <div class="cf-file"><label class="l">Receipt</label><label class="btn"><i class="bi bi-paperclip"></i><span>Receipt</span><input type="file" name="rows[__idx__][receipt]" accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png"></label></div>
+            <button type="button" class="cf-rm" title="Remove this line" aria-label="Remove this line"><i class="bi bi-x-lg"></i></button>
         </div>
     </template>
 
-    <a href="#" class="back-to-top d-flex align-items-center justify-content-center">
-        <i class="bi bi-arrow-up-short"></i>
-    </a>
-
-    <!-- Vendor JS -->
-    <script src="https://code.jquery.com/jquery-3.7.1.min.js"></script>
+    <a href="#" class="back-to-top d-flex align-items-center justify-content-center"><i class="bi bi-arrow-up-short"></i></a>
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.2.3/dist/js/bootstrap.bundle.min.js"></script>
-    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
-    <script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
     <script src="../assets_new/js/main.js"></script>
-
     <script>
-        function formatDate(ymd) {
-            if (!ymd) return '';
-            const [y, m, d] = String(ymd).split('-').map(Number);
-            if (!y || !m || !d) return ymd;
-            const date = new Date(y, m - 1, d);
-            return date.toLocaleDateString('en-IN', {
-                day: '2-digit',
-                month: 'short',
-                year: 'numeric'
-            });
-        }
-
-        function formatDateTime(dt) {
-            if (!dt) return '';
-            // Postgres timestamps come as "YYYY-MM-DD HH:MM:SS"; replace space with T
-            const d = new Date(String(dt).replace(' ', 'T'));
-            if (isNaN(d)) return dt;
-            return d.toLocaleString('en-IN', {
-                day: '2-digit',
-                month: 'short',
-                year: 'numeric',
-                hour: '2-digit',
-                minute: '2-digit'
-            });
-        }
-        // =========================================================
-        //  Helpers
-        // =========================================================
-        function escapeHtml(s) {
-            return String(s ?? '').replace(/[&<>"']/g, c => ({
-                '&': '&amp;',
-                '<': '&lt;',
-                '>': '&gt;',
-                '"': '&quot;',
-                "'": '&#39;'
-            } [c]));
-        }
-
-        function fmtMoney(n) {
-            const num = parseFloat(n || 0);
-            return '₹' + num.toLocaleString('en-IN', {
-                minimumFractionDigits: 2,
-                maximumFractionDigits: 2
-            });
-        }
-
-        function validateReceipt(input) {
-            const file = input.files[0];
-            if (!file) return;
-            const allowed = ['application/pdf', 'image/jpeg', 'image/png'];
-            if (!allowed.includes(file.type)) {
-                Swal.fire('Invalid file', 'Only PDF, JPG, or PNG files are allowed.', 'warning');
-                input.value = '';
-                return;
-            }
-            if (file.size > 5 * 1024 * 1024) {
-                Swal.fire('File too large', 'Maximum allowed size is 5 MB.', 'warning');
-                input.value = '';
-            }
-        }
-
-        // =========================================================
-        //  Filter categories by transaction type
-        // =========================================================
-        function applyCategoryFilterToRow(row) {
-            const typeSelect = row.querySelector('[name$="[type]"]');
-            const catSelect = row.querySelector('[name$="[category_name]"]');
-            if (!typeSelect || !catSelect) return;
-
-            const selectedType = typeSelect.value; // 'earning' | 'expense'
-            const currentCat = catSelect.value;
-
-            // Walk the options and toggle visibility
-            Array.from(catSelect.options).forEach(opt => {
-                if (opt.value === '') return; // keep the placeholder
-                const optType = opt.dataset.type || 'both';
-                const matches = (optType === 'both') || (optType === selectedType);
-                opt.hidden = !matches;
-                opt.disabled = !matches;
-            });
-
-            // If the previously selected category is no longer valid, reset it
-            const current = catSelect.querySelector(`option[value="${CSS.escape(currentCat)}"]`);
-            if (current && (current.hidden || current.disabled)) {
-                catSelect.value = '';
-            }
-        }
-
-        // Wire the change handler whenever a row's Type dropdown changes
-        function bindCategoryFilter(row) {
-            const typeSelect = row.querySelector('[name$="[type]"]');
-            if (!typeSelect) return;
-            typeSelect.addEventListener('change', () => applyCategoryFilterToRow(row));
-            // Apply once so the row starts with the correct filtered list
-            applyCategoryFilterToRow(row);
-        }
-
-        // =========================================================
-        //  State + date helpers
-        // =========================================================
-        const state = {
-            from: '',
-            to: '',
-            category: '',
-            type: '',
-            q: '',
-            page: 1,
-            pageSize: 10
-        };
-
-        const MAX_RANGE_DAYS = 90;
-
-        function ymdToDate(ymd) {
-            if (!ymd) return null;
-            const [y, m, d] = ymd.split('-').map(Number);
-            return new Date(y, m - 1, d);
-        }
-
-        function dateToYmd(d) {
-            const y = d.getFullYear();
-            const m = String(d.getMonth() + 1).padStart(2, '0');
-            const day = String(d.getDate()).padStart(2, '0');
-            return `${y}-${m}-${day}`;
-        }
-
-        function addDays(d, n) {
-            const nd = new Date(d);
-            nd.setDate(nd.getDate() + n);
-            return nd;
-        }
-
-        // =========================================================
-        //  Multi-row transaction entry
-        // =========================================================
-        let rowCounter = 0;
-
-        function addTransactionRow(values = {}) {
-            const tpl = document.getElementById('txnRowTemplate');
-            const html = tpl.innerHTML.replace(/__idx__/g, rowCounter++);
-
-            const wrapper = document.createElement('div');
-            wrapper.innerHTML = html;
-            const row = wrapper.firstElementChild;
-
-            if (values.type) row.querySelector('[name$="[type]"]').value = values.type;
-            if (values.amount) row.querySelector('[name$="[amount]"]').value = values.amount;
-            if (values.category_name) row.querySelector('[name$="[category_name]"]').value = values.category_name;
-            if (values.transaction_date) row.querySelector('[name$="[transaction_date]"]').value = values.transaction_date;
-            if (values.notes) row.querySelector('[name$="[notes]"]').value = values.notes;
-
-            // NEW — filter the category dropdown for this row
-            bindCategoryFilter(row);
-
-            document.getElementById('txnRows').appendChild(row);
-            updateRemoveButtons();
-            return row;
-        }
-
-        function updateRemoveButtons() {
-            const rows = document.querySelectorAll('.txn-row');
-            rows.forEach(r => {
-                const btn = r.querySelector('.remove-row-btn');
-                btn.disabled = (rows.length === 1);
-                btn.style.opacity = (rows.length === 1) ? '0.4' : '1';
-            });
-        }
-
-        document.getElementById('addRowBtn').addEventListener('click', () => {
-            const row = addTransactionRow({
-                transaction_date: new Date().toISOString().slice(0, 10)
-            });
-            row.querySelector('[name$="[amount]"]').focus();
-        });
-
-        document.getElementById('txnRows').addEventListener('click', e => {
-            const btn = e.target.closest('.remove-row-btn');
-            if (!btn || btn.disabled) return;
-            btn.closest('.txn-row').remove();
-            updateRemoveButtons();
-        });
-
-        // =========================================================
-        //  90-day window enforcement
-        // =========================================================
-        function enforceDateWindow(changedSide) {
-            const fromEl = document.getElementById('fFrom');
-            const toEl = document.getElementById('fTo');
-            const fb = document.getElementById('dateFeedback');
-            fb.classList.remove('error');
-            fb.textContent = '';
-
-            let fromYmd = fromEl.value;
-            let toYmd = toEl.value;
-
-            const today = new Date();
-            today.setHours(0, 0, 0, 0);
-            const todayYmd = dateToYmd(today);
-
-            if (!fromYmd && !toYmd) {
-                ['min', 'max'].forEach(a => {
-                    fromEl.removeAttribute(a);
-                    toEl.removeAttribute(a);
-                });
-                return;
-            }
-
-            // ----- FROM just changed -----
-            if (changedSide === 'from' && fromYmd) {
-                const fromD = ymdToDate(fromYmd);
-
-                if (fromD > today) {
-                    fromEl.value = todayYmd;
-                    fromYmd = todayYmd;
-                }
-
-                const fromD2 = ymdToDate(fromYmd);
-                const maxTo = addDays(fromD2, MAX_RANGE_DAYS - 1);
-                const minFrom = addDays(fromD2, -(MAX_RANGE_DAYS - 1));
-
-                fromEl.min = dateToYmd(minFrom);
-                fromEl.max = todayYmd;
-
-                toEl.min = fromYmd;
-                toEl.max = dateToYmd(maxTo > today ? today : maxTo);
-
-                if (toYmd) {
-                    const toD = ymdToDate(toYmd);
-                    if (toD < fromD2) {
-                        toEl.value = fromYmd;
-                        toYmd = fromYmd;
-                    } else if (toD > maxTo) {
-                        const clamped = maxTo > today ? today : maxTo;
-                        toEl.value = dateToYmd(clamped);
-                        toYmd = toEl.value;
-                        fb.textContent = `"To" adjusted to stay within ${MAX_RANGE_DAYS} days.`;
-                    }
-                }
-            }
-
-            // ----- TO just changed -----
-            if (changedSide === 'to' && toYmd) {
-                const toD = ymdToDate(toYmd);
-
-                if (toD > today) {
-                    toEl.value = todayYmd;
-                    toYmd = todayYmd;
-                }
-
-                const toD2 = ymdToDate(toYmd);
-                const minFrom = addDays(toD2, -(MAX_RANGE_DAYS - 1));
-
-                toEl.min = dateToYmd(minFrom);
-                toEl.max = todayYmd;
-
-                fromEl.min = dateToYmd(minFrom);
-                fromEl.max = toYmd;
-
-                if (fromYmd) {
-                    const fromD = ymdToDate(fromYmd);
-                    if (fromD > toD2) {
-                        fromEl.value = toYmd;
-                        fromYmd = toYmd;
-                    } else if (fromD < minFrom) {
-                        fromEl.value = dateToYmd(minFrom);
-                        fromYmd = fromEl.value;
-                        fb.textContent = `"From" adjusted to stay within ${MAX_RANGE_DAYS} days.`;
-                    }
-                }
-            }
-
-            if (fromEl.value && toEl.value) {
-                const days = Math.round(
-                    (ymdToDate(toEl.value) - ymdToDate(fromEl.value)) / (1000 * 60 * 60 * 24)
-                ) + 1;
-                fb.textContent = `Range: ${days} day${days > 1 ? 's' : ''}.`;
-            }
-        }
-
-        function validateDateRange() {
-            const fromVal = document.getElementById('fFrom').value;
-            const toVal = document.getElementById('fTo').value;
-            const fb = document.getElementById('dateFeedback');
-            fb.classList.remove('error');
-
-            if (!fromVal && !toVal) return true;
-
-            if (fromVal && toVal) {
-                const from = ymdToDate(fromVal);
-                const to = ymdToDate(toVal);
-                const days = Math.round((to - from) / (1000 * 60 * 60 * 24)) + 1;
-
-                if (days < 1) {
-                    fb.classList.add('error');
-                    fb.textContent = '"From" date must be before "To" date.';
-                    return false;
-                }
-                if (days > MAX_RANGE_DAYS) {
-                    fb.classList.add('error');
-                    fb.textContent = `Date range cannot exceed ${MAX_RANGE_DAYS} days.`;
-                    return false;
-                }
-                fb.textContent = `Range: ${days} day${days > 1 ? 's' : ''}.`;
-            } else {
-                fb.textContent = fromVal ?
-                    'Showing from selected date.' :
-                    'Showing up to selected date.';
-            }
-            return true;
-        }
-
-        // =========================================================
-        //  Load transactions
-        // =========================================================
-        function loadTransactions() {
-            if (!validateDateRange()) return;
-
-            state.from = document.getElementById('fFrom').value;
-            state.to = document.getElementById('fTo').value;
-            state.category = document.getElementById('fCategory').value;
-            state.type = document.getElementById('fType').value;
-            state.q = document.getElementById('fSearch').value.trim();
-
-            const params = new URLSearchParams({
-                from: state.from,
-                to: state.to,
-                category: state.category,
-                type: state.type,
-                q: state.q,
-                page: state.page,
-                page_size: state.pageSize,
-                _t: Date.now()
-            });
-
-            const tbody = document.getElementById('tableBody');
-            tbody.innerHTML = `<tr><td colspan="7" class="text-center text-muted py-4">
-            <span class="spinner-border spinner-border-sm me-2"></span>Loading…
-        </td></tr>`;
-
-            fetch('get_transactions.php?' + params.toString(), {
-                    cache: 'no-store'
-                })
-                .then(r => r.json())
-                .then(res => {
-                    if (!res.success) throw new Error(res.error || 'Failed to load');
-                    renderTable(res.data);
-                    renderPagination(res.pagination);
-                })
-                .catch(err => {
-                    tbody.innerHTML = `<tr><td colspan="7" class="text-center text-danger py-4">
-                    ${escapeHtml(err.message)}
-                </td></tr>`;
-                });
-        }
-
-        function renderTable(rows) {
-            const tbody = document.getElementById('tableBody');
-            tbody.innerHTML = '';
-
-            if (!rows.length) {
-                tbody.innerHTML = `<tr><td colspan="7" class="text-center text-muted py-4">
-                <i class="bi bi-inbox fs-4 d-block mb-1"></i>No transactions found for the selected filters.
-            </td></tr>`;
-                document.getElementById('rowCountInfo').textContent = '';
-                return;
-            }
-
-            rows.forEach(t => {
-                const typeBadge = t.type === 'earning' ?
-                    '<span class="badge-earning"><i class="bi bi-arrow-down-circle me-1"></i>Earning</span>' :
-                    '<span class="badge-expense"><i class="bi bi-arrow-up-circle me-1"></i>Expense</span>';
-
-                const receipt = t.receipt_drive_url ?
-                    `<a href="${t.receipt_drive_url}" target="_blank" class="small text-decoration-none">
-                       <i class="bi bi-paperclip"></i> View</a>` :
-                    '<span class="text-muted small">—</span>';
-
-                const amtClass = t.type === 'earning' ? 'text-success' : 'text-danger';
-                const sign = t.type === 'earning' ? '+' : '−';
-
-                const row = document.createElement('tr');
-                row.innerHTML = `
-    <td class="text-nowrap">${escapeHtml(formatDate(t.transaction_date))}</td>
-    <td>${typeBadge}</td>
-    <td>${escapeHtml(t.category_name)}</td>
-    <td><span class="note-badge">${escapeHtml(t.notes || '—')}</span></td>
-    <td>${receipt}</td>
-    <td class="text-end fw-semibold ${amtClass} text-nowrap">
-        ${sign} ${fmtMoney(t.amount)}
-    </td>
-    <td class="text-nowrap">
-        <div>${escapeHtml(t.created_by_name || t.created_by || '—')}</div>
-        <small class="text-muted">${escapeHtml(formatDateTime(t.created_at))}</small>
-    </td>`;
-                tbody.appendChild(row);
-            });
-        }
-
-        function renderPagination(pg) {
-            const info = document.getElementById('pageInfo');
-            const ul = document.getElementById('pagination');
-            ul.innerHTML = '';
-
-            if (!pg) {
-                info.textContent = '';
-                return;
-            }
-
-            const {
-                page,
-                page_size,
-                total,
-                total_pages
-            } = pg;
-            const start = total === 0 ? 0 : (page - 1) * page_size + 1;
-            const end = Math.min(page * page_size, total);
-
-            info.textContent = total === 0 ?
-                'No records' :
-                `Showing ${start}–${end} of ${total}`;
-
-            document.getElementById('rowCountInfo').textContent =
-                total + ' transaction' + (total !== 1 ? 's' : '');
-
-            if (total_pages <= 1) return;
-
-            const mkLi = (label, targetPage, disabled = false, active = false) => {
-                const li = document.createElement('li');
-                li.className = 'page-item' + (disabled ? ' disabled' : '') + (active ? ' active' : '');
-                const a = document.createElement('a');
-                a.className = 'page-link';
-                a.href = '#';
-                a.innerHTML = label;
-                a.addEventListener('click', e => {
-                    e.preventDefault();
-                    if (disabled || active) return;
-                    state.page = targetPage;
-                    loadTransactions();
-                });
-                li.appendChild(a);
-                return li;
-            };
-
-            ul.appendChild(mkLi('<i class="bi bi-chevron-double-left"></i>', 1, page === 1));
-            ul.appendChild(mkLi('<i class="bi bi-chevron-left"></i>', page - 1, page === 1));
-
-            let startPage = Math.max(1, page - 2);
-            let endPage = Math.min(total_pages, startPage + 4);
-            startPage = Math.max(1, endPage - 4);
-
-            for (let p = startPage; p <= endPage; p++) {
-                ul.appendChild(mkLi(p, p, false, p === page));
-            }
-
-            ul.appendChild(mkLi('<i class="bi bi-chevron-right"></i>', page + 1, page === total_pages));
-            ul.appendChild(mkLi('<i class="bi bi-chevron-double-right"></i>', total_pages, page === total_pages));
-        }
-
-        // =========================================================
-        //  Balance
-        // =========================================================
-        function refreshBalance() {
-            fetch('get_balance.php?_t=' + Date.now(), {
-                    cache: 'no-store'
-                })
-                .then(r => r.json())
-                .then(res => {
+        (function() {
+            const $id = (s) => document.getElementById(s);
+            const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+            const money = (n) => { const v = parseFloat(n) || 0; return (v < 0 ? '−' : '') + '₹' + Math.abs(v).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); };
+            const ymd = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+            const today = () => { const d = new Date(); d.setHours(0, 0, 0, 0); return d; };
+            const addDays = (d, n) => { const x = new Date(d); x.setDate(x.getDate() + n); return x; };
+            const fmtDate = (s) => { if (!s) return ''; const [y, m, d] = String(s).slice(0, 10).split('-').map(Number); return new Date(y, m - 1, d).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' }); };
+            const fmtWhen = (s) => { const d = new Date(String(s || '').replace(' ', 'T')); return isNaN(d) ? '' : d.toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' }); };
+            const toast = (m) => { const t = document.createElement('div'); t.className = 'cf-toast'; t.textContent = m; document.body.appendChild(t); setTimeout(() => t.remove(), 2600); };
+            const MAX_DAYS = 90;
+            let balanceNow = <?php echo json_encode((float)$balance['current_balance']); ?>;
+            try { const m = sessionStorage.getItem('cfToast'); if (m) { sessionStorage.removeItem('cfToast'); toast(m); } } catch (e) { }
+
+            /* ---------------- balance and this month */
+            function refreshBalance() {
+                const card = document.querySelector('.cf-bal'); card.setAttribute('aria-busy', 'true'); card.classList.add('busy');
+                fetch('get_balance.php?_t=' + Date.now(), { cache: 'no-store' }).finally(() => { card.removeAttribute('aria-busy'); card.classList.remove('busy'); }).then(r => r.json()).then(res => {
                     if (!res.success) return;
-                    const b = res.balance;
-                    document.getElementById('currentBalanceDisplay').textContent = fmtMoney(b.current_balance);
-                    document.getElementById('totalEarningsDisplay').textContent = fmtMoney(b.total_earnings);
-                    document.getElementById('totalExpensesDisplay').textContent = fmtMoney(b.total_expenses);
-                    document.getElementById('quickBalanceHint').textContent = fmtMoney(b.current_balance);
-
-                    document.getElementById('currentBalanceDisplay')
-                        .classList.toggle('negative-balance', parseFloat(b.current_balance) < 0);
-                });
-        }
-
-        // =========================================================
-        //  Form submit — batch of rows
-        // =========================================================
-        document.getElementById('transactionForm').addEventListener('submit', function(e) {
-            e.preventDefault();
-
-            const form = e.target;
-            const btn = document.getElementById('submitTransactionBtn');
-            const msg = document.getElementById('formMessage');
-            msg.innerHTML = '';
-
-            const rows = form.querySelectorAll('.txn-row');
-            if (!rows.length) {
-                Swal.fire('No rows', 'Add at least one transaction.', 'warning');
-                return;
+                    const b = res.balance; balanceNow = parseFloat(b.current_balance) || 0;
+                    $id('currentBalanceDisplay').textContent = money(b.current_balance);
+                    $id('currentBalanceDisplay').classList.toggle('neg', balanceNow < 0);
+                    $id('totalEarningsDisplay').textContent = money(b.total_earnings);
+                    $id('totalExpensesDisplay').textContent = money(b.total_expenses);
+                    $id('quickBalanceHint').textContent = money(b.current_balance);
+                    checkRows();
+                }).catch(() => { });
+            }
+            function loadMonth() {
+                const t = today(), from = ymd(new Date(t.getFullYear(), t.getMonth(), 1));
+                fetch(`get_summary.php?from=${from}&to=${ymd(t)}&_t=${Date.now()}`, { cache: 'no-store' }).then(r => r.json()).then(res => {
+                    if (!res.success) throw 0;
+                    $id('mIn').textContent = money(res.totals.earnings); $id('mOut').textContent = money(res.totals.expenses);
+                    $id('mNet').textContent = money(res.totals.net);
+                    $id('mNet').style.color = res.totals.net < 0 ? 'var(--out)' : 'var(--in)';
+                }).catch(() => { ['mIn', 'mOut', 'mNet'].forEach(i => $id(i).textContent = '—'); })
+                  .finally(() => document.querySelectorAll('.cf-stat').forEach(c => c.removeAttribute('aria-busy')));
             }
 
-            // Check every row has the required basics
-            let invalid = null;
-            rows.forEach((r, i) => {
-                const amount = r.querySelector('[name$="[amount]"]').value;
-                const category = r.querySelector('[name$="[category_name]"]').value;
-                const date = r.querySelector('[name$="[transaction_date]"]').value;
-                if ((!amount || parseFloat(amount) <= 0) || !category || !date) {
-                    invalid = i + 1;
+            /* ---------------- entry rows */
+            let rowCounter = 0;
+            const rowsBox = $id('txnRows');
+            function filterCats(row) {
+                const type = row.querySelector('input[type=radio]:checked').value, sel = row.querySelector('select');
+                row.classList.toggle('earning', type === 'earning'); row.classList.toggle('expense', type === 'expense');
+                [...sel.options].forEach(o => { if (!o.value) return; const t = o.dataset.type || 'both'; const ok = t === 'both' || t === type; o.hidden = !ok; o.disabled = !ok; });
+                if (sel.selectedOptions[0] && sel.selectedOptions[0].disabled) sel.value = '';
+            }
+            function addRow(v = {}) {
+                const wrap = document.createElement('div');
+                wrap.innerHTML = $id('txnRowTemplate').innerHTML.replace(/__idx__/g, rowCounter++);
+                const row = wrap.firstElementChild;
+                if (v.type) row.querySelector(`input[value=${v.type}]`).checked = true;
+                row.querySelector('[name$="[transaction_date]"]').value = v.date || ymd(today());
+                row.querySelector('[name$="[transaction_date]"]').max = ymd(today());
+                rowsBox.appendChild(row); filterCats(row); updateRm(); checkRows();
+                return row;
+            }
+            function updateRm() { const rs = rowsBox.querySelectorAll('.cf-row'); rs.forEach(r => r.querySelector('.cf-rm').disabled = rs.length === 1); }
+            $id('addRowBtn').addEventListener('click', () => {
+                const last = rowsBox.lastElementChild;
+                const r = addRow({ type: last ? last.querySelector('input[type=radio]:checked').value : 'earning', date: last ? last.querySelector('[name$="[transaction_date]"]').value : '' });
+                r.querySelector('[name$="[amount]"]').focus();
+            });
+            rowsBox.addEventListener('click', (e) => { const b = e.target.closest('.cf-rm'); if (b && !b.disabled) { b.closest('.cf-row').remove(); updateRm(); checkRows(); } });
+            rowsBox.addEventListener('change', (e) => {
+                const row = e.target.closest('.cf-row'); if (!row) return;
+                if (e.target.type === 'radio') filterCats(row);
+                if (e.target.type === 'file') {
+                    const f = e.target.files[0], lab = e.target.closest('label.btn');
+                    if (f && !['application/pdf', 'image/jpeg', 'image/png'].includes(f.type)) { alert('Please use a PDF, JPG or PNG file.'); e.target.value = ''; }
+                    else if (f && f.size > 5 * 1048576) { alert('The receipt is larger than 5 MB.'); e.target.value = ''; }
+                    const ok = e.target.files[0];
+                    lab.classList.toggle('has', !!ok); lab.querySelector('span').textContent = ok ? ok.name : 'Receipt'; lab.title = ok ? ok.name : '';
                 }
+                row.classList.remove('bad'); checkRows();
             });
-            if (invalid !== null) {
-                Swal.fire({
-                    icon: 'warning',
-                    title: 'Incomplete row',
-                    text: 'Please fill amount, category, and date in row ' + invalid + '.'
-                });
-                return;
+            rowsBox.addEventListener('input', (e) => { const row = e.target.closest('.cf-row'); if (row) row.classList.remove('bad'); checkRows(); });
+            function totals() {
+                let i = 0, o = 0;
+                rowsBox.querySelectorAll('.cf-row').forEach(r => { const a = parseFloat(r.querySelector('[name$="[amount]"]').value) || 0; if (r.querySelector('input[type=radio]:checked').value === 'earning') i += a; else o += a; });
+                return { i, o };
             }
-
-            btn.disabled = true;
-            btn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>Saving...';
-
-            const fd = new FormData(form);
-
-            fetch('add_transaction.php', {
-                    method: 'POST',
-                    body: fd,
-                    cache: 'no-store'
-                })
-                .then(r => r.json())
-                .then(res => {
-                    if (!res.success) throw new Error(res.error || 'Failed');
-
-                    Swal.fire({
-                        icon: 'success',
-                        title: 'Saved',
-                        html: `<strong>${res.inserted}</strong> transaction(s) recorded successfully.`,
-                        timer: 1400,
-                        timerProgressBar: true,
-                        showConfirmButton: false
-                    }).then(() => {
-                        window.location.reload();
-                    });
-                })
-                .catch(err => {
-                    btn.disabled = false;
-                    btn.innerHTML = '<i class="bi bi-check-lg me-1"></i>Save all';
-                    Swal.fire({
-                        icon: 'error',
-                        title: 'Could not save',
-                        text: err.message || 'Something went wrong.',
-                        confirmButtonColor: '#1e3c72'
-                    });
-                });
-        });
-
-        // =========================================================
-        //  Filter buttons
-        // =========================================================
-        document.getElementById('applyFiltersBtn').addEventListener('click', () => {
-            state.page = 1;
-            loadTransactions();
-        });
-
-        document.getElementById('clearFiltersBtn').addEventListener('click', () => {
-            const fromEl = document.getElementById('fFrom');
-            const toEl = document.getElementById('fTo');
-
-            fromEl.value = '';
-            toEl.value = '';
-            ['min', 'max'].forEach(a => {
-                fromEl.removeAttribute(a);
-                toEl.removeAttribute(a);
-            });
-
-            document.getElementById('fCategory').value = '';
-            document.getElementById('fType').value = '';
-            document.getElementById('fSearch').value = '';
-            document.getElementById('dateFeedback').textContent = '';
-            document.getElementById('dateFeedback').classList.remove('error');
-            state.page = 1;
-            loadTransactions();
-        });
-
-        document.getElementById('fFrom').addEventListener('change', () => {
-            enforceDateWindow('from');
-            validateDateRange();
-        });
-        document.getElementById('fTo').addEventListener('change', () => {
-            enforceDateWindow('to');
-            validateDateRange();
-        });
-
-        document.getElementById('fSearch').addEventListener('keydown', e => {
-            if (e.key === 'Enter') {
+            function checkRows() {
+                const { i, o } = totals(), after = balanceNow + i - o, w = $id('cfWarn');
+                $id('cfTot').innerHTML = i || o ? `${i ? `In <b class="in">${money(i)}</b>` : ''}${i && o ? ' · ' : ''}${o ? `Out <b class="out">${money(o)}</b>` : ''} · balance after <b>${money(after)}</b>` : '';
+                if (after < 0) { w.className = 'cf-warn bad on'; w.innerHTML = `<i class="bi bi-exclamation-triangle me-1"></i>This would take the balance to <b>${money(after)}</b>. Money out cannot be more than the balance. Record the money that came in first, or lower the amount.`; }
+                else w.className = 'cf-warn';
+                return after >= 0;
+            }
+            $id('transactionForm').addEventListener('submit', (e) => {
                 e.preventDefault();
-                state.page = 1;
-                loadTransactions();
-            }
-        });
-
-        // =========================================================
-        //  Quick range chips
-        // =========================================================
-        function applyQuickRange(kind) {
-            const today = new Date();
-            today.setHours(0, 0, 0, 0);
-            let fromD, toD = today;
-
-            if (kind === 'last7') {
-                fromD = addDays(today, -6);
-            } else if (kind === 'thisMonth') {
-                fromD = new Date(today.getFullYear(), today.getMonth(), 1);
-            } else if (kind === 'last90') {
-                fromD = addDays(today, -89);
-            }
-
-            const fromEl = document.getElementById('fFrom');
-            const toEl = document.getElementById('fTo');
-
-            fromEl.value = dateToYmd(fromD);
-            toEl.value = dateToYmd(toD);
-
-            enforceDateWindow('from');
-            validateDateRange();
-
-            state.page = 1;
-            loadTransactions();
-        }
-
-        document.getElementById('quickLast7Btn').addEventListener('click', () => applyQuickRange('last7'));
-        document.getElementById('quickThisMonthBtn').addEventListener('click', () => applyQuickRange('thisMonth'));
-        document.getElementById('quickLast90Btn').addEventListener('click', () => applyQuickRange('last90'));
-
-        // =========================================================
-        //  Export
-        // =========================================================
-        document.getElementById('exportCsvBtn').addEventListener('click', () => {
-            const fromVal = document.getElementById('fFrom').value;
-            const toVal = document.getElementById('fTo').value;
-
-            if (!fromVal || !toVal) {
-                Swal.fire({
-                    icon: 'info',
-                    title: 'Pick a date range first',
-                    text: 'Please select both "From" and "To" dates before exporting.',
-                    confirmButtonColor: '#1e3c72'
+                const rows = [...rowsBox.querySelectorAll('.cf-row')];
+                let first = null;
+                rows.forEach(r => {
+                    const a = parseFloat(r.querySelector('[name$="[amount]"]').value), c = r.querySelector('select').value, d = r.querySelector('[name$="[transaction_date]"]').value;
+                    const bad = !(a > 0) || !c || !d; r.classList.toggle('bad', bad); if (bad && !first) first = r;
                 });
-                return;
-            }
-            if (!validateDateRange()) {
-                Swal.fire('Invalid date range', 'Please fix the date range before exporting.', 'warning');
-                return;
-            }
-
-            const params = new URLSearchParams({
-                from: fromVal,
-                to: toVal,
-                category: document.getElementById('fCategory').value,
-                type: document.getElementById('fType').value,
-                q: document.getElementById('fSearch').value.trim()
-            });
-            window.location.href = 'export_csv.php?' + params.toString();
-        });
-
-        // =========================================================
-        //  Details modal
-        // =========================================================
-        let chartTotals = null;
-        let chartCategories = null;
-        let detailsModalInstance = null;
-
-        document.getElementById('viewDetailsBtn').addEventListener('click', () => {
-            const fromVal = document.getElementById('fFrom').value;
-            const toVal = document.getElementById('fTo').value;
-
-            if (!fromVal || !toVal) {
-                Swal.fire({
-                    icon: 'info',
-                    title: 'No date range selected',
-                    html: 'The details view needs a date range.<br>Showing the <strong>last 90 days</strong> for you now.',
-                    confirmButtonColor: '#1e3c72'
-                }).then(() => {
-                    applyQuickRange('last90');
-                    setTimeout(openDetailsModal, 350);
-                });
-                return;
-            }
-            openDetailsModal();
-        });
-
-        function openDetailsModal() {
-            const fromVal = document.getElementById('fFrom').value;
-            const toVal = document.getElementById('fTo').value;
-
-            document.getElementById('detailsRangeInfo').innerHTML =
-                '<span class="spinner-border spinner-border-sm me-2"></span>Loading summary…';
-            document.getElementById('detTotalEarnings').textContent = '₹0.00';
-            document.getElementById('detTotalExpenses').textContent = '₹0.00';
-            document.getElementById('detNetBalance').textContent = '₹0.00';
-            document.getElementById('detEarningTable').innerHTML =
-                '<tr><td colspan="2" class="text-center text-muted small">Loading…</td></tr>';
-            document.getElementById('detExpenseTable').innerHTML =
-                '<tr><td colspan="2" class="text-center text-muted small">Loading…</td></tr>';
-
-            if (chartTotals) {
-                chartTotals.destroy();
-                chartTotals = null;
-            }
-            if (chartCategories) {
-                chartCategories.destroy();
-                chartCategories = null;
-            }
-
-            if (!detailsModalInstance) {
-                detailsModalInstance = new bootstrap.Modal(document.getElementById('detailsModal'));
-            }
-            detailsModalInstance.show();
-
-            const params = new URLSearchParams({
-                from: fromVal,
-                to: toVal,
-                category: document.getElementById('fCategory').value,
-                type: document.getElementById('fType').value,
-                q: document.getElementById('fSearch').value.trim(),
-                _t: Date.now()
+                if (first) { const w = $id('cfWarn'); w.className = 'cf-warn bad on'; w.innerHTML = '<i class="bi bi-exclamation-circle me-1"></i>Please fill in the amount, category and date on the highlighted line' + (rowsBox.querySelectorAll('.cf-row.bad').length > 1 ? 's' : '') + '.'; first.querySelector('input,select').focus(); return; }
+                if (!checkRows()) return;
+                const btn = $id('submitTransactionBtn');
+                btn.disabled = true; btn.innerHTML = '<span class="spinner-border spinner-border-sm me-2"></span>Saving…';
+                fetch('add_transaction.php', { method: 'POST', body: new FormData(e.target), cache: 'no-store' })
+                    .then(r => r.json())
+                    .then(res => {
+                        if (!res.success) throw new Error(res.error || 'Could not save.');
+                        try { sessionStorage.setItem('cfToast', `${res.inserted} entr${res.inserted === 1 ? 'y' : 'ies'} saved.`); } catch (er) { }
+                        location.reload();
+                    })
+                    .catch(err => { btn.disabled = false; btn.innerHTML = '<i class="bi bi-check-lg me-1"></i>Save'; const w = $id('cfWarn'); w.className = 'cf-warn bad on'; w.innerHTML = '<i class="bi bi-x-circle me-1"></i>' + esc(err.message || 'Could not save.'); });
             });
 
-            fetch('get_summary.php?' + params.toString(), {
-                    cache: 'no-store'
-                })
-                .then(r => r.json())
-                .then(res => {
-                    if (!res.success) throw new Error(res.error || 'Failed to load summary');
-                    renderDetails(res);
-                })
-                .catch(err => {
-                    document.getElementById('detailsRangeInfo').innerHTML =
-                        `<span class="text-danger">${escapeHtml(err.message)}</span>`;
-                });
-        }
-
-        function renderDetails(res) {
-            const t = res.totals;
-            const cats = res.categories;
-
-            document.getElementById('detailsRangeInfo').innerHTML =
-                `<i class="bi bi-calendar-range me-1"></i>${escapeHtml(res.meta.from)} → ${escapeHtml(res.meta.to)}` +
-                ` &nbsp;<span class="badge bg-light text-dark">${res.meta.days} day${res.meta.days > 1 ? 's' : ''}</span>`;
-
-            document.getElementById('detTotalEarnings').textContent = fmtMoney(t.earnings);
-            document.getElementById('detTotalExpenses').textContent = fmtMoney(t.expenses);
-            const netEl = document.getElementById('detNetBalance');
-            netEl.textContent = fmtMoney(t.net);
-            netEl.classList.remove('text-success', 'text-danger');
-            netEl.classList.add(t.net >= 0 ? 'text-success' : 'text-danger');
-
-            const earnBody = document.getElementById('detEarningTable');
-            if (cats.earnings.length) {
-                earnBody.innerHTML = cats.earnings.map(r =>
-                        `<tr><td>${escapeHtml(r.category)}</td><td class="text-end">${fmtMoney(r.total)}</td></tr>`
-                    ).join('') +
-                    `<tr class="fw-semibold border-top">
-                <td>Total</td><td class="text-end">${fmtMoney(t.earnings)}</td>
-            </tr>`;
-            } else {
-                earnBody.innerHTML =
-                    '<tr><td colspan="2" class="text-muted small">No earnings in this range.</td></tr>';
+            /* ---------------- history */
+            const st = { from: '', to: '', type: '', category: '', q: '', page: 1, pageSize: 15, period: 'all' };
+            function setPeriod(p) {
+                st.period = p; const t = today();
+                if (p === 'all') { st.from = ''; st.to = ''; }
+                else if (p === 'month') { st.from = ymd(new Date(t.getFullYear(), t.getMonth(), 1)); st.to = ymd(t); }
+                else if (p === 'lastmonth') { st.from = ymd(new Date(t.getFullYear(), t.getMonth() - 1, 1)); st.to = ymd(new Date(t.getFullYear(), t.getMonth(), 0)); }
+                else if (p === '7' || p === '90') { st.from = ymd(addDays(t, -(+p - 1))); st.to = ymd(t); }
+                else if (p === 'custom') { st.from = $id('fFrom').value || ymd(addDays(t, -29)); st.to = $id('fTo').value || ymd(t); }
+                $id('fFrom').value = st.from; $id('fTo').value = st.to;
+                document.querySelectorAll('#cfPeriods .cf-chip').forEach(b => b.classList.toggle('on', b.dataset.p === p));
+                $id('cfCustom').classList.toggle('on', p === 'custom');
             }
-
-            const expBody = document.getElementById('detExpenseTable');
-            if (cats.expenses.length) {
-                expBody.innerHTML = cats.expenses.map(r =>
-                        `<tr><td>${escapeHtml(r.category)}</td><td class="text-end">${fmtMoney(r.total)}</td></tr>`
-                    ).join('') +
-                    `<tr class="fw-semibold border-top">
-                <td>Total</td><td class="text-end">${fmtMoney(t.expenses)}</td>
-            </tr>`;
-            } else {
-                expBody.innerHTML =
-                    '<tr><td colspan="2" class="text-muted small">No expenses in this range.</td></tr>';
+            function rangeOk() {
+                const fb = $id('dateFeedback'); fb.classList.remove('err'); fb.textContent = '';
+                if (!st.from || !st.to) return true;
+                const days = Math.round((new Date(st.to) - new Date(st.from)) / 86400000) + 1;
+                if (days < 1) { fb.classList.add('err'); fb.textContent = 'The start date must be before the end date.'; return false; }
+                if (days > MAX_DAYS) { fb.classList.add('err'); fb.textContent = `Pick ${MAX_DAYS} days or fewer.`; return false; }
+                if (st.period === 'custom') fb.textContent = `${days} day${days > 1 ? 's' : ''}`;
+                return true;
             }
-
-            // Chart 1 — totals bar
-            const ctxTotals = document.getElementById('chartTotals').getContext('2d');
-            chartTotals = new Chart(ctxTotals, {
-                type: 'bar',
-                data: {
-                    labels: ['Earnings', 'Expenses'],
-                    datasets: [{
-                        data: [t.earnings, t.expenses],
-                        backgroundColor: ['#10b981', '#ef4444'],
-                        borderRadius: 8,
-                        barThickness: 60
-                    }]
-                },
-                options: {
-                    responsive: true,
-                    plugins: {
-                        legend: {
-                            display: false
-                        }
-                    },
-                    scales: {
-                        y: {
-                            beginAtZero: true,
-                            ticks: {
-                                callback: v => '₹' + Number(v).toLocaleString('en-IN')
-                            }
-                        }
-                    }
-                }
+            const params = (extra = {}) => new URLSearchParams(Object.assign({ from: st.from, to: st.to, category: st.category, type: st.type, q: st.q }, extra));
+            let seq = 0;
+            function load() {
+                if (!rangeOk()) { $id('tableBody').innerHTML = ''; $id('cfSum').hidden = true; return; }
+                const my = ++seq;
+                $id('tableBody').innerHTML = Array.from({ length: 5 }, () => '<tr class="cf-skel"><td colspan="5"><span></span></td></tr>').join('');
+                fetch('get_transactions.php?' + params({ page: st.page, page_size: st.pageSize, _t: Date.now() }), { cache: 'no-store' })
+                    .then(r => r.json()).then(res => { if (my !== seq) return; if (!res.success) throw new Error(res.error || 'Could not load.'); table(res.data || []); pages(res.pagination); })
+                    .catch(err => { if (my === seq) $id('tableBody').innerHTML = `<tr><td colspan="5"><div class="cf-empty"><i class="bi bi-exclamation-circle"></i>${esc(err.message)}</div></td></tr>`; });
+                summary(my);
+            }
+            function table(rows) {
+                if (!rows.length) { $id('tableBody').innerHTML = `<tr><td colspan="5"><div class="cf-empty"><i class="bi bi-inbox"></i>No entries ${st.from ? 'in this period' : 'yet'}${st.q || st.type || st.category ? ' for these filters' : ''}.</div></td></tr>`; return; }
+                $id('tableBody').innerHTML = rows.map(t => {
+                    const isIn = t.type === 'earning';
+                    return `<tr>
+                        <td class="d" style="white-space:nowrap">${esc(fmtDate(t.transaction_date))}</td>
+                        <td><div class="cf-what"><span class="cf-dot ${isIn ? 'in' : 'out'}"><i class="bi ${isIn ? 'bi-arrow-down-left' : 'bi-arrow-up-right'}"></i></span>
+                            <div><b>${esc(t.category_name || 'No category')}</b><span>${esc(t.notes || '')}<span class="d-sm-none">${t.notes ? ' · ' : ''}${esc(fmtDate(t.transaction_date))}</span></span></div></div></td>
+                        <td class="r ${t.receipt_drive_url ? '' : 'none'}">${t.receipt_drive_url ? `<a class="cf-rcpt" href="${esc(t.receipt_drive_url)}" target="_blank" rel="noopener"><i class="bi bi-paperclip"></i> Receipt</a>` : '<span class="cf-sub">—</span>'}</td>
+                        <td class="by"><b>${esc(t.created_by_name || t.created_by || '—')}</b>${esc(fmtWhen(t.created_at))}</td>
+                        <td class="amt ${isIn ? 'in' : 'out'}">${isIn ? '+' : '−'} ${money(t.amount)}</td></tr>`;
+                }).join('');
+            }
+            function pages(pg) {
+                const box = $id('pagination'); box.innerHTML = '';
+                if (!pg) { $id('pageInfo').textContent = ''; return; }
+                const { page, page_size, total, total_pages } = pg;
+                $id('rowCountInfo').textContent = total ? `${total} entr${total === 1 ? 'y' : 'ies'}` : '';
+                $id('pageInfo').textContent = total ? `${(page - 1) * page_size + 1}–${Math.min(page * page_size, total)} of ${total}` : '';
+                if (total_pages <= 1) return;
+                const btn = (label, p, dis, on) => `<button type="button" data-page="${p}" ${dis ? 'disabled' : ''} class="${on ? 'on' : ''}">${label}</button>`;
+                let s = Math.max(1, page - 2), e = Math.min(total_pages, s + 4); s = Math.max(1, e - 4);
+                let html = btn('<i class="bi bi-chevron-left"></i>', page - 1, page === 1);
+                for (let p = s; p <= e; p++) html += btn(p, p, false, p === page);
+                box.innerHTML = html + btn('<i class="bi bi-chevron-right"></i>', page + 1, page === total_pages);
+            }
+            $id('pagination').addEventListener('click', (e) => { const b = e.target.closest('[data-page]'); if (b && !b.disabled) { st.page = +b.dataset.page; load(); } });
+            function summary(my) {
+                const box = $id('cfSum');
+                if (!st.from || !st.to) { box.hidden = true; return; }
+                box.classList.add('loading'); box.hidden = false;
+                box.innerHTML = '<span class="cf-load"></span><span class="cf-load"></span><span class="cf-load"></span><span class="cf-load"></span>';
+                fetch('get_summary.php?' + params({ _t: Date.now() }), { cache: 'no-store' }).then(r => r.json()).then(res => {
+                    if (my !== seq) return;
+                    if (!res.success) { box.classList.remove('loading'); box.hidden = true; return; }
+                    const bars = (list, total, color) => list.length ? list.map(c => `<div class="cf-bar"><span class="t" title="${esc(c.category)}">${esc(c.category)}</span><span class="v">${money(c.total)}</span><span class="track"><i style="width:${total ? Math.max(2, c.total / total * 100) : 0}%;background:${color}"></i></span></div>`).join('') : '<div class="cf-sub">Nothing in this period.</div>';
+                    const t = res.totals;
+                    box.innerHTML = `
+                        <div><h3 class="in"><span><i class="bi bi-arrow-down-left me-1"></i>Money in</span><span>${money(t.earnings)}</span></h3>${bars(res.categories.earnings, t.earnings, 'var(--in)')}</div>
+                        <div><h3 class="out"><span><i class="bi bi-arrow-up-right me-1"></i>Money out</span><span>${money(t.expenses)}</span></h3>${bars(res.categories.expenses, t.expenses, 'var(--out)')}</div>
+                        <div class="net"><span>${esc(fmtDate(res.meta.from))} – ${esc(fmtDate(res.meta.to))} · ${res.meta.days} day${res.meta.days > 1 ? 's' : ''}</span><span class="ms-auto">Net <b class="${t.net < 0 ? 'out' : 'in'}">${t.net < 0 ? '−' : '+'} ${money(Math.abs(t.net))}</b></span></div>`;
+                    box.classList.remove('loading'); box.hidden = false;
+                }).catch(() => { box.classList.remove('loading'); box.hidden = true; });
+            }
+            $id('cfPeriods').addEventListener('click', (e) => { const b = e.target.closest('[data-p]'); if (!b) return; setPeriod(b.dataset.p); st.page = 1; load(); });
+            ['fFrom', 'fTo'].forEach(i => $id(i).addEventListener('change', () => { st.from = $id('fFrom').value; st.to = $id('fTo').value; st.page = 1; load(); }));
+            $id('fType').addEventListener('click', (e) => {
+                const b = e.target.closest('[data-type]'); if (!b) return;
+                st.type = b.dataset.type; document.querySelectorAll('#fType button').forEach(x => x.classList.toggle('on', x === b));
+                [...$id('fCategory').options].forEach(o => { if (!o.value) return; const t = o.dataset.type || 'both'; o.hidden = !!st.type && t !== 'both' && t !== st.type; });
+                if ($id('fCategory').selectedOptions[0]?.hidden) { $id('fCategory').value = ''; st.category = ''; }
+                st.page = 1; load();
+            });
+            $id('fCategory').addEventListener('change', (e) => { st.category = e.target.value; st.page = 1; load(); });
+            let typing; $id('fSearch').addEventListener('input', (e) => { clearTimeout(typing); typing = setTimeout(() => { st.q = e.target.value.trim(); st.page = 1; load(); }, 350); });
+            $id('exportCsvBtn').addEventListener('click', () => {
+                if (!st.from || !st.to) { setPeriod('month'); st.page = 1; load(); toast('Exports need a period of up to 90 days. Showing this month; press Export again to download it.'); return; }
+                if (!rangeOk()) return;
+                location.href = 'export_csv.php?' + params();
             });
 
-            // Chart 2 — category doughnut
-            const labels = [
-                ...cats.earnings.map(r => 'Earning · ' + r.category),
-                ...cats.expenses.map(r => 'Expense · ' + r.category)
-            ];
-            const values = [
-                ...cats.earnings.map(r => parseFloat(r.total)),
-                ...cats.expenses.map(r => parseFloat(r.total))
-            ];
-            const colors = [
-                ...cats.earnings.map((_, i) => `hsl(${150 + i * 20}, 65%, ${55 - i * 3}%)`),
-                ...cats.expenses.map((_, i) => `hsl(${0 + i * 20}, 70%, ${60 - i * 3}%)`)
-            ];
-
-            const ctxCat = document.getElementById('chartCategories').getContext('2d');
-            chartCategories = new Chart(ctxCat, {
-                type: 'doughnut',
-                data: {
-                    labels: labels.length ? labels : ['No data'],
-                    datasets: [{
-                        data: values.length ? values : [1],
-                        backgroundColor: colors.length ? colors : ['#e5e7eb'],
-                        borderWidth: 2,
-                        borderColor: '#fff'
-                    }]
-                },
-                options: {
-                    responsive: true,
-                    cutout: '60%',
-                    plugins: {
-                        legend: {
-                            position: 'bottom',
-                            labels: {
-                                boxWidth: 10,
-                                font: {
-                                    size: 11
-                                }
-                            }
-                        },
-                        tooltip: {
-                            callbacks: {
-                                label: ctx => {
-                                    if (!values.length) return 'No data';
-                                    return ctx.label + ': ₹' + Number(ctx.raw).toLocaleString('en-IN');
-                                }
-                            }
-                        }
-                    }
-                }
-            });
-        }
-
-        // =========================================================
-        //  Init
-        // =========================================================
-        document.addEventListener('DOMContentLoaded', () => {
-            // Seed the first transaction row with today's date
-            addTransactionRow({
-                transaction_date: new Date().toISOString().slice(0, 10)
-            });
-
-            const todayYmd = dateToYmd(new Date());
-            document.getElementById('fFrom').max = todayYmd;
-            document.getElementById('fTo').max = todayYmd;
-
-            loadTransactions();
-            refreshBalance();
-
-            <?php if ($flashSuccess): ?>
-                Swal.fire({
-                    icon: 'success',
-                    title: 'Transaction recorded',
-                    text: <?php echo json_encode($flashSuccess); ?>,
-                    timer: 1600,
-                    timerProgressBar: true,
-                    showConfirmButton: false
-                });
-            <?php endif; ?>
-
-            <?php if ($flashError): ?>
-                Swal.fire({
-                    icon: 'error',
-                    title: 'Could not record',
-                    text: <?php echo json_encode($flashError); ?>,
-                    confirmButtonColor: '#1e3c72'
-                });
-            <?php endif; ?>
-        });
+            addRow();
+            refreshBalance(); loadMonth(); setPeriod('all'); load();
+            <?php if ($flashSuccess): ?>toast(<?php echo json_encode($flashSuccess); ?>);<?php endif; ?>
+            <?php if ($flashError): ?>alert(<?php echo json_encode($flashError); ?>);<?php endif; ?>
+        })();
     </script>
 </body>
 

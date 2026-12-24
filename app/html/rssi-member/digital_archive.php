@@ -4,6 +4,7 @@ require_once __DIR__ . "/../../bootstrap.php";
 include("../../util/login_util.php");
 include("../../util/drive.php");
 include("../../util/email.php");
+require_once __DIR__ . "/doc_archive_util.php";
 
 if (!isLoggedIn("aid")) {
     $_SESSION["login_redirect"] = $_SERVER["PHP_SELF"];
@@ -13,273 +14,117 @@ if (!isLoggedIn("aid")) {
 }
 
 validation();
-// if ($role == 'Admin') {
-//     $id = isset($_GET['get_aid']) ? strtoupper($_GET['get_aid']) : '';
-// }
-$uploadedfor = !empty($id) ? $id : $associatenumber ?? '';
 
-$selectMemberQuery = "SELECT fullname,eduq,applicationnumber,email FROM rssimyaccount_members WHERE associatenumber = '$uploadedfor'";
-$memberResult = pg_query($con, $selectMemberQuery);
+/*
+ * My documents. Rules are in doc_archive_util.php:
+ *   one-time documents (marksheets, PAN, Aadhaar, offer letter) lock by themselves once approved;
+ *   certificates, previous employment and other documents can be added any time, and every upload is kept.
+ */
+$h = fn($v) => htmlspecialchars((string)($v ?? ''), ENT_QUOTES, 'UTF-8');
+$uploadedfor = (string)($associatenumber ?? '');
+$m = pg_query_params($con, "SELECT fullname, eduq, applicationnumber, email FROM rssimyaccount_members WHERE associatenumber = $1", [$uploadedfor]);
+$member = $m ? (pg_fetch_assoc($m) ?: []) : [];
+$datafor = $member['fullname'] ?? '';
+$applicationnumber = (string)($member['applicationnumber'] ?? '');
+$required = da_required($member['eduq'] ?? '');
 
-if ($memberResult && pg_num_rows($memberResult) > 0) {
-    // Fetch $datafor from rssimyaccount_members table
-    $memberData = pg_fetch_assoc($memberResult);
-    $datafor = $memberData['fullname'];
-    $eduq = $memberData['eduq'];
-    $applicationnumber = $memberData['applicationnumber'];
-    $uploadedfor_email = $memberData['email'];
-}
-
-
-// if (isset($_POST['form-type']) && $_POST['form-type'] === "archive") {
-//     // Sanitize and validate user inputs
-
-//     // Define uploaded files
-//     $uploadedFiles = [
-//         'highschool' => $_FILES['highschool'] ?? null,
-//         'intermediate' => $_FILES['intermediate'] ?? null,
-//         'graduation' => $_FILES['graduation'] ?? null,
-//         'post_graduation' => $_FILES['post_graduation'] ?? null,
-//         'additional_certificate' => $_FILES['additional_certificate'] ?? null,
-//         'pan_card' => $_FILES['pan_card'] ?? null,
-//         'aadhar_card' => $_FILES['aadhar_card'] ?? null,
-//         'offer_letter' => $_FILES['offer_letter'] ?? null,
-//         'previous_employment_information' => $_FILES['previous_employment_information'] ?? null,
-//         'additional_doc' => $_FILES['additional_doc'] ?? null,
-//     ];
-
-//     // Get other form data
-//     $uploadedfor = !empty($id) ? $id : $associatenumber ?? '';
-//     $uploadedby = $associatenumber ?? ''; // Make sure you have the $associatenumber variable defined somewhere
-//     $now = date('Y-m-d H:i:s');
-//     $transaction_id = time();
-
-//     // Insert uploaded files into archive table
-//     foreach ($uploadedFiles as $inputName => $uploadedFile) {
-//         if (!empty($uploadedFile['name'])) {
-//             $filename = $uploadedfor . "_" . $inputName . "_" . time();
-//             $parent = '1S6uLPt5G7hX4Iacgzx73gqdXsO-uKA4R';
-//             $doclink = uploadeToDrive($uploadedFile, $parent, $filename);
-
-//             if ($doclink !== null) {
-//                 // Determine the certificate name based on the input name
-//                 if ($inputName === 'additional_certificate') {
-//                     $certificateName = $_POST['additional_certificate_name'] ?? null;
-//                 } elseif ($inputName === 'additional_doc') {
-//                     $certificateName = $_POST['additional_doc_name'] ?? null;
-//                 } else {
-//                     $certificateName = null;
-//                 }
-
-//                 $insertQuery = "INSERT INTO archive (file_name, file_path, uploaded_for, uploaded_by, uploaded_on, transaction_id, certificate_name)
-//                                 VALUES ($1, $2, $3, $4, $5, $6, $7)";
-//                 $result = pg_query_params($con, $insertQuery, array($inputName, $doclink, $uploadedfor, $uploadedby, $now, $transaction_id, $certificateName));
-//                 $cmdtuples = pg_affected_rows($result);
-//                 if ($result) {
-//                     // Handle insert error
-//                     // Send email notification if the query is successful
-//                     if (!empty($uploadedfor_email)) {
-//                         sendEmail("doc_upload", [
-//                             "doc_id" => $transaction_id,
-//                             "file_name" => $inputName,
-//                             "now" => date("d/m/Y g:i a", strtotime($now)),
-//                         ], $uploadedfor_email);
-//                     }
-//                 }
-//             }
-//         }
-//     }
-// }
-
-if (isset($_POST['form-type']) && $_POST['form-type'] === "archive") {
-    // Sanitize and validate user inputs
-
-    // Define uploaded files
-    $uploadedFiles = [
-        'highschool' => $_FILES['highschool'] ?? null,
-        'intermediate' => $_FILES['intermediate'] ?? null,
-        'graduation' => $_FILES['graduation'] ?? null,
-        'post_graduation' => $_FILES['post_graduation'] ?? null,
-        'additional_certificate' => $_FILES['additional_certificate'] ?? null,
-        'pan_card' => $_FILES['pan_card'] ?? null,
-        'aadhar_card' => $_FILES['aadhar_card'] ?? null,
-        'offer_letter' => $_FILES['offer_letter'] ?? null,
-        'previous_employment_information' => $_FILES['previous_employment_information'] ?? null,
-        'additional_doc' => $_FILES['additional_doc'] ?? null,
-    ];
-
-    // Get other form data
-    $uploadedfor = !empty($id) ? $id : $associatenumber ?? '';
-    $uploadedby = $associatenumber ?? ''; // Make sure you have the $associatenumber variable defined somewhere
+/* ------------------------------------------------------------------ upload */
+if (($_POST['form-type'] ?? '') === 'archive') {
+    $ajax = (($_SERVER['HTTP_X_REQUESTED_WITH'] ?? '') === 'fetch');
+    $groups = da_group(da_rows($con, $uploadedfor, $applicationnumber));
     $now = date('Y-m-d H:i:s');
-    $transaction_id = time();
+    $transaction_id = (string)time();
+    $done = [];
+    $problems = [];
+    $finfo = new finfo(FILEINFO_MIME_TYPE);
 
-    // Initialize an array to store uploaded file details
-    $uploadedFilesData = [];
-
-    // Insert uploaded files into archive table
-    foreach ($uploadedFiles as $inputName => $uploadedFile) {
-        if (!empty($uploadedFile['name'])) {
-            $filename = $uploadedfor . "_" . $inputName . "_" . time();
-            $parent = '1S6uLPt5G7hX4Iacgzx73gqdXsO-uKA4R';
-            $doclink = uploadeToDrive($uploadedFile, $parent, $filename);
-
-            if ($doclink !== null) {
-                // Determine the certificate name based on the input name
-                if ($inputName === 'additional_certificate') {
-                    $certificateName = $_POST['additional_certificate_name'] ?? null;
-                } elseif ($inputName === 'additional_doc') {
-                    $certificateName = $_POST['additional_doc_name'] ?? null;
-                } else {
-                    $certificateName = null;
-                }
-
-                // Insert query with RETURNING clause to fetch the doc_id
-                $insertQuery = "INSERT INTO archive (file_name, file_path, uploaded_for, uploaded_by, uploaded_on, transaction_id, certificate_name)
-            VALUES ($1, $2, $3, $4, $5, $6, $7)
-            RETURNING doc_id"; // Add RETURNING clause
-                $result = pg_query_params($con, $insertQuery, array($inputName, $doclink, $uploadedfor, $uploadedby, $now, $transaction_id, $certificateName));
-                $cmdtuples = pg_affected_rows($result);
-
-                if ($result) {
-                    // Fetch the returned doc_id
-                    $row = pg_fetch_assoc($result);
-                    $doc_id = $row['doc_id'];
-                    // Add uploaded file details to the array
-                    $uploadedFilesData[] = [
-                        "file_name" => $inputName,
-                        "transaction_id" => $transaction_id,
-                        "uploaded_on" => date("d/m/Y g:i a", strtotime($now)),
-                        "doc_id" => $doc_id, // Add the returned doc_id
-                    ];
-                }
-            }
+    // what was sent: one file per one-time document, and any number of new rows for the others
+    $jobs = [];
+    foreach (DA_TYPES as $key => $t) {
+        if ($t[1] === 'once' && !empty($_FILES['f_' . $key]['name'])) $jobs[] = [$key, $_FILES['f_' . $key], null];
+    }
+    $mf = $_FILES['m_file'] ?? null;
+    if ($mf && is_array($mf['name'])) {
+        foreach ($mf['name'] as $i => $n) {
+            if ($n === '' || $n === null) continue;
+            $file = ['name' => $n, 'type' => $mf['type'][$i], 'tmp_name' => $mf['tmp_name'][$i], 'error' => $mf['error'][$i], 'size' => $mf['size'][$i]];
+            $jobs[] = [(string)($_POST['m_type'][$i] ?? ''), $file, trim((string)($_POST['m_name'][$i] ?? ''))];
         }
     }
 
-    // Generate the HTML table for uploaded files
-    $uploadedFilesTable = '<table border="1" cellpadding="5" cellspacing="0" style="width: 100%; border-collapse: collapse;">';
-    $uploadedFilesTable .= '<thead><tr><th>File Name</th><th>Transaction ID</th><th>Uploaded On</th><th>Document ID</th></tr></thead>';
-    $uploadedFilesTable .= '<tbody>';
-    foreach ($uploadedFilesData as $file) {
-        $uploadedFilesTable .= '<tr>';
-        $uploadedFilesTable .= '<td>' . htmlspecialchars($file['file_name']) . '</td>';
-        $uploadedFilesTable .= '<td>' . htmlspecialchars($file['transaction_id']) . '</td>';
-        $uploadedFilesTable .= '<td>' . htmlspecialchars($file['uploaded_on']) . '</td>';
-        $uploadedFilesTable .= '<td>' . htmlspecialchars($file['doc_id']) . '</td>';
-        $uploadedFilesTable .= '</tr>';
+    foreach ($jobs as [$key, $file, $name]) {
+        $type = DA_TYPES[$key] ?? null;
+        $label = $type ? $type[0] : 'Document';
+        if (!$type) { $problems[] = 'Unknown document type.'; continue; }
+        if ($type[1] === 'once' && da_locked($groups[$key]['latest'] ?? null)) { $problems[] = "$label is already approved. Ask HR if it has to be changed."; continue; }
+        if ($type[1] === 'many') {
+            if ($key === 'additional_doc' && !isset(DA_OTHER_TYPES[$name])) { $problems[] = "Please choose what kind of document \"{$file['name']}\" is."; continue; }
+            if ($key !== 'additional_doc' && $name === '') { $problems[] = "Please give a name for \"{$file['name']}\"."; continue; }
+            $name = mb_substr($name, 0, 120);
+        }
+        if ($file['error'] !== UPLOAD_ERR_OK) { $problems[] = "\"{$file['name']}\" did not arrive. It may be too large."; continue; }
+        if ($file['size'] > DA_MAX_MB * 1024 * 1024) { $problems[] = "\"{$file['name']}\" is larger than " . DA_MAX_MB . " MB."; continue; }
+        $mime = $finfo->file($file['tmp_name']);
+        if (!isset(DA_FILE_TYPES[$mime])) { $problems[] = "\"{$file['name']}\" is not a PDF or photo (JPG, PNG, WebP)."; continue; }
+        try {
+            $link = uploadeToDrive(['name' => $file['name'], 'type' => $mime, 'tmp_name' => $file['tmp_name']], '1S6uLPt5G7hX4Iacgzx73gqdXsO-uKA4R', $uploadedfor . "_" . $key . "_" . time() . "_" . count($done));
+        } catch (Throwable $e) {
+            error_log('[digital_archive] ' . $e->getMessage());
+            $link = null;
+        }
+        if (!$link) { $problems[] = "\"{$file['name']}\" could not be saved to Google Drive. Please try again."; continue; }
+        $r = pg_query_params($con, "INSERT INTO archive (file_name, file_path, uploaded_for, uploaded_by, uploaded_on, transaction_id, certificate_name)
+            VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING doc_id", [$key, $link, $uploadedfor, $uploadedfor, $now, $transaction_id, $name ?: null]);
+        if (!$r) { $problems[] = "\"{$file['name']}\" could not be recorded. Please try again."; continue; }
+        $done[] = ['title' => da_title(['file_name' => $key, 'certificate_name' => $name]), 'doc_id' => pg_fetch_result($r, 0, 0)];
     }
-    $uploadedFilesTable .= '</tbody></table>';
 
-    // Send a single email with all uploaded file details
-    if (!empty($uploadedfor_email) && !empty($uploadedFilesData)) {
+    if ($done && !empty($member['email'])) {
+        $rowsHtml = '';
+        foreach ($done as $d) $rowsHtml .= '<tr><td>' . $h($d['title']) . '</td><td>' . $h($transaction_id) . '</td><td>' . date('d/m/Y g:i a', strtotime($now)) . '</td><td>' . $h($d['doc_id']) . '</td></tr>';
         sendEmail("doc_upload", [
             "datafor" => $datafor,
-            "uploaded_files" => $uploadedFilesTable, // Pass the generated HTML table
-        ], $uploadedfor_email);
+            "uploaded_files" => '<table border="1" cellpadding="5" cellspacing="0" style="width:100%;border-collapse:collapse"><thead><tr><th>Document</th><th>Transaction ID</th><th>Uploaded on</th><th>Document ID</th></tr></thead><tbody>' . $rowsHtml . '</tbody></table>',
+        ], $member['email']);
     }
+    $_SESSION['da_flash'] = ['done' => array_column($done, 'title'), 'problems' => $problems];
+    if ($ajax) {
+        header('Content-Type: application/json');
+        echo json_encode(['success' => (bool)$done || !$problems, 'done' => count($done), 'problems' => $problems]);
+        exit;
+    }
+    header('Location: digital_archive.php');
+    exit;
 }
+$flash = $_SESSION['da_flash'] ?? null;
+unset($_SESSION['da_flash']);
 
-// Map file names to their corresponding actual names
-$fileNamesMapping = array(
-    "aadhar_card" => "Aadhar Card",
-    "additional_certificate" => "Additional Certificate",
-    "additional_doc" => "Additional Document",
-    "graduation" => "Graduation",
-    "highschool" => "High School",
-    "intermediate" => "Intermediate",
-    "offer_letter" => "Offer Letter",
-    "pan_card" => "PAN Card",
-    "post_graduation" => "Post Graduation",
-    "previous_employment_information" => "Previous employment information"
-);
-// Construct SQL Query
-$selectLatestQuery = "";
-foreach ($fileNamesMapping as $dbName => $humanName) {
-    $selectLatestQuery .= "(SELECT ";
-    if ($dbName === 'additional_certificate' || $dbName === 'previous_employment_information') {
-        $selectLatestQuery .= "file_name, file_path, uploaded_by, uploaded_on, transaction_id, verification_status, field_status,certificate_name,remarks,reviewed_by,reviewed_on ";
-    } else {
-        $selectLatestQuery .= "DISTINCT ON (file_name) file_name, file_path, uploaded_by, uploaded_on, transaction_id, verification_status, field_status,certificate_name,remarks,reviewed_by,reviewed_on ";
-    }
-    $selectLatestQuery .= "FROM archive WHERE (uploaded_for = '$uploadedfor' OR uploaded_for = '$applicationnumber') AND file_name = '$dbName' ";
-    if (!($dbName === 'additional_certificate' || $dbName === 'previous_employment_information')) {
-        $selectLatestQuery .= "ORDER BY file_name, uploaded_on DESC ";
-    } else {
-        $selectLatestQuery .= "ORDER BY uploaded_on DESC ";
-    }
-    $selectLatestQuery .= ")";
-    if ($dbName !== array_key_last($fileNamesMapping)) {
-        $selectLatestQuery .= " UNION ALL ";
-    }
+/* ------------------------------------------------------------------ what this person has */
+$groups = da_group(da_rows($con, $uploadedfor, $applicationnumber));
+$reqDone = 0;
+$reqNeeded = [];
+foreach ($required as $k) {
+    $st = $groups[$k]['latest'] ? da_row_state($groups[$k]['latest']) : 'missing';
+    if ($st === 'approved') $reqDone++;
+    elseif ($st !== 'pending') $reqNeeded[] = DA_TYPES[$k][0];
 }
-
-// Execute Query
-$result = pg_query($con, $selectLatestQuery);
-
-// Initialize $latestSubmission as an empty array
-$latestSubmission = array();
-
-// Check for query result
-if ($result) {
-    // Fetch Data
-    while ($row = pg_fetch_assoc($result)) {
-        // Process each row of data
-        $latestSubmission[] = array(
-            'file_path' => $row['file_path'],
-            'uploaded_by' => $row['uploaded_by'],
-            'uploaded_on' => $row['uploaded_on'],
-            'transaction_id' => $row['transaction_id'],
-            'file_name' => isset($fileNamesMapping[$row['file_name']]) ? $fileNamesMapping[$row['file_name']] : $row['file_name'],
-            'verification_status' => $row['verification_status'],
-            'field_status' => $row['field_status'],
-            'certificate_name' => $row['certificate_name'],
-            'remarks' => $row['remarks'],
-            'reviewed_by' => $row['reviewed_by'],
-            'reviewed_on' => $row['reviewed_on']
-        );
-    }
-} else {
-    // Handle Error if Query Fails
-    echo "Error: Unable to retrieve latest submissions.";
-}
-// Initialize an associative array to hold field_status values for each file
-$fieldStatusValues = array();
-
-// Iterate over $latestSubmission array to collect field_status values for each file
-foreach ($latestSubmission as $submission) {
-    $fieldStatusValues[$submission['file_name']] = $submission['field_status'];
-}
-
-// Now $fieldStatusValues array contains field_status values for each file
-
+$flags = da_review_flags(da_rows($con, $uploadedfor, $applicationnumber), $uploadedfor);
+$waiting = count(array_filter($flags, fn($f) => $f !== 'replaced'));
+$fmt = fn($d) => $d ? date('j M Y', strtotime($d)) : '';
+$chip = function (string $state, ?array $row = null) use ($h) {
+    $map = [
+        'approved' => ['ok', 'bi-check-circle-fill', 'Approved'],
+        'locked'   => ['ok', 'bi-lock-fill', 'Approved'],
+        'pending'  => ['wait', 'bi-hourglass-split', 'Waiting for review'],
+        'rejected' => ['bad', 'bi-x-circle-fill', 'Not accepted'],
+        'missing'  => ['none', 'bi-circle', 'Not uploaded'],
+        'reopen'   => ['wait', 'bi-unlock', 'Re-upload allowed'],
+        'replaced' => ['none', 'bi-clock-history', 'Replaced by newer copy'],
+    ];
+    [$c, $i, $t] = $map[$state];
+    return '<span class="da-chip ' . $c . '"><i class="bi ' . $i . '"></i> ' . $t . '</span>';
+};
 ?>
-<?php
-
-// Initialize an array to hold the mapping of education qualifications to required fields
-$requiredFields = [
-    "11" => ["highschool"],
-    "12" => ["highschool", "intermediate"],
-    "Bachelor" => ["highschool", "intermediate", "graduation"],
-    "Master" => ["highschool", "intermediate", "graduation", "post_graduation"],
-    "Doctorate" => ["highschool", "intermediate", "graduation", "post_graduation"]
-];
-
-// Get the corresponding required fields based on the value of $eduq
-$required = [];
-foreach ($requiredFields as $qualification => $fields) {
-    if (strpos($eduq, $qualification) !== false) {
-        $required = array_merge($required, $fields);
-    }
-}
-
-// Function to generate the required attribute for input fields
-function generateRequiredAttribute($field)
-{
-    return in_array($field, $GLOBALS['required']) ? 'required' : '';
-}
-?>
-
 <!doctype html>
 <html lang="en">
 
@@ -300,401 +145,269 @@ function generateRequiredAttribute($field)
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <?php include 'includes/meta.php' ?>
 
-    
-
-    <!-- Favicons -->
     <link href="../img/favicon.ico" rel="icon">
-    <!-- Vendor CSS Files -->
     <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.2.3/dist/css/bootstrap.min.css" rel="stylesheet" integrity="sha384-rbsA2VBKQhggwzxH7pPCaAqO46MgnOM80zW1RWuH61DGLwZJEdK2Kadq2F9CUG65" crossorigin="anonymous">
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css">
-
-    <!-- Template Main CSS File -->
     <link href="../assets_new/css/style.css?v=1.1.0" rel="stylesheet">
-
     <script src="https://cdn.jsdelivr.net/gh/manucaralmo/GlowCookies@3.0.1/src/glowCookies.min.js"></script>
-    <!-- Glow Cookies v3.0.1 -->
     <script>
         glowCookies.start('en', {
             analytics: 'G-S25QWTFJ2S',
-            //facebookPixel: '',
             policyLink: 'https://www.rssi.in/disclaimer'
         });
     </script>
-    <!-- <script src="https://kit.fontawesome.com/58c4cdb942.js" crossorigin="anonymous"></script> -->
     <style>
-        .colored-area {
-            background-color: #f2f2f2;
-            padding: 10px;
-        }
-
-        .blink-text {
-            color: red;
-            animation: blinkAnimation 1s infinite;
-        }
-
-        @keyframes blinkAnimation {
-
-            0%,
-            50% {
-                opacity: 0;
-            }
-
-            100% {
-                opacity: 1;
-            }
+        .da { --line: #eceff4; --sub: #6b7280; --soft: #f6f8fb; --blue: #1a73e8; max-width: 980px; }
+        .da-card { background: #fff; border-radius: 16px; box-shadow: 0 1px 2px rgba(15, 23, 42, .04), 0 6px 18px rgba(15, 23, 42, .05); padding: 18px 20px; margin-bottom: 18px; }
+        .da-sum { display: flex; flex-wrap: wrap; align-items: center; gap: 14px 24px; }
+        .da-ring { width: 64px; height: 64px; border-radius: 50%; display: grid; place-items: center; font-weight: 700; color: #1f2937; flex: none; }
+        .da-ring span { width: 50px; height: 50px; border-radius: 50%; background: #fff; display: grid; place-items: center; font-size: 15px; }
+        .da-sum h2 { font-size: 18px; font-weight: 600; margin: 0 0 4px; }
+        .da-sum p { margin: 0; color: var(--sub); font-size: 14px; }
+        .da-rules { margin-left: auto; font-size: 13px; color: var(--sub); max-width: 340px; }
+        .da-rules div { display: flex; gap: 8px; margin: 3px 0; }
+        .da-rules i { color: var(--blue); }
+        .da-sec h3 { font-size: 15px; font-weight: 600; color: #374151; margin: 0 0 6px; text-transform: uppercase; letter-spacing: .04em; font-size: 12.5px; }
+        .da-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px 16px; align-items: center; padding: 14px 0; border-top: 1px solid var(--line); }
+        .da-row:first-of-type { border-top: 0; }
+        .da-name { font-weight: 600; color: #1f2937; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+        .da-req { font-size: 11px; font-weight: 600; color: #b45309; background: #fef3e0; border-radius: 10px; padding: 1px 8px; }
+        .da-meta { font-size: 13px; color: var(--sub); margin-top: 3px; display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: center; }
+        .da-meta a { font-weight: 500; }
+        .da-note { font-size: 13px; border-radius: 10px; padding: 6px 10px; margin-top: 6px; }
+        .da-note.bad { background: #fdecea; color: #8c1d18; }
+        .da-note.info { background: #eef4fe; color: #1e4fa3; }
+        .da-chip { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; font-weight: 600; border-radius: 20px; padding: 2px 10px; white-space: nowrap; }
+        .da-chip.ok { background: #e6f4ea; color: #137333; }
+        .da-chip.wait { background: #fff4d6; color: #8a5a00; }
+        .da-chip.bad { background: #fdecea; color: #b3261e; }
+        .da-chip.none { background: #f1f3f4; color: #5f6368; }
+        .da-act { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
+        .da-pick { display: inline-flex; align-items: center; gap: 7px; border: 1px solid #d5dce7; background: #fff; border-radius: 10px; padding: 6px 12px; font-size: 13.5px; font-weight: 500; color: #1f2937; cursor: pointer; white-space: nowrap; }
+        .da-pick:hover { border-color: #9ab8f0; background: #f6f9ff; }
+        .da-pick input { display: none; }
+        .da-chosen { display: none; align-items: center; gap: 6px; font-size: 13px; background: #e8f0fe; color: #1a4ea8; border-radius: 10px; padding: 4px 6px 4px 10px; max-width: 280px; }
+        .da-chosen.on { display: inline-flex; }
+        .da-chosen span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .da-chosen button { border: 0; background: none; color: inherit; padding: 0 4px; }
+        .da-lockmsg { font-size: 12.5px; color: var(--sub); display: flex; align-items: center; gap: 6px; }
+        .da-items { margin: 6px 0 0; padding: 0; list-style: none; }
+        .da-items li { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; padding: 7px 10px; background: var(--soft); border-radius: 10px; margin-bottom: 6px; font-size: 13.5px; }
+        .da-items li .t { font-weight: 500; color: #1f2937; }
+        .da-items li .d { color: var(--sub); font-size: 12.5px; }
+        .da-items li .r { margin-left: auto; display: flex; align-items: center; gap: 10px; }
+        .da-new { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) auto; gap: 8px; align-items: center; margin-top: 8px; background: #f6f9ff; border: 1px dashed #b9cdf6; border-radius: 12px; padding: 8px; }
+        .da-new .form-control, .da-new .form-select { font-size: 14px; }
+        .da-new .x { border: 0; background: none; color: #6b7280; font-size: 18px; }
+        .da-add { border: 0; background: none; color: var(--blue); font-weight: 600; font-size: 13.5px; padding: 6px 0; }
+        .da-bar { position: sticky; bottom: 0; z-index: 20; background: rgba(255, 255, 255, .96); backdrop-filter: blur(6px); border-top: 1px solid var(--line); padding: 12px 20px; display: flex; align-items: center; gap: 12px; border-radius: 16px 16px 0 0; box-shadow: 0 -6px 18px rgba(15, 23, 42, .06); }
+        .da-bar .n { font-size: 14px; color: #374151; }
+        .da-bar .btn { margin-left: auto; border-radius: 10px; padding: 8px 18px; }
+        .da-prog { display: none; flex: 1; height: 8px; border-radius: 6px; background: #e3e7ee; overflow: hidden; }
+        .da-prog i { display: block; height: 100%; width: 0; background: var(--blue); transition: width .2s; }
+        .da-bar.busy .da-prog { display: block; }
+        @media (max-width: 640px) {
+            .da-row { grid-template-columns: minmax(0, 1fr); }
+            .da-act { align-items: flex-start; }
+            .da-new { grid-template-columns: minmax(0, 1fr); }
+            .da-rules { margin-left: 0; }
         }
     </style>
 </head>
 
 <body>
-
     <?php include 'includes/header.php'; ?>
     <?php include 'inactive_session_expire_check.php'; ?>
 
     <main id="main" class="main">
-
         <div class="pagetitle">
             <h1><?php echo getPageTitle(); ?></h1>
             <?php echo generateDynamicBreadcrumb(); ?>
-        </div><!-- End Page Title -->
+        </div>
 
-        <section class="section dashboard">
-            <div class="row">
-                <div class="col-12">
-                    <div class="card">
+        <section class="section da">
+            <?php if ($flash): ?>
+                <?php if ($flash['done']): ?>
+                    <div class="alert alert-success alert-dismissible" role="alert"><i class="bi bi-check2-circle"></i>
+                        Uploaded: <?php echo $h(implode(', ', $flash['done'])); ?>. HR will review <?php echo count($flash['done']) === 1 ? 'it' : 'them'; ?> soon.
+                        <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button></div>
+                <?php endif; ?>
+                <?php if ($flash['problems']): ?>
+                    <div class="alert alert-danger alert-dismissible" role="alert"><i class="bi bi-exclamation-triangle"></i>
+                        <?php echo count($flash['problems']) === 1 ? 'One file was not uploaded:' : 'Some files were not uploaded:'; ?>
+                        <ul class="mb-0 mt-1"><?php foreach ($flash['problems'] as $p) echo '<li>' . $h($p) . '</li>'; ?></ul>
+                        <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button></div>
+                <?php endif; ?>
+            <?php endif; ?>
 
-                        <div class="card-body">
-                            <br>
-                            <!-- <?php if ($role == 'Admin') : ?>
-                                <form action="" method="GET">
-                                    <div class="form-group" style="display: inline-block;">
-                                        <div class="col2" style="display: inline-block;">
-                                            <input name="get_aid" class="form-control" style="width:max-content; display:inline-block" placeholder="Associate number" value="<?= $id ?>">
+            <!-- summary -->
+            <div class="da-card da-sum">
+                <?php $pct = $required ? round($reqDone / count($required) * 100) : 100; ?>
+                <div class="da-ring" style="background: conic-gradient(#1e8e3e <?php echo $pct; ?>%, #e6e9ef 0)"><span><?php echo $reqDone; ?>/<?php echo count($required); ?></span></div>
+                <div>
+                    <h2><?php echo $reqDone === count($required) ? 'All required documents approved' : 'Your documents'; ?></h2>
+                    <p>
+                        <?php if ($reqNeeded): ?>Still needed: <b><?php echo $h(implode(', ', $reqNeeded)); ?></b>.<?php endif; ?>
+                        <?php if ($waiting): ?> <?php echo $waiting; ?> waiting for HR review.<?php endif; ?>
+                        <?php if (!$reqNeeded && !$waiting): ?>Nothing is waiting. You can still add certificates any time.<?php endif; ?>
+                    </p>
+                </div>
+                <div class="da-rules">
+                    <div><i class="bi bi-lock"></i><span>ID, marksheets and the offer letter lock once approved.</span></div>
+                    <div><i class="bi bi-plus-circle"></i><span>Certificates and other documents can be added any time. Older ones are kept.</span></div>
+                    <div><i class="bi bi-file-earmark-check"></i><span>PDF or photo, up to <?php echo DA_MAX_MB; ?> MB each. Upload only the files you are adding.</span></div>
+                </div>
+            </div>
+
+            <form method="post" enctype="multipart/form-data" id="daForm" novalidate>
+                <input type="hidden" name="form-type" value="archive">
+                <?php foreach (DA_SECTIONS as $sec => $secLabel): ?>
+                    <div class="da-card da-sec">
+                        <h3><?php echo $h($secLabel); ?></h3>
+                        <?php foreach (DA_TYPES as $key => [$label, $kind, $s, $hint, $nameKind]): if ($s !== $sec) continue;
+                            $g = $groups[$key];
+                            $latest = $g['latest'];
+                            $isReq = in_array($key, $required, true);
+                        ?>
+                            <?php if ($kind === 'once'):
+                                $locked = da_locked($latest);
+                                $state = !$latest ? 'missing' : ($locked ? 'locked' : (da_row_state($latest) === 'approved' ? 'reopen' : da_row_state($latest)));
+                            ?>
+                                <div class="da-row">
+                                    <div>
+                                        <div class="da-name"><?php echo $h($label); ?><?php if ($isReq && $state !== 'locked'): ?><span class="da-req">Required</span><?php endif; ?></div>
+                                        <div class="da-meta">
+                                            <?php echo $chip($state); ?>
+                                            <?php if ($latest): ?>
+                                                <span>Uploaded <?php echo $fmt($latest['uploaded_on']); ?></span>
+                                                <a href="<?php echo $h($latest['file_path']); ?>" target="_blank" rel="noopener"><i class="bi bi-box-arrow-up-right"></i> View</a>
+                                            <?php elseif ($hint): ?><span><?php echo $h($hint); ?></span><?php endif; ?>
                                         </div>
+                                        <?php if ($state === 'rejected'): ?>
+                                            <div class="da-note bad"><b>Why:</b> <?php $why = trim((string)$latest['remarks']) ?: 'No reason given'; echo $h(preg_match('/[.!?]$/', $why) ? $why : $why . '.'); ?> Please upload a new copy.</div>
+                                        <?php elseif ($state === 'reopen'): ?>
+                                            <div class="da-note info">HR has allowed you to upload a new copy.</div>
+                                        <?php endif; ?>
                                     </div>
-                                    <div class="col2 left" style="display: inline-block;">
-                                        <button type="submit" name="search_by_id" class="btn btn-success btn-sm" style="outline: none;">
-                                            <i class="bi bi-search"></i>&nbsp;Search
-                                        </button>
-                                    </div>
-                                </form>
-                                <br>
-                                <div class="row align-items-center">
-                                    <div class="col-6">
-                                        <?php if ($uploadedfor !== null) : ?>
-                                            You are viewing data for
-                                            <span class="blink-text"><?= $datafor ?></span>
+                                    <div class="da-act">
+                                        <?php if ($locked): ?>
+                                            <span class="da-lockmsg"><i class="bi bi-lock"></i> Locked. Ask HR if it has to change.</span>
+                                        <?php else: ?>
+                                            <label class="da-pick"><i class="bi bi-upload"></i> <?php echo $state === 'missing' ? 'Choose file' : ($state === 'pending' ? 'Replace file' : 'Upload new copy'); ?>
+                                                <input type="file" name="f_<?php echo $key; ?>" accept=".pdf,image/jpeg,image/png,image/webp" data-label="<?php echo $h($label); ?>"></label>
+                                            <span class="da-chosen"><i class="bi bi-paperclip"></i><span></span><button type="button" aria-label="Remove">✕</button></span>
                                         <?php endif; ?>
                                     </div>
                                 </div>
-                            <?php endif; ?> -->
-
-                            <?php if (@$transaction_id != null && @$cmdtuples == 0) { ?>
-                                <div class="alert alert-danger alert-dismissible text-center" role="alert">
-                                    <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button>
-                                    <i class="bi bi-exclamation-triangle"></i>
-                                    <span>ERROR: Oops, something wasn't right.</span>
+                            <?php else: ?>
+                                <div class="da-row" style="grid-template-columns: minmax(0, 1fr)">
+                                    <div>
+                                        <div class="da-name"><?php echo $h($label); ?><span class="da-meta" style="margin:0">· <?php echo count($g['all']); ?> uploaded</span></div>
+                                        <?php if ($hint): ?><div class="da-meta"><?php echo $h($hint); ?></div><?php endif; ?>
+                                        <?php if ($g['all']): ?>
+                                            <ul class="da-items">
+                                                <?php foreach ($g['all'] as $r): $st = da_row_state($r); if (($flags[$r['doc_id']] ?? '') === 'replaced') $st = 'replaced'; ?>
+                                                    <li>
+                                                        <span class="t"><?php echo $h(trim(substr(da_title($r), strlen($label) + 1)) ?: $label); ?></span>
+                                                        <span class="d"><?php echo $fmt($r['uploaded_on']); ?></span>
+                                                        <span class="r"><?php echo $chip($st); ?><a href="<?php echo $h($r['file_path']); ?>" target="_blank" rel="noopener">View</a></span>
+                                                        <?php if ($st === 'rejected' && $r['remarks']): ?><div class="da-note bad w-100 mt-0"><b>Why:</b> <?php echo $h($r['remarks']); ?></div><?php endif; ?>
+                                                    </li>
+                                                <?php endforeach; ?>
+                                            </ul>
+                                        <?php endif; ?>
+                                        <div class="da-newbox" data-type="<?php echo $key; ?>" data-name="<?php echo $nameKind; ?>"></div>
+                                        <button type="button" class="da-add" data-add="<?php echo $key; ?>"><i class="bi bi-plus-lg"></i> Add <?php echo $key === 'previous_employment_information' ? 'a job' : ($key === 'additional_certificate' ? 'a certificate' : 'a document'); ?></button>
+                                    </div>
                                 </div>
-                            <?php } else if (@$cmdtuples == 1) { ?>
-                                <div class="alert alert-success alert-dismissible text-center" role="alert">
-                                    <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button>
-                                    <i class="bi bi-check2-circle" style="font-size: medium;"></i>
-                                    <span>Transaction id <?php echo @$transaction_id ?> has been submitted.</span>
-                                </div>
-                                <script>
-                                    if (window.history.replaceState) {
-                                        window.history.replaceState(null, null, window.location.href);
-                                    }
-                                </script>
-                            <?php } ?>
-                            <div class="container">
-                                <form action="#" method="post" enctype="multipart/form-data" id="archive">
-                                    <input type="hidden" name="form-type" value="archive">
-                                    <h3 class="mt-4">Upload Documents</h3>
-                                    <div class="mb-3 colored-area">
-                                        <p>To save your changes, please submit the form. Once submitted, the updated
-                                            information will be displayed here for your reference.</p>
-                                    </div>
-                                    <br>
-                                    <!-- Highschool Marksheet -->
-                                    <div class="row">
-                                        <div class="col-md-4">
-                                            <label for="highschool" class="form-label">Highschool Marksheet:</label>
-                                        </div>
-                                        <div class="col-md-4">
-                                            <input class="form-control" type="file" id="highschool" name="highschool" <?= generateRequiredAttribute("highschool") ?> <?php echo isset($fieldStatusValues['High School']) ? $fieldStatusValues['High School'] : ''; ?>>
-                                        </div>
-                                    </div>
-
-                                    <!-- Intermediate Marksheet -->
-                                    <div class="row mt-2">
-                                        <div class="col-md-4">
-                                            <label for="intermediate" class="form-label">Intermediate Marksheet:</label>
-                                        </div>
-                                        <div class="col-md-4">
-                                            <input class="form-control" type="file" id="intermediate" name="intermediate" <?= generateRequiredAttribute("intermediate") ?> <?php echo isset($fieldStatusValues['Intermediate']) ? $fieldStatusValues['Intermediate'] : ''; ?>>
-                                        </div>
-                                    </div>
-
-                                    <!-- Graduation Marksheet -->
-                                    <div class="row mt-2">
-                                        <div class="col-md-4">
-                                            <label for="graduation" class="form-label">Graduation Marksheet:</label>
-                                        </div>
-                                        <div class="col-md-4">
-                                            <input class="form-control" type="file" id="graduation" name="graduation" <?= generateRequiredAttribute("graduation") ?> <?php echo isset($fieldStatusValues['Graduation']) ? $fieldStatusValues['Graduation'] : ''; ?>>
-                                        </div>
-                                    </div>
-
-                                    <!-- Post-Graduation Marksheet -->
-                                    <div class="row mt-2">
-                                        <div class="col-md-4">
-                                            <label for="post_graduation" class="form-label">Post-Graduation Marksheet:</label>
-                                        </div>
-                                        <div class="col-md-4">
-                                            <input class="form-control" type="file" id="post_graduation" name="post_graduation" <?= generateRequiredAttribute("post_graduation") ?> <?php echo isset($fieldStatusValues['Post Graduation']) ? $fieldStatusValues['Post Graduation'] : ''; ?>>
-                                        </div>
-                                    </div>
-                                    <div class="row mt-2">
-                                        <!-- Additional training or course Certificate -->
-                                        <div class="col-md-4">
-                                            <label for="additional_certificate" class="form-label">Additional training
-                                                or course Certificate:</label>
-                                        </div>
-                                        <div class="col-md-4">
-                                            <input class="form-control" type="file" id="additional_certificate" name="additional_certificate" <?php echo isset($fieldStatusValues['Additional Certificate']) ? $fieldStatusValues['Additional Certificate'] : ''; ?>>
-                                        </div>
-                                        <!-- Certificate Name Input Field -->
-                                        <div class="col-md-4">
-                                            <input class="form-control" type="text" id="additional_certificate_name" name="additional_certificate_name" placeholder="Training/Certificate Name">
-                                        </div>
-                                    </div>
-
-                                    <div class="row mt-2">
-                                        <!-- Previous employment information -->
-                                        <div class="col-md-4">
-                                            <label for="previous_employment_information" class="form-label">Previous
-                                                employment information:</label>
-                                        </div>
-                                        <div class="col-md-4">
-                                            <input class="form-control" type="file" id="previous_employment_information" name="previous_employment_information" <?php echo isset($fieldStatusValues['Previous employment information']) ? $fieldStatusValues['Previous employment information'] : ''; ?>>
-                                        </div>
-                                    </div>
-
-                                    <div class="row mt-2">
-                                        <!-- PAN Card -->
-                                        <div class="col-md-4">
-                                            <label for="pan_card" class="form-label">PAN Card:</label>
-                                        </div>
-                                        <div class="col-md-4">
-                                            <input class="form-control" type="file" id="pan_card" name="pan_card" <?php echo isset($fieldStatusValues['PAN Card']) ? $fieldStatusValues['PAN Card'] : ''; ?> required>
-                                        </div>
-                                    </div>
-
-                                    <div class="row mt-2">
-                                        <!-- Aadhar Card -->
-                                        <div class="col-md-4">
-                                            <label for="aadhar_card" class="form-label">Aadhar Card:</label>
-                                        </div>
-                                        <div class="col-md-4">
-                                            <input class="form-control" type="file" id="aadhar_card" name="aadhar_card" <?php echo isset($fieldStatusValues['Aadhar Card']) ? $fieldStatusValues['Aadhar Card'] : ''; ?> required>
-                                        </div>
-                                    </div>
-
-                                    <div class="row mt-2">
-                                        <!-- Offer letter -->
-                                        <div class="col-md-4">
-                                            <label for="offer_letter" class="form-label">Offer Letter (Signed Copy):</label>
-                                        </div>
-                                        <div class="col-md-4">
-                                            <input class="form-control" type="file" id="offer_letter" name="offer_letter" <?php echo isset($fieldStatusValues['Offer Letter']) ? $fieldStatusValues['Offer Letter'] : ''; ?> required>
-                                        </div>
-                                    </div>
-
-                                    <div class="row mt-2">
-                                        <!-- Additional doc -->
-                                        <div class="col-md-4">
-                                            <label for="additional_doc" class="form-label">Additional document:</label>
-                                        </div>
-                                        <div class="col-md-4">
-                                            <input class="form-control" type="file" id="additional_doc" name="additional_doc" <?php echo isset($fieldStatusValues['Additional Document']) ? $fieldStatusValues['Additional Document'] : ''; ?>>
-                                        </div>
-                                        <!-- Certificate Name Input Field -->
-                                        <div class="col-md-4">
-                                            <select class="form-select" id="additional_doc_name" name="additional_doc_name">
-                                                <option value="">Select Document Type</option>
-                                                <option value="caste_certificate">Caste Certificate</option>
-                                                <option value="college_id">College ID</option>
-                                                <option value="internship_report">Internship Report</option>
-                                                <option value="compensation_letter">Compensation Letter</option>
-                                                <!-- Add more options as needed -->
-                                            </select>
-                                        </div>
-
-                                    </div>
-                                    <hr>
-                                    <button type="submit" id="submit_button" class="btn btn-primary">Submit</button>
-                                </form>
-
-
-                                <h2 class="mt-4">Document List</h2>
-                                <hr>
-                                <!-- Display the data in a tabular format using Bootstrap -->
-                                <div class="table-responsive">
-                                    <table class="table table-hover">
-                                        <thead>
-                                            <tr>
-                                                <th>File Name</th>
-                                                <th>File</th>
-                                                <th>Uploaded By</th>
-                                                <th>Uploaded On</th>
-                                                <!-- <th>Transaction ID</th> -->
-                                                <th>Verification Status</th>
-                                                <th>Remarks</th>
-                                                <th>Reviewed By</th>
-                                            </tr>
-                                        </thead>
-                                        <tbody>
-                                            <?php foreach ($latestSubmission as $submission) { ?>
-                                                <tr>
-                                                    <td><?php echo $submission['file_name']; ?><?php echo isset($submission['certificate_name']) ? ' - ' . $submission['certificate_name'] : ''; ?>
-                                                    </td>
-                                                    <td><a href="<?php echo $submission['file_path']; ?>" target="_blank" title="<?php echo $submission['file_name']; ?>_<?php echo $submission['transaction_id']; ?>">Document</a></td>
-                                                    <td><?php echo $submission['uploaded_by']; ?></td>
-                                                    <td><?php echo date('d/m/Y g:i a', strtotime($submission['uploaded_on'])); ?>
-                                                    </td>
-                                                    <!-- <td><?php echo $submission['transaction_id']; ?></td> -->
-                                                    <td><?php echo $submission['verification_status']; ?></td>
-                                                    <td><?php echo $submission['remarks']; ?></td>
-                                                    <td><?php echo !empty($submission['reviewed_by']) ? "{$submission['reviewed_by']} on " . date('d/m/Y g:i a', strtotime($submission['reviewed_on'])) : ''; ?></td>
-                                                </tr>
-                                            <?php } ?>
-                                        </tbody>
-                                    </table>
-                                </div>
-                            </div>
-                        </div>
+                            <?php endif; ?>
+                        <?php endforeach; ?>
                     </div>
-                </div><!-- End Reports -->
-            </div>
-        </section>
-    </main><!-- End #main -->
-    <!-- Bootstrap Modal -->
-    <div class="modal fade" id="myModal" tabindex="-1" aria-labelledby="exampleModalLabel" aria-hidden="true">
-        <div class="modal-dialog modal-dialog-centered">
-            <div class="modal-content">
-                <div class="modal-body">
-                    <div class="text-center">
-                        <div class="spinner-border" role="status">
-                            <span class="visually-hidden">Loading...</span>
-                        </div>
-                        <p id="loadingMessage">Submission in progress.
-                            Please do not close or reload this page.</p>
-                    </div>
+                <?php endforeach; ?>
+
+                <div class="da-bar" id="daBar">
+                    <span class="n" id="daCount">Choose the files you want to add.</span>
+                    <div class="da-prog"><i></i></div>
+                    <button type="submit" class="btn btn-primary" id="daSubmit" disabled><i class="bi bi-cloud-upload"></i> Upload</button>
                 </div>
-            </div>
-        </div>
-    </div>
+            </form>
+        </section>
+    </main>
 
     <a href="#" class="back-to-top d-flex align-items-center justify-content-center"><i class="bi bi-arrow-up-short"></i></a>
-
-    <!-- Vendor JS Files -->
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.2.3/dist/js/bootstrap.bundle.min.js" integrity="sha384-kenU1KFdBIe4zVF0s0G1M5b4hcpxyD9F7jL+jjXkk+Q2h455rYXK/7HAuoJl+0I4" crossorigin="anonymous"></script>
-
-    <!-- Template Main JS File -->
-      <script src="../assets_new/js/main.js"></script>
-  
-    <!-- Add this script in your HTML file -->
+    <script src="../assets_new/js/main.js"></script>
     <script>
-        document.addEventListener('DOMContentLoaded', function() {
-            function toggleRequiredAttribute(fileInput, nameInput) {
-                if (fileInput.files.length > 0) {
-                    nameInput.setAttribute('required', 'required');
-                } else {
-                    nameInput.removeAttribute('required');
+        (function() {
+            const MAX = <?php echo DA_MAX_MB; ?> * 1024 * 1024;
+            const OK = /^(application\/pdf|image\/(jpeg|png|webp))$/;
+            const OTHER = <?php echo json_encode(DA_OTHER_TYPES); ?>;
+            const form = document.getElementById('daForm');
+            const esc = (s) => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+            function checkFile(input) {
+                const f = input.files[0];
+                if (!f) return true;
+                if (f.size > MAX) { alert(`"${f.name}" is larger than <?php echo DA_MAX_MB; ?> MB. Please choose a smaller file.`); input.value = ''; return false; }
+                if (f.type && !OK.test(f.type)) { alert(`"${f.name}" is not a PDF or photo (JPG, PNG, WebP).`); input.value = ''; return false; }
+                return true;
+            }
+            function count() {
+                const files = [...form.querySelectorAll('input[type=file]')].filter(i => i.files.length).length;
+                document.getElementById('daCount').textContent = files ? `${files} file${files === 1 ? '' : 's'} ready to upload` : 'Choose the files you want to add.';
+                document.getElementById('daSubmit').disabled = !files;
+            }
+            // one-time documents: show the chosen file next to the button
+            form.querySelectorAll('.da-pick input').forEach(inp => inp.addEventListener('change', () => {
+                const chosen = inp.closest('.da-act').querySelector('.da-chosen');
+                if (checkFile(inp) && inp.files[0]) { chosen.querySelector('span').textContent = inp.files[0].name; chosen.classList.add('on'); }
+                else chosen.classList.remove('on');
+                count();
+            }));
+            form.querySelectorAll('.da-chosen button').forEach(b => b.addEventListener('click', () => {
+                const act = b.closest('.da-act'); act.querySelector('input').value = ''; act.querySelector('.da-chosen').classList.remove('on'); count();
+            }));
+            // repeat documents: add as many rows as needed
+            form.querySelectorAll('[data-add]').forEach(btn => btn.addEventListener('click', () => {
+                const box = form.querySelector(`.da-newbox[data-type="${btn.dataset.add}"]`);
+                const kind = box.dataset.name, type = btn.dataset.add;
+                const name = kind === 'select'
+                    ? `<select class="form-select" name="m_name[]" required><option value="">What is it?</option>${Object.entries(OTHER).map(([k, v]) => `<option value="${k}">${esc(v)}</option>`).join('')}</select>`
+                    : `<input class="form-control" name="m_name[]" maxlength="120" required placeholder="${type === 'previous_employment_information' ? 'Organisation name' : 'Certificate or training name'}">`;
+                const row = document.createElement('div');
+                row.className = 'da-new';
+                row.innerHTML = `<input type="hidden" name="m_type[]" value="${type}">${name}
+                    <input class="form-control" type="file" name="m_file[]" accept=".pdf,image/jpeg,image/png,image/webp" required>
+                    <button type="button" class="x" aria-label="Remove this row">✕</button>`;
+                box.appendChild(row);
+                row.querySelector('input[type=file]').addEventListener('change', (e) => { checkFile(e.target); count(); });
+                row.querySelector('.x').addEventListener('click', () => { row.remove(); count(); });
+                row.querySelector('[name="m_name[]"]').focus();
+            }));
+            // send with a progress bar; the page then reloads and shows what was saved
+            form.addEventListener('submit', (e) => {
+                e.preventDefault();
+                // a new row needs its name and its file
+                for (const row of form.querySelectorAll('.da-new')) {
+                    const n = row.querySelector('[name="m_name[]"]'), f = row.querySelector('input[type=file]');
+                    if (!f.files.length && !n.value) { row.remove(); continue; }
+                    if (!n.value.trim()) { n.focus(); n.reportValidity(); return; }
+                    if (!f.files.length) { f.focus(); f.reportValidity(); return; }
                 }
-            }
-
-            // Select your file input elements
-            var additionalCertificateInput = document.getElementById('additional_certificate');
-            var additionalDocumentInput = document.getElementById('additional_doc');
-
-            // Select your corresponding certificate name inputs
-            var additionalCertificateNameInput = document.getElementById('additional_certificate_name');
-            var additionalDocumentNameInput = document.getElementById('additional_doc_name');
-
-            // Attach event listeners to the file inputs
-            additionalCertificateInput.addEventListener('change', function() {
-                toggleRequiredAttribute(additionalCertificateInput, additionalCertificateNameInput);
+                count();
+                if (document.getElementById('daSubmit').disabled) return;
+                const bar = document.getElementById('daBar'), btn = document.getElementById('daSubmit');
+                bar.classList.add('busy'); btn.disabled = true; btn.innerHTML = '<span class="spinner-border spinner-border-sm"></span> Uploading…';
+                document.getElementById('daCount').textContent = 'Please keep this page open.';
+                const x = new XMLHttpRequest();
+                x.open('POST', 'digital_archive.php'); x.setRequestHeader('X-Requested-With', 'fetch');
+                x.upload.onprogress = (ev) => { if (ev.lengthComputable) bar.querySelector('.da-prog i').style.width = Math.round(ev.loaded / ev.total * 95) + '%'; };
+                x.onload = () => { bar.querySelector('.da-prog i').style.width = '100%'; bar.classList.remove('busy'); location.href = 'digital_archive.php'; };
+                x.onerror = () => { alert('The upload stopped. Please check your connection and try again.'); bar.classList.remove('busy'); btn.disabled = false; btn.innerHTML = '<i class="bi bi-cloud-upload"></i> Upload'; count(); };
+                x.send(new FormData(form));
             });
-
-            additionalDocumentInput.addEventListener('change', function() {
-                toggleRequiredAttribute(additionalDocumentInput, additionalDocumentNameInput);
-            });
-        });
+            window.addEventListener('beforeunload', (e) => { if (document.getElementById('daBar').classList.contains('busy')) { e.preventDefault(); e.returnValue = ''; } });
+        })();
     </script>
-    <!-- Add this script at the end of the HTML body -->
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/jquery/3.6.0/jquery.min.js"></script>
-    <!-- Bootstrap Modal -->
-    <div class="modal fade" id="myModal" tabindex="-1" aria-labelledby="exampleModalLabel" aria-hidden="true">
-        <div class="modal-dialog modal-dialog-centered">
-            <div class="modal-content">
-                <div class="modal-body">
-                    <div class="text-center">
-                        <div class="spinner-border" role="status">
-                            <span class="visually-hidden">Loading...</span>
-                        </div>
-                        <p id="loadingMessage">Submission in progress.
-                            Please do not close or reload this page.</p>
-                    </div>
-                </div>
-            </div>
-        </div>
-    </div>
-    <script>
-        // Create a new Bootstrap modal instance with backdrop: 'static' and keyboard: false options
-        const myModal = new bootstrap.Modal(document.getElementById("myModal"), {
-            backdrop: 'static',
-            keyboard: false
-        });
-        // Add event listener to intercept Escape key press
-        document.body.addEventListener('keydown', function(event) {
-            if (event.key === 'Escape') {
-                // Prevent default behavior of Escape key
-                event.preventDefault();
-            }
-        });
-    </script>
-    <script>
-        // Function to show loading modal
-        function showLoadingModal() {
-            $('#myModal').modal('show');
-        }
-
-        // Function to hide loading modal
-        function hideLoadingModal() {
-            $('#myModal').modal('hide');
-        }
-
-        // Add event listener to form submission
-        document.getElementById('archive').addEventListener('submit', function(event) {
-            // Show loading modal when form is submitted
-            showLoadingModal();
-        });
-
-        // Optional: Close loading modal when the page is fully loaded
-        window.addEventListener('load', function() {
-            // Hide loading modal
-            hideLoadingModal();
-        });
-    </script>
-    <script>
-        // Loop through each required field and append a red asterisk to its label
-        document.querySelectorAll('[required]').forEach(field => {
-            document.querySelector(`label[for="${field.id}"]`).innerHTML += '<span style="color: red;"> *</span>';
-        });
-    </script>
-
 </body>
 
 </html>

@@ -353,7 +353,8 @@ class MenuConfig
                 'section' => 'Rewards & Recognition',
                 'sidebar_id' => 'rewards',
                 'pages' => [
-                    'gems-mart.php' => ['title' => 'Gems Mart', 'show_in_menu' => true]
+                    'gems-mart.php' => ['title' => 'Gems Mart', 'show_in_menu' => true],
+                    'gems_mart_products.php' => ['title' => 'Gems Mart Products', 'show_in_menu' => false]
                 ]
             ],
 

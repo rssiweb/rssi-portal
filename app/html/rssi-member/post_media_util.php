@@ -52,7 +52,7 @@ function pm_for_feed(?string $mediaJson, ?string $legacyImage): array
     }
     if (!$photos && $legacyImage) $photos[] = $legacyImage;
     return [
-        'photos' => array_map(fn($u) => ['src' => processImageUrl($u), 'large' => str_replace('w=800&h=600', 'w=1600&h=1200', (string)processImageUrl($u))], $photos),
+        'photos' => array_map(fn($u) => ['src' => processImageUrl($u), 'large' => str_replace('w=800&h=600', 'w=1200&h=1200', (string)processImageUrl($u))], $photos),
         'video' => $video,
     ];
 }

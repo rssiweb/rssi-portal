@@ -1,6 +1,7 @@
 <?php
 require_once __DIR__ . "/../../bootstrap.php";
 include("../../util/login_util.php");
+require_once __DIR__ . "/doc_archive_util.php";
 
 if (!isLoggedIn("aid")) {
     $_SESSION["login_redirect"] = $_SERVER["PHP_SELF"];
@@ -10,70 +11,68 @@ if (!isLoggedIn("aid")) {
 }
 
 validation();
-
 date_default_timezone_set('Asia/Kolkata');
-include("../../util/email.php");
 
-if ($role == 'Admin') {
-    $user_id = isset($_GET['user_id']) ? strtoupper(trim($_GET['user_id'])) : '';
-    // A single document (e.g. opened from the notification bell)
-    $doc_id = isset($_GET['doc_id']) ? (int)$_GET['doc_id'] : 0;
-    if ($doc_id > 0) $user_id = '';
+/*
+ * Document approval. Decisions are saved by archive_review_api.php; the rules are in doc_archive_util.php.
+ * One-time documents lock by themselves when approved (no "field status" to set). Repeat documents stay open.
+ *   no parameters   -> everything waiting for review
+ *   ?user_id=       -> all documents of one person, with their history
+ *   ?doc_id=        -> that person's documents, with this one highlighted (links from the notification bell)
+ */
+$h = fn($v) => htmlspecialchars((string)($v ?? ''), ENT_QUOTES, 'UTF-8');
+$isAdmin = (($role ?? '') === 'Admin');
+$q = function (string $sql, array $p = []) use ($con) {
+    $r = pg_query_params($con, $sql, $p);
+    if (!$r) { error_log('[archive_approval] ' . pg_last_error($con)); return []; }
+    return pg_fetch_all($r) ?: [];
+};
+$fmt = fn($d) => $d ? date('j M Y, g:i a', strtotime($d)) : '';
 
-    // Base query:
-    // For all file_name values → latest upload only
-    // For 'additional_certificate' → show all certificate_name entries
-    $baseQuery = "
-        SELECT 
-            a.remarks AS aremarks, 
-            a.*, 
-            rm.fullname, 
-            rm.associatenumber
+$view = 'queue';
+$person = null;
+$focusDoc = (int)($_GET['doc_id'] ?? 0);
+$userId = strtoupper(trim((string)($_GET['user_id'] ?? '')));
+if ($isAdmin && $focusDoc > 0) {
+    $d = $q("SELECT uploaded_for FROM archive WHERE doc_id = $1", [$focusDoc]);
+    if ($d) $userId = strtoupper($d[0]['uploaded_for']);
+}
+if ($isAdmin && $userId !== '') {
+    $p = $q("SELECT associatenumber, applicationnumber, fullname, eduq, filterstatus FROM rssimyaccount_members
+             WHERE UPPER(associatenumber) = $1 OR UPPER(applicationnumber) = $1 LIMIT 1", [$userId]);
+    if ($p) { $person = $p[0]; $view = 'person'; }
+}
+
+$waitSql = da_waiting_sql('a');
+$waitingCount = $isAdmin ? (int)($q("SELECT COUNT(*) n FROM archive a WHERE $waitSql")[0]['n'] ?? 0) : 0;
+
+if ($isAdmin && $view === 'queue') {
+    $rows = $q("SELECT a.*, rm.fullname, rm.associatenumber, rm.applicationnumber
         FROM archive a
-        JOIN rssimyaccount_members rm
-            ON (a.uploaded_for = rm.associatenumber OR a.uploaded_for = rm.applicationnumber)
-        WHERE 1=1
-    ";
-
-    // Apply filter by user if given
-    if ($doc_id > 0) {
-        $baseQuery .= " AND a.doc_id = $doc_id";
-    } else {
-    if (!empty($user_id)) {
-        $user_id_sql = pg_escape_string($con, $user_id);
-        $baseQuery .= " AND (rm.associatenumber = '$user_id_sql' OR rm.applicationnumber = '$user_id_sql')";
-    }
-
-    // If no filter selected → show only Pending verification
-    if (empty($user_id)) {
-        $baseQuery .= " AND a.verification_status IS NULL";
-    }
-
-    // Include only latest uploads except for 'additional_certificate'
-    $baseQuery .= "
-        AND (
-            a.file_name = 'additional_certificate'
-            OR (a.file_name != 'additional_certificate' AND a.uploaded_on = (
-                SELECT MAX(uploaded_on)
-                FROM archive sub
-                WHERE sub.uploaded_for = a.uploaded_for
-                AND sub.file_name = a.file_name
-            ))
-        )";
-    }
-    $baseQuery .= " ORDER BY a.doc_id DESC";
-
-    $result = pg_query($con, $baseQuery);
+        LEFT JOIN LATERAL (SELECT fullname, associatenumber, applicationnumber FROM rssimyaccount_members m
+                           WHERE a.uploaded_for = m.associatenumber OR a.uploaded_for = m.applicationnumber LIMIT 1) rm ON true
+        WHERE $waitSql ORDER BY a.doc_id ASC LIMIT 500");
 }
-
-if (!$result) {
-    echo "An error occurred.\n";
-    exit;
+if ($isAdmin && $view === 'person') {
+    $allRows = da_rows($con, $person['associatenumber'], $person['applicationnumber']);
+    $groups = da_group($allRows);
+    $flags = da_review_flags($allRows, (string)$person['associatenumber']);
+    $required = da_required($person['eduq'] ?? '');
 }
-
-$resultArr = pg_fetch_all($result);
+$who = function (array $r, ?array $p) use ($h) {   // who uploaded it
+    $by = trim((string)($r['uploaded_by'] ?? ''));
+    if ($by === '' || ($p && ($by === $p['associatenumber'] || $by === $p['applicationnumber'])) || $by === ($r['uploaded_for'] ?? '')) return 'by them';
+    return 'by ' . $h($by);
+};
+$chip = function (string $state) {
+    $map = ['approved' => ['ok', 'bi-check-circle-fill', 'Approved'], 'locked' => ['ok', 'bi-lock-fill', 'Approved · locked'],
+        'reopen' => ['wait', 'bi-unlock', 'Re-upload allowed'], 'pending' => ['wait', 'bi-hourglass-split', 'Waiting'],
+        'rejected' => ['bad', 'bi-x-circle-fill', 'Rejected'], 'missing' => ['none', 'bi-circle', 'Not uploaded'], 'old' => ['none', 'bi-clock-history', 'Older copy'],
+        'replaced' => ['none', 'bi-clock-history', 'Replaced by a newer copy'], 'elsewhere' => ['none', 'bi-person-badge', 'Sent with application']];
+    [$c, $i, $t] = $map[$state];
+    return "<span class=\"aa-chip $c\"><i class=\"bi $i\"></i> $t</span>";
+};
 ?>
-
 <!DOCTYPE html>
 <html lang="en">
 
@@ -91,98 +90,79 @@ $resultArr = pg_fetch_all($result);
         gtag('config', 'AW-11316670180');
     </script>
     <meta charset="utf-8">
-    <meta content="width=device-width, initial-scale=1.0" name="viewport">
-
-    
-    <meta content="" name="description">
-    <meta content="" name="keywords">
-    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
     <?php include 'includes/meta.php' ?>
-
-    <!-- Favicons -->
     <link href="../img/favicon.ico" rel="icon">
-
-    <!-- Vendor CSS Files -->
     <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.2.3/dist/css/bootstrap.min.css" rel="stylesheet" integrity="sha384-rbsA2VBKQhggwzxH7pPCaAqO46MgnOM80zW1RWuH61DGLwZJEdK2Kadq2F9CUG65" crossorigin="anonymous">
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css">
-
-    <!-- Template Main CSS File -->
     <link href="../assets_new/css/style.css?v=1.1.0" rel="stylesheet">
-
     <script src="https://cdn.jsdelivr.net/gh/manucaralmo/GlowCookies@3.0.1/src/glowCookies.min.js"></script>
-    <!-- Glow Cookies v3.0.1 -->
     <script>
         glowCookies.start('en', {
             analytics: 'G-S25QWTFJ2S',
             policyLink: 'https://www.rssi.in/disclaimer'
         });
     </script>
-
-    <!-- CSS Library Files -->
-    <link rel="stylesheet" href="https://cdn.datatables.net/2.1.4/css/dataTables.bootstrap5.css">
-    <!-- JavaScript Library Files -->
-    <script src="https://code.jquery.com/jquery-3.7.1.min.js"></script>
-    <script src="https://cdn.datatables.net/2.1.4/js/dataTables.js"></script>
-    <script src="https://cdn.datatables.net/2.1.4/js/dataTables.bootstrap5.js"></script>
-    <!-- In your head section -->
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/select2@4.1.0-rc.0/dist/css/select2.min.css" />
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/select2-bootstrap-5-theme@1.3.0/dist/select2-bootstrap-5-theme.min.css" />
-    <!-- Include Select2 JS -->
-    <script src="https://cdn.jsdelivr.net/npm/select2@4.0.13/dist/js/select2.min.js"></script>
-
     <style>
-        .x-btn:focus,
-        .button:focus,
-        [type="submit"]:focus {
-            outline: none;
-        }
-
-        #passwordHelpBlock {
-            display: block;
-        }
-
-        .input-help {
-            vertical-align: top;
-            display: inline-block;
-        }
-
-        /* Row selection styles */
-        .clickable-row {
-            cursor: pointer;
-        }
-
-        .clickable-row:hover {
-            background-color: #f8f9fa !important;
-        }
-
-        .selected-row {
-            background-color: #e3f2fd !important;
-            border-left: 4px solid #2196F3;
-        }
-
-        .bulk-actions {
-            position: sticky;
-            bottom: 0;
-            background: white;
-            padding: 15px;
-            border-top: 1px solid #dee2e6;
-            box-shadow: 0 -2px 10px rgba(0, 0, 0, 0.1);
-            z-index: 100;
-        }
-
-        .selection-count {
-            font-weight: bold;
-            color: #2196F3;
-            background: #e3f2fd;
-            padding: 4px 8px;
-            border-radius: 12px;
-            font-size: 12px;
-            margin-left: 8px;
-        }
-
-        .bulk-review-btn {
-            display: flex;
-            align-items: center;
+        .aa { --line: #eceff4; --sub: #6b7280; --soft: #f6f8fb; --blue: #1a73e8; }
+        .aa-card { background: #fff; border-radius: 16px; box-shadow: 0 1px 2px rgba(15, 23, 42, .04), 0 6px 18px rgba(15, 23, 42, .05); padding: 18px 20px; margin-bottom: 18px; }
+        .aa-top { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; }
+        .aa-tab { display: inline-flex; align-items: center; gap: 8px; border-radius: 10px; padding: 8px 14px; font-weight: 600; font-size: 14px; color: #374151; background: var(--soft); text-decoration: none; }
+        .aa-tab.on { background: #e8f0fe; color: #1967d2; }
+        .aa-tab .n { background: #fde7c4; color: #8a5a00; border-radius: 10px; font-size: 12px; padding: 0 8px; }
+        .aa-find { margin-left: auto; display: flex; gap: 8px; align-items: center; min-width: min(100%, 360px); }
+        .aa-find .select2-container { flex: 1; }
+        .aa-chip { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; font-weight: 600; border-radius: 20px; padding: 2px 10px; white-space: nowrap; }
+        .aa-chip.ok { background: #e6f4ea; color: #137333; } .aa-chip.wait { background: #fff4d6; color: #8a5a00; }
+        .aa-chip.bad { background: #fdecea; color: #b3261e; } .aa-chip.none { background: #f1f3f4; color: #5f6368; }
+        .aa-btn { border: 0; border-radius: 9px; padding: 5px 12px; font-size: 13px; font-weight: 600; display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+        .aa-btn.ok { background: #e6f4ea; color: #137333; } .aa-btn.ok:hover { background: #d3ecdb; }
+        .aa-btn.no { background: #fdecea; color: #b3261e; } .aa-btn.no:hover { background: #fadad6; }
+        .aa-btn.soft { background: var(--soft); color: #374151; } .aa-btn.soft:hover { background: #eef2f8; }
+        .aa-btn:disabled { opacity: .5; }
+        .aa-table { width: 100%; border-collapse: collapse; font-size: 14px; }
+        .aa-table th { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--sub); font-weight: 600; padding: 8px 10px; border-bottom: 1px solid var(--line); text-align: left; }
+        .aa-table td { padding: 10px; border-bottom: 1px solid var(--line); vertical-align: middle; }
+        .aa-table tr:last-child td { border-bottom: 0; }
+        .aa-table tr.sel td { background: #f3f7ff; }
+        .aa-table .who a { font-weight: 600; }
+        .aa-table .sub { font-size: 12.5px; color: var(--sub); }
+        .aa-acts { display: flex; gap: 6px; justify-content: flex-end; flex-wrap: wrap; }
+        .aa-bulk { position: sticky; bottom: 0; z-index: 20; display: none; align-items: center; gap: 10px; background: #1f2937; color: #fff; border-radius: 14px; padding: 10px 16px; box-shadow: 0 8px 24px rgba(0, 0, 0, .2); margin-top: 12px; }
+        .aa-bulk.on { display: flex; }
+        .aa-bulk .sp { margin-right: auto; font-size: 14px; }
+        .aa-empty { text-align: center; color: var(--sub); padding: 40px 10px; }
+        .aa-empty i { font-size: 34px; color: #b7d7c2; display: block; margin-bottom: 6px; }
+        /* one person */
+        .aa-person { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 20px; }
+        .aa-person h2 { font-size: 19px; font-weight: 600; margin: 0; }
+        .aa-person .sub { color: var(--sub); font-size: 14px; }
+        .aa-sec h3 { font-size: 12.5px; text-transform: uppercase; letter-spacing: .04em; font-weight: 600; color: #374151; margin: 0 0 6px; }
+        .aa-doc { padding: 12px 0; border-top: 1px solid var(--line); }
+        .aa-doc:first-of-type { border-top: 0; }
+        .aa-line { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px 14px; align-items: center; }
+        .aa-line .nm { font-weight: 600; color: #1f2937; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+        .aa-line .req { font-size: 11px; font-weight: 600; color: #b45309; background: #fef3e0; border-radius: 10px; padding: 1px 8px; }
+        .aa-line .meta { font-size: 13px; color: var(--sub); display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: center; margin-top: 2px; }
+        .aa-why { font-size: 13px; color: #8c1d18; background: #fdecea; border-radius: 9px; padding: 4px 10px; margin-top: 5px; display: inline-block; }
+        .aa-old { margin: 8px 0 0 14px; padding-left: 12px; border-left: 2px solid var(--line); }
+        .aa-old summary { font-size: 13px; color: var(--sub); cursor: pointer; }
+        .aa-old .aa-line { padding: 6px 0; opacity: .85; }
+        .aa-item { padding: 8px 10px; background: var(--soft); border-radius: 10px; margin-top: 6px; }
+        .aa-focus { animation: aaflash 2.4s ease 1; border-radius: 10px; }
+        @keyframes aaflash { 0%, 60% { box-shadow: 0 0 0 3px #f9ab00; } 100% { box-shadow: 0 0 0 0 transparent; } }
+        .aa-toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); background: #1f2937; color: #fff; border-radius: 12px; padding: 10px 18px; font-size: 14px; z-index: 2000; box-shadow: 0 8px 24px rgba(0, 0, 0, .2); }
+        @media (max-width: 720px) {
+            .aa-table thead { display: none; }
+            .aa-table tr { display: grid; grid-template-columns: auto minmax(0, 1fr); border-bottom: 1px solid var(--line); padding: 6px 0; }
+            .aa-table td { border: 0; padding: 4px 8px; }
+            .aa-table td.cb { grid-row: span 4; }
+            .aa-acts { justify-content: flex-start; }
+            .aa-find { margin-left: 0; min-width: 0; width: 100%; }
+            .aa-find .select2-container { min-width: 0; }
+            .aa-line { grid-template-columns: minmax(0, 1fr); }
         }
     </style>
 </head>
@@ -192,457 +172,227 @@ $resultArr = pg_fetch_all($result);
     <?php include 'inactive_session_expire_check.php'; ?>
 
     <main id="main" class="main">
-
         <div class="pagetitle">
             <h1><?php echo getPageTitle(); ?></h1>
             <?php echo generateDynamicBreadcrumb(); ?>
-        </div><!-- End Page Title -->
+        </div>
 
-        <section class="section dashboard">
-            <div class="row">
+        <section class="section aa">
+            <?php if (!$isAdmin): ?>
+                <div class="aa-card aa-empty"><i class="bi bi-shield-lock" style="color:#c3cfe2"></i>Only admins can review documents.</div>
+            <?php else: ?>
+                <div class="aa-card aa-top">
+                    <a class="aa-tab <?php echo $view === 'queue' ? 'on' : ''; ?>" href="archive_approval.php"><i class="bi bi-inbox"></i> Waiting for review <span class="n"><?php echo $waitingCount; ?></span></a>
+                    <form class="aa-find" method="get" action="archive_approval.php">
+                        <select id="aaWho" name="user_id" style="width:100%">
+                            <?php if ($person): ?><option value="<?php echo $h($person['associatenumber']); ?>" selected><?php echo $h($person['fullname'] . ' - ' . $person['associatenumber']); ?></option><?php endif; ?>
+                        </select>
+                        <button class="aa-btn soft" type="submit"><i class="bi bi-person-lines-fill"></i> Open</button>
+                    </form>
+                </div>
 
-                <!-- Reports -->
-                <div class="col-12">
-                    <div class="card">
-
-                        <div class="card-body">
-                            <br>
-                            <div style="display: inline-block; width:100%; text-align:right;">Record count:&nbsp;<?php echo sizeof($resultArr) ?>
-                            </div>
-                            <?php if ($role == 'Admin' && $filterstatus == 'Active') { ?>
-
-                                <?php if ($doc_id > 0): ?>
-                                    <div class="alert alert-info d-flex flex-wrap align-items-center gap-2 py-2">
-                                        <i class="bi bi-funnel"></i> Showing only document #<?= (int)$doc_id ?><?= !empty($resultArr[0]['fullname']) ? ' of ' . htmlspecialchars($resultArr[0]['fullname']) : '' ?>.
-                                        <a href="archive_approval.php" class="ms-auto">Show all pending documents</a>
-                                        <?php if (!empty($resultArr[0]['uploaded_for'])): ?>
-                                            <span class="text-muted">|</span> <a href="archive_approval.php?user_id=<?= urlencode($resultArr[0]['uploaded_for']) ?>">All documents of this person</a>
-                                        <?php endif; ?>
-                                    </div>
-                                <?php endif; ?>
-                                <form action="" method="GET" style="display: flex; align-items: center;">
-                                    <div class="col-md-3 col-lg-2 pe-4">
-                                        <div class="form-group">
-                                            <select class="form-select" id="user_id" name="user_id" required>
-                                                <?php if (!empty($user_id)): ?>
-                                                    <option value="<?= htmlspecialchars($user_id) ?>" selected><?= htmlspecialchars($user_id) ?></option>
-                                                <?php endif; ?>
-                                            </select>
-                                        </div>
-                                    </div>
-                                    <div class="form-group">
-                                        <button type="submit" name="search_by_id" class="btn btn-success btn-sm" style="outline: none;">
-                                            <i class="bi bi-search"></i>&nbsp;Search
-                                        </button>
-                                    </div>
-                                </form>
-                            <?php } ?>
-                            <br>
-
-                            <!-- Bulk Actions Panel -->
-                            <div class="bulk-actions" id="bulkActionsPanel" style="display: none;">
-                                <div class="row align-items-center">
-                                    <div class="col-md-6">
-                                        <span id="selectedCountText">0</span> document(s) selected for review
-                                    </div>
-                                    <div class="col-md-6 text-end">
-                                        <button type="button" class="btn btn-primary btn-sm bulk-review-btn" onclick="showBulkReviewModal()">
-                                            <i class="bi bi-check2-all"></i> Bulk Review
-                                            <span class="selection-count" id="selectedCount">0</span>
-                                        </button>
-                                        <button type="button" class="btn btn-outline-secondary btn-sm ms-2" onclick="clearSelection()">
-                                            <i class="bi bi-x"></i> Clear
-                                        </button>
-                                    </div>
-                                </div>
-                            </div>
-
-                            <div class="table-responsive">
-                                <table class="table table-hover" id="table-id">
-                                    <thead>
-                                        <tr>
-                                            <th width="50px">
-                                                <input type="checkbox" id="selectAll" class="form-check-input">
-                                            </th>
-                                            <th>#</th>
-                                            <th>Associate number</th>
-                                            <th>File Name</th>
-                                            <th>File Path</th>
-                                            <th>Uploaded By</th>
-                                            <th>Uploaded on</th>
-                                            <th>Verification Status</th>
-                                            <th>Field Status</th>
-                                            <th>Reviewed by</th>
-                                            <th>Reviewed on</th>
+                <?php if ($view === 'queue'): ?>
+                    <div class="aa-card">
+                        <?php if (!$rows): ?>
+                            <div class="aa-empty"><i class="bi bi-check2-all"></i>Nothing is waiting. Every uploaded document has been reviewed.</div>
+                        <?php else: ?>
+                            <table class="aa-table" id="aaQueue">
+                                <thead><tr><th style="width:36px"><input type="checkbox" class="form-check-input" id="aaAll" aria-label="Select all"></th><th>Person</th><th>Document</th><th>Uploaded</th><th></th></tr></thead>
+                                <tbody>
+                                    <?php foreach ($rows as $r): ?>
+                                        <tr data-id="<?php echo (int)$r['doc_id']; ?>">
+                                            <td class="cb"><input type="checkbox" class="form-check-input aa-cb" value="<?php echo (int)$r['doc_id']; ?>" aria-label="Select"></td>
+                                            <td class="who"><a href="archive_approval.php?user_id=<?php echo urlencode($r['associatenumber'] ?: $r['uploaded_for']); ?>"><?php echo $h($r['fullname'] ?: $r['uploaded_for']); ?></a>
+                                                <div class="sub"><?php echo $h($r['associatenumber'] ?: $r['uploaded_for']); ?></div></td>
+                                            <td><?php echo $h(da_title($r)); ?>
+                                                <div class="sub"><?php echo in_array($r['file_name'], DA_MANY, true) ? 'Can have many' : 'One-time · locks when approved'; ?></div></td>
+                                            <td><?php echo $h($fmt($r['uploaded_on'])); ?><div class="sub"><?php echo $who($r, $r); ?></div></td>
+                                            <td><div class="aa-acts">
+                                                <a class="aa-btn soft" href="<?php echo $h($r['file_path']); ?>" target="_blank" rel="noopener"><i class="bi bi-eye"></i> Open</a>
+                                                <button type="button" class="aa-btn ok" data-approve="<?php echo (int)$r['doc_id']; ?>"><i class="bi bi-check-lg"></i> Approve</button>
+                                                <button type="button" class="aa-btn no" data-reject="<?php echo (int)$r['doc_id']; ?>"><i class="bi bi-x-lg"></i> Reject</button>
+                                            </div></td>
                                         </tr>
-                                    </thead>
-                                    <tbody>
-                                        <?php if (!empty($resultArr)) : ?>
-                                            <?php foreach ($resultArr as $array) : ?>
-                                                <tr class="clickable-row" data-doc-id="<?= isset($array['doc_id']) ? htmlspecialchars($array['doc_id']) : '' ?>">
-                                                    <td>
-                                                        <input type="checkbox" class="row-checkbox form-check-input" value="<?= isset($array['doc_id']) ? htmlspecialchars($array['doc_id']) : '' ?>">
-                                                    </td>
-                                                    <td><?= isset($array['doc_id']) ? htmlspecialchars($array['doc_id']) : '' ?></td>
-                                                    <td>
-                                                        <?=
-                                                        (isset($array['fullname']) ? htmlspecialchars($array['fullname']) : '-')
-                                                            . ' ('
-                                                            . (isset($array['associatenumber']) ? htmlspecialchars($array['associatenumber']) : '-')
-                                                            . ')'
-                                                        ?>
-                                                    </td>
-                                                    <td>
-                                                        <?php
-                                                        if (isset($array['file_name']) && ($array['file_name'] === 'additional_certificate' || $array['file_name'] === 'additional_doc')) {
-                                                            echo isset($array['certificate_name']) && !empty($array['certificate_name'])
-                                                                ? htmlspecialchars($array['certificate_name'])
-                                                                : 'Unnamed Certificate';
-                                                        } else {
-                                                            echo isset($array['file_name']) && !empty($array['file_name'])
-                                                                ? htmlspecialchars($array['file_name'])
-                                                                : '-';
-                                                        }
-                                                        ?>
-                                                    </td>
-                                                    <td>
-                                                        <?php if (!empty($array['file_path'])): ?>
-                                                            <a href="<?= htmlspecialchars($array['file_path']) ?>" target="_blank">Document</a>
-                                                        <?php else: ?>
-                                                            -
-                                                        <?php endif; ?>
-                                                    </td>
-                                                    <td>
-                                                        <?php
-                                                        $uploadedBy = isset($array['uploaded_by']) ? trim($array['uploaded_by']) : '';
-                                                        $associateNumber = isset($array['associatenumber']) ? trim($array['associatenumber']) : '';
-                                                        $applicationNumber = isset($array['applicationnumber']) ? trim($array['applicationnumber']) : '';
-
-                                                        if ($uploadedBy === $associateNumber || $uploadedBy === $applicationNumber) {
-                                                            echo 'Self';
-                                                        } elseif (!empty($uploadedBy)) {
-                                                            echo htmlspecialchars($uploadedBy);
-                                                        } else {
-                                                            echo '-';
-                                                        }
-                                                        ?>
-                                                    </td>
-                                                    <td><?= !empty($array['uploaded_on']) ? date("d/m/Y g:i a", strtotime($array['uploaded_on'])) : '-' ?></td>
-                                                    <td
-                                                        title="<?= isset($array['aremarks']) && !empty($array['aremarks'])
-                                                                    ? htmlspecialchars($array['aremarks'])
-                                                                    : 'No remarks available' ?>">
-                                                        <?= isset($array['verification_status']) && !empty($array['verification_status'])
-                                                            ? htmlspecialchars($array['verification_status'])
-                                                            : '-' ?>
-                                                    </td>
-                                                    <td><?= isset($array['field_status']) ? htmlspecialchars($array['field_status']) : '-' ?></td>
-                                                    <td><?= isset($array['reviewed_by']) ? htmlspecialchars($array['reviewed_by']) : '-' ?></td>
-                                                    <td><?= !empty($array['reviewed_on']) ? date("d/m/Y g:i a", strtotime($array['reviewed_on'])) : '-' ?></td>
-                                                </tr>
-                                            <?php endforeach; ?>
-                                        <?php elseif (empty($user_id)) : ?>
-                                            <tr>
-                                                <td colspan="12" class="text-center text-muted">
-                                                    No pending verifications found. Please select a filter to view specific data.
-                                                </td>
-                                            </tr>
-                                        <?php else : ?>
-                                            <tr>
-                                                <td colspan="12" class="text-center text-muted">
-                                                    No records found for the selected filters.
-                                                </td>
-                                            </tr>
-                                        <?php endif; ?>
-                                    </tbody>
-                                </table>
-                            </div>
-
-                            <!--------------- BULK REVIEW MODAL --------------->
-                            <div class="modal fade" id="bulkReviewModal" tabindex="-1" aria-hidden="true">
-                                <div class="modal-dialog">
-                                    <div class="modal-content">
-                                        <div class="modal-header">
-                                            <h5 class="modal-title">Bulk Review</h5>
-                                            <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
-                                        </div>
-                                        <div class="modal-body">
-                                            <form id="bulkReviewForm" action="#" method="POST">
-                                                <input type="hidden" name="form-type" value="bulk-archive-approval" readonly>
-                                                <input type="hidden" name="reviewer_id" value="<?php echo $associatenumber ?>" readonly>
-                                                <input type="hidden" name="selected_docs" id="selected_docs" readonly>
-
-                                                <div class="mb-3">
-                                                    <label for="bulk_action_type" class="form-label">Action</label>
-                                                    <select name="bulk_action_type" id="bulk_action_type" class="form-select" required>
-                                                        <option value="" disabled selected hidden>Select Action</option>
-                                                        <option value="approve">Approve</option>
-                                                        <option value="reject">Reject</option>
-                                                    </select>
-                                                </div>
-
-                                                <div class="mb-3">
-                                                    <label for="bulk_field_status" class="form-label">Field Status</label>
-                                                    <select name="bulk_field_status" id="bulk_field_status" class="form-select" required>
-                                                        <option value="disabled">Disabled</option>
-                                                        <option value="null" selected>Null</option>
-                                                    </select>
-                                                </div>
-
-                                                <div class="mb-3">
-                                                    <label for="bulk_reviewer_remarks" class="form-label">Reviewer Remarks</label>
-                                                    <textarea name="bulk_reviewer_remarks" id="bulk_reviewer_remarks" class="form-control" placeholder="Enter remarks for bulk action" required></textarea>
-                                                    <small class="form-text text-muted">These remarks will be applied to all selected documents</small>
-                                                </div>
-
-                                                <div class="alert alert-info">
-                                                    <i class="bi bi-info-circle"></i> This action will affect <span id="modalSelectedCount" class="fw-bold">0</span> document(s).
-                                                </div>
-                                            </form>
-                                        </div>
-                                        <div class="modal-footer">
-                                            <button type="button" class="btn btn-secondary" data-bs-dismiss="modal" id="cancelButton">Cancel</button>
-                                            <button type="button" class="btn btn-primary" id="confirmButton" onclick="submitBulkAction()">
-                                                <span class="button-text">Confirm</span>
-                                                <span class="spinner-border spinner-border-sm d-none" role="status" aria-hidden="true"></span>
-                                            </button>
-                                        </div>
-                                    </div>
-                                </div>
-                            </div>
-
-                        </div>
-
+                                    <?php endforeach; ?>
+                                </tbody>
+                            </table>
+                            <div class="aa-bulk" id="aaBulk"><span class="sp"><b id="aaSel">0</b> selected</span>
+                                <button type="button" class="aa-btn ok" id="aaBulkOk"><i class="bi bi-check-lg"></i> Approve</button>
+                                <button type="button" class="aa-btn no" id="aaBulkNo"><i class="bi bi-x-lg"></i> Reject</button>
+                                <button type="button" class="aa-btn soft" id="aaBulkClear">Clear</button></div>
+                        <?php endif; ?>
                     </div>
-                </div><!-- End Reports -->
-            </div>
-        </section>
 
-    </main><!-- End #main -->
+                <?php elseif ($view === 'person'):
+                    $reqDone = 0;
+                    foreach ($required as $k) if ($groups[$k]['latest'] && da_row_state($groups[$k]['latest']) === 'approved') $reqDone++;
+                ?>
+                    <div class="aa-card aa-person">
+                        <div>
+                            <h2><?php echo $h($person['fullname']); ?></h2>
+                            <div class="sub"><?php echo $h($person['associatenumber']); ?><?php echo $person['applicationnumber'] ? ' · application ' . $h($person['applicationnumber']) : ''; ?> · <?php echo $h($person['eduq'] ?: 'Qualification not set'); ?></div>
+                        </div>
+                        <span class="aa-chip <?php echo $reqDone === count($required) ? 'ok' : 'wait'; ?>" style="margin-left:auto"><?php echo $reqDone; ?> of <?php echo count($required); ?> required approved</span>
+                    </div>
+                    <?php foreach (DA_SECTIONS as $sec => $secLabel): ?>
+                        <div class="aa-card aa-sec">
+                            <h3><?php echo $h($secLabel); ?></h3>
+                            <?php foreach (DA_TYPES as $key => [$label, $kind, $s]): if ($s !== $sec) continue;
+                                $g = $groups[$key];
+                                $isReq = in_array($key, $required, true);
+                            ?>
+                                <div class="aa-doc">
+                                    <?php if ($kind === 'once'):
+                                        $l = $g['latest'];
+                                        $st = !$l ? 'missing' : (da_locked($l) ? 'locked' : (da_row_state($l) === 'approved' ? 'reopen' : da_row_state($l)));
+                                        if ($st === 'pending' && ($flags[$l['doc_id']] ?? 'review') !== 'review') $st = $flags[$l['doc_id']];
+                                    ?>
+                                        <div class="aa-line <?php echo $l && (int)$l['doc_id'] === $focusDoc ? 'aa-focus' : ''; ?>" <?php echo $l ? 'id="doc' . (int)$l['doc_id'] . '"' : ''; ?>>
+                                            <div>
+                                                <div class="nm"><?php echo $h($label); ?><?php if ($isReq): ?><span class="req">Required</span><?php endif; ?> <?php echo $chip($st); ?></div>
+                                                <?php if ($l): ?>
+                                                    <div class="meta"><span>Uploaded <?php echo $h($fmt($l['uploaded_on'])); ?> <?php echo $who($l, $person); ?></span>
+                                                        <?php if ($l['reviewed_on']): ?><span><?php echo $st === 'rejected' ? 'Rejected' : 'Reviewed'; ?> by <?php echo $h($l['reviewed_by']); ?>, <?php echo $h($fmt($l['reviewed_on'])); ?></span><?php endif; ?></div>
+                                                    <?php if ($st === 'rejected' && $l['remarks']): ?><div class="aa-why">Why: <?php echo $h($l['remarks']); ?></div><?php endif; ?>
+                                                <?php endif; ?>
+                                            </div>
+                                            <div class="aa-acts">
+                                                <?php if ($l): ?><a class="aa-btn soft" href="<?php echo $h($l['file_path']); ?>" target="_blank" rel="noopener"><i class="bi bi-eye"></i> Open</a><?php endif; ?>
+                                                <?php if ($st === 'pending'): ?>
+                                                    <button type="button" class="aa-btn ok" data-approve="<?php echo (int)$l['doc_id']; ?>"><i class="bi bi-check-lg"></i> Approve</button>
+                                                    <button type="button" class="aa-btn no" data-reject="<?php echo (int)$l['doc_id']; ?>"><i class="bi bi-x-lg"></i> Reject</button>
+                                                <?php elseif ($st === 'locked'): ?>
+                                                    <button type="button" class="aa-btn soft" data-unlock="<?php echo (int)$l['doc_id']; ?>" title="For example after a name change"><i class="bi bi-unlock"></i> Allow re-upload</button>
+                                                <?php elseif ($st === 'reopen'): ?>
+                                                    <button type="button" class="aa-btn soft" data-relock="<?php echo (int)$l['doc_id']; ?>"><i class="bi bi-lock"></i> Lock again</button>
+                                                <?php endif; ?>
+                                            </div>
+                                        </div>
+                                        <?php if (count($g['all']) > 1): ?>
+                                            <details class="aa-old"><summary>Earlier copies (<?php echo count($g['all']) - 1; ?>)</summary>
+                                                <?php foreach (array_slice($g['all'], 1) as $o): $os = da_row_state($o); ?>
+                                                    <div class="aa-line"><div><div class="meta"><?php echo $chip($os === 'pending' ? 'old' : $os); ?><span><?php echo $h($fmt($o['uploaded_on'])); ?></span>
+                                                        <?php if ($o['remarks']): ?><span>“<?php echo $h($o['remarks']); ?>”</span><?php endif; ?></div></div>
+                                                        <div class="aa-acts"><a class="aa-btn soft" href="<?php echo $h($o['file_path']); ?>" target="_blank" rel="noopener">Open</a></div></div>
+                                                <?php endforeach; ?>
+                                            </details>
+                                        <?php endif; ?>
+                                    <?php else: ?>
+                                        <div class="nm" style="font-weight:600"><?php echo $h($label); ?> <span class="text-muted fw-normal" style="font-size:13px">· <?php echo count($g['all']); ?> uploaded · can have many</span></div>
+                                        <?php foreach ($g['all'] as $r): $st = da_row_state($r);
+                                            if ($st === 'pending' && ($flags[$r['doc_id']] ?? 'review') !== 'review') $st = $flags[$r['doc_id']]; ?>
+                                            <div class="aa-item aa-line <?php echo (int)$r['doc_id'] === $focusDoc ? 'aa-focus' : ''; ?>" id="doc<?php echo (int)$r['doc_id']; ?>">
+                                                <div>
+                                                    <div class="nm" style="font-weight:500"><?php echo $h(trim(substr(da_title($r), strlen($label) + 1)) ?: 'Unnamed'); ?> <?php echo $chip($st); ?></div>
+                                                    <div class="meta"><span><?php echo $h($fmt($r['uploaded_on'])); ?> <?php echo $who($r, $person); ?></span><?php if ($st === 'rejected' && $r['remarks']): ?><span class="aa-why" style="margin:0">Why: <?php echo $h($r['remarks']); ?></span><?php endif; ?></div>
+                                                </div>
+                                                <div class="aa-acts">
+                                                    <a class="aa-btn soft" href="<?php echo $h($r['file_path']); ?>" target="_blank" rel="noopener"><i class="bi bi-eye"></i> Open</a>
+                                                    <?php if ($st === 'pending'): ?>
+                                                        <button type="button" class="aa-btn ok" data-approve="<?php echo (int)$r['doc_id']; ?>"><i class="bi bi-check-lg"></i> Approve</button>
+                                                        <button type="button" class="aa-btn no" data-reject="<?php echo (int)$r['doc_id']; ?>"><i class="bi bi-x-lg"></i> Reject</button>
+                                                    <?php endif; ?>
+                                                </div>
+                                            </div>
+                                        <?php endforeach; ?>
+                                        <?php if (!$g['all']): ?><div class="meta text-muted" style="font-size:13px">None uploaded.</div><?php endif; ?>
+                                    <?php endif; ?>
+                                </div>
+                            <?php endforeach; ?>
+                        </div>
+                    <?php endforeach; ?>
+                <?php endif; ?>
+            <?php endif; ?>
+        </section>
+    </main>
+
+    <!-- Reject: the reason is shown to the person -->
+    <div class="modal fade" id="aaReject" tabindex="-1" aria-labelledby="aaRejectTitle" aria-hidden="true">
+        <div class="modal-dialog modal-dialog-centered">
+            <div class="modal-content" style="border-radius:16px">
+                <div class="modal-header"><h5 class="modal-title" id="aaRejectTitle">Reject document</h5><button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button></div>
+                <div class="modal-body">
+                    <label class="form-label" for="aaWhy">Why? <span class="text-muted">The person sees this and uploads a new copy.</span></label>
+                    <textarea class="form-control" id="aaWhy" rows="3" maxlength="1000" placeholder="e.g. The photo is blurred, the name does not match, the back side is missing"></textarea>
+                    <div class="d-flex flex-wrap gap-2 mt-2">
+                        <?php foreach (['The file is blurred or cut off', 'Wrong document', 'Name does not match', 'Back side missing'] as $quick): ?>
+                            <button type="button" class="aa-btn soft" data-why="<?php echo $h($quick); ?>"><?php echo $h($quick); ?></button>
+                        <?php endforeach; ?>
+                    </div>
+                </div>
+                <div class="modal-footer"><button type="button" class="btn btn-light" data-bs-dismiss="modal">Cancel</button><button type="button" class="btn btn-danger" id="aaRejectGo">Reject</button></div>
+            </div>
+        </div>
+    </div>
 
     <a href="#" class="back-to-top d-flex align-items-center justify-content-center"><i class="bi bi-arrow-up-short"></i></a>
-
-    <!-- Vendor JS Files -->
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.2.3/dist/js/bootstrap.bundle.min.js" integrity="sha384-kenU1KFdBIe4zVF0s0G1M5b4hcpxyD9F7jL+jjXkk+Q2h455rYXK/7HAuoJl+0I4" crossorigin="anonymous"></script>
-
-    <!-- Template Main JS File -->
-      <script src="../assets_new/js/main.js"></script>
-  
-
+    <script src="https://code.jquery.com/jquery-3.7.1.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/select2@4.0.13/dist/js/select2.min.js"></script>
+    <script src="../assets_new/js/main.js"></script>
     <script>
-        $(document).ready(function() {
-            // Initialize DataTables if resultArr is not empty
-            <?php if (!empty($resultArr)) : ?>
-                $('#table-id').DataTable({
-                    paging: false,
-                    "order": [],
-                    "columnDefs": [{
-                            "orderable": false,
-                            "targets": 0
-                        } // Disable sorting for checkbox column
-                    ]
-                });
-            <?php endif; ?>
+        (function() {
+            const $ = (s, el = document) => el.querySelector(s);
+            const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+            // after a change the page reloads; this message shows once
+            try { const m = sessionStorage.getItem('aaToast'); if (m) { sessionStorage.removeItem('aaToast'); const t = document.createElement('div'); t.className = 'aa-toast'; t.textContent = m; document.body.appendChild(t); setTimeout(() => t.remove(), 3200); } } catch (e) { }
+            const focus = document.querySelector('.aa-focus'); if (focus) focus.scrollIntoView({ block: 'center' });
 
-            // Row selection functionality
-            $('.clickable-row').click(function(e) {
-                // Don't trigger selection if checkbox was clicked
-                if ($(e.target).is('input[type="checkbox"]') || $(e.target).is('a')) {
-                    return;
-                }
-
-                const checkbox = $(this).find('.row-checkbox');
-                checkbox.prop('checked', !checkbox.prop('checked'));
-                updateRowSelection(this);
-                updateBulkActionsPanel();
+            async function send(data) {
+                const fd = new FormData();
+                Object.entries(data).forEach(([k, v]) => Array.isArray(v) ? v.forEach(x => fd.append(k + '[]', x)) : fd.append(k, v));
+                const r = await fetch('archive_review_api.php', { method: 'POST', body: fd, headers: { 'X-Requested-With': 'fetch' } });
+                let d = {}; try { d = await r.json(); } catch (e) { }
+                if (!d.success) throw new Error(d.message || 'Could not save. Please try again.');
+                try { sessionStorage.setItem('aaToast', d.message); } catch (e) { }
+                location.reload();
+            }
+            const fail = (e) => alert(e.message);
+            const approve = (ids) => send({ action: 'decide', decision: 'approve', ids }).catch(fail);
+            let rejectIds = [];
+            const modal = document.getElementById('aaReject') && new bootstrap.Modal('#aaReject');
+            function reject(ids) {
+                rejectIds = ids; $('#aaWhy').value = '';
+                $('#aaRejectTitle').textContent = ids.length > 1 ? `Reject ${ids.length} documents` : 'Reject document';
+                modal.show(); setTimeout(() => $('#aaWhy').focus(), 300);
+            }
+            $$('[data-why]').forEach(b => b.addEventListener('click', () => { $('#aaWhy').value = b.dataset.why + '. '; $('#aaWhy').focus(); }));
+            $('#aaRejectGo')?.addEventListener('click', () => {
+                const why = $('#aaWhy').value.trim();
+                if (!why) { $('#aaWhy').focus(); return; }
+                $('#aaRejectGo').disabled = true;
+                send({ action: 'decide', decision: 'reject', ids: rejectIds, remarks: why }).catch((e) => { $('#aaRejectGo').disabled = false; fail(e); });
             });
-
-            // Checkbox change handler
-            $('.row-checkbox').change(function() {
-                updateRowSelection($(this).closest('tr'));
-                updateBulkActionsPanel();
+            document.addEventListener('click', (e) => {
+                const a = e.target.closest('[data-approve]'); if (a) { a.disabled = true; approve([a.dataset.approve]); return; }
+                const r = e.target.closest('[data-reject]'); if (r) { reject([r.dataset.reject]); return; }
+                const u = e.target.closest('[data-unlock]'); if (u && confirm('Allow a new copy to be uploaded? The approved one stays in the history.')) { send({ action: 'unlock', id: u.dataset.unlock }).catch(fail); return; }
+                const l = e.target.closest('[data-relock]'); if (l) send({ action: 'relock', id: l.dataset.relock }).catch(fail);
             });
-
-            // Select all functionality
-            $('#selectAll').change(function() {
-                const isChecked = $(this).prop('checked');
-                $('.row-checkbox').prop('checked', isChecked);
-                $('.clickable-row').each(function() {
-                    updateRowSelection(this);
-                });
-                updateBulkActionsPanel();
-            });
-        });
-
-        function updateRowSelection(row) {
-            const $row = $(row);
-            const isChecked = $row.find('.row-checkbox').prop('checked');
-
-            if (isChecked) {
-                $row.addClass('selected-row');
-            } else {
-                $row.removeClass('selected-row');
+            // selecting several in the queue
+            const boxes = $$('.aa-cb');
+            const sel = () => boxes.filter(b => b.checked).map(b => b.value);
+            function paint() {
+                const n = sel().length;
+                $('#aaBulk')?.classList.toggle('on', n > 0); if ($('#aaSel')) $('#aaSel').textContent = n;
+                boxes.forEach(b => b.closest('tr').classList.toggle('sel', b.checked));
+                if ($('#aaAll')) $('#aaAll').checked = n > 0 && n === boxes.length;
             }
-        }
+            boxes.forEach(b => b.addEventListener('change', paint));
+            $('#aaAll')?.addEventListener('change', (e) => { boxes.forEach(b => b.checked = e.target.checked); paint(); });
+            $('#aaBulkOk')?.addEventListener('click', () => { if (confirm(`Approve ${sel().length} document(s)?`)) approve(sel()); });
+            $('#aaBulkNo')?.addEventListener('click', () => reject(sel()));
+            $('#aaBulkClear')?.addEventListener('click', () => { boxes.forEach(b => b.checked = false); paint(); });
 
-        function updateBulkActionsPanel() {
-            const selectedCount = $('.row-checkbox:checked').length;
-            const $bulkPanel = $('#bulkActionsPanel');
-            const $selectedCount = $('#selectedCount');
-            const $selectedCountText = $('#selectedCountText');
-
-            $selectedCount.text(selectedCount);
-            $selectedCountText.text(selectedCount);
-
-            if (selectedCount > 0) {
-                $bulkPanel.show();
-            } else {
-                $bulkPanel.hide();
+            // find a person
+            if (window.jQuery && jQuery.fn.select2 && document.getElementById('aaWho')) {
+                jQuery('#aaWho').select2({
+                    theme: 'bootstrap-5', placeholder: 'Find a person by name or number', allowClear: true, width: '100%', minimumInputLength: 2,
+                    ajax: { url: 'fetch_associates.php', dataType: 'json', delay: 250, data: (p) => ({ q: p.term }), processResults: (d) => ({ results: d.results || d }) }
+                }).on('select2:select', function() { this.form.submit(); });
             }
-
-            // Update select all checkbox
-            const totalRows = $('.row-checkbox').length;
-            const allChecked = $('.row-checkbox:checked').length === totalRows;
-            $('#selectAll').prop('checked', allChecked);
-        }
-
-        function clearSelection() {
-            $('.row-checkbox').prop('checked', false);
-            $('.clickable-row').removeClass('selected-row');
-            updateBulkActionsPanel();
-        }
-
-        function showBulkReviewModal() {
-            const selectedDocs = getSelectedDocIds();
-            if (selectedDocs.length === 0) {
-                alert('Please select at least one document.');
-                return;
-            }
-
-            // Reset form
-            $('#bulk_action_type').val('');
-            $('#bulk_reviewer_remarks').val('');
-            $('#modalSelectedCount').text(selectedDocs.length);
-            $('#selected_docs').val(selectedDocs.join(','));
-
-            // Reset confirm button to normal state
-            resetConfirmButton();
-
-            new bootstrap.Modal(document.getElementById('bulkReviewModal')).show();
-        }
-
-        function setSubmittingState() {
-            const confirmButton = document.getElementById('confirmButton');
-            const cancelButton = document.getElementById('cancelButton');
-            const buttonText = confirmButton.querySelector('.button-text');
-            const spinner = confirmButton.querySelector('.spinner-border');
-
-            // Disable button and show spinner
-            confirmButton.disabled = true;
-            buttonText.textContent = 'Submitting...';
-            spinner.classList.remove('d-none');
-
-            // Also disable cancel button during submission
-            cancelButton.disabled = true;
-        }
-
-        function resetConfirmButton() {
-            const confirmButton = document.getElementById('confirmButton');
-            const cancelButton = document.getElementById('cancelButton');
-            const buttonText = confirmButton.querySelector('.button-text');
-            const spinner = confirmButton.querySelector('.spinner-border');
-
-            // Enable button and hide spinner
-            confirmButton.disabled = false;
-            buttonText.textContent = 'Confirm';
-            spinner.classList.add('d-none');
-
-            // Enable cancel button
-            cancelButton.disabled = false;
-        }
-
-        function getSelectedDocIds() {
-            const selectedDocs = [];
-            $('.row-checkbox:checked').each(function() {
-                selectedDocs.push($(this).val());
-            });
-            return selectedDocs;
-        }
-
-        async function submitBulkAction() {
-            const actionType = $('#bulk_action_type').val();
-            const remarks = $('#bulk_reviewer_remarks').val();
-
-            if (!actionType) {
-                alert('Please select an action (Approve or Reject).');
-                return;
-            }
-
-            if (!remarks.trim()) {
-                alert('Please enter remarks for the bulk action.');
-                return;
-            }
-
-            // Set submitting state
-            setSubmittingState();
-
-            try {
-                const form = document.getElementById('bulkReviewForm');
-                const formData = new FormData(form);
-
-                const response = await fetch('payment-api.php', {
-                    method: 'POST',
-                    body: formData
-                });
-
-                const data = await response.json();
-
-                if (data.success) {
-                    // Close modal first
-                    bootstrap.Modal.getInstance(document.getElementById('bulkReviewModal')).hide();
-                    // Show success message
-                    alert(data.message);
-                    // Reload page to see changes
-                    location.reload();
-                } else {
-                    throw new Error(data.message || 'Unknown error occurred');
-                }
-            } catch (error) {
-                console.error('Error:', error);
-                alert('Error: ' + error.message);
-                // Reset button state on error
-                resetConfirmButton();
-            }
-        }
-    </script>
-    <script>
-        $(document).ready(function() {
-            // Initialize Select2 for associate numbers
-            $('#user_id').select2({
-                ajax: {
-                    url: 'fetch_associates.php',
-                    dataType: 'json',
-                    delay: 250,
-                    data: function(params) {
-                        return {
-                            q: params.term
-                        };
-                    },
-                    processResults: function(data) {
-                        return {
-                            results: data.results
-                        };
-                    },
-                    cache: true
-                },
-                minimumInputLength: 2,
-                placeholder: 'Select associate(s)',
-                allowClear: true,
-                width: '100%',
-                theme: 'bootstrap-5'
-            });
-        });
+        })();
     </script>
 </body>
 
-</html>
+</html>
