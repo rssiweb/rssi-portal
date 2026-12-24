@@ -144,7 +144,7 @@ if (!$result) {
                                         while ($row = pg_fetch_assoc($result)): ?>
                                             <tr>
                                                 <td><?= $serial++ ?></td>
-                                                <td><?= htmlspecialchars($row['internal_event_name'] ?? '') ?></td>
+                                                <td><?= htmlspecialchars($row['internal_event_name'] ?? ($row['event_name_id'] === null || $row['event_name_id'] === '' ? 'General update' : '')) ?></td>
                                                 <td><?= htmlspecialchars((new DateTime($row['event_date']))->format('d/m/Y')); ?></td>
 
                                                 <td>
@@ -169,7 +169,18 @@ if (!$result) {
                                                     <?= htmlspecialchars($row['event_location_name'] ?? $row['event_location'] ?? '—') ?>
                                                 </td>
                                                 <td>
-                                                    <?= $row['event_image_url'] ? '<a href="' . htmlspecialchars($row['event_image_url']) . '" target="_blank">Link</a>' : null ?>
+                                                    <?php
+                                                    // photos and video saved with the post (events.media); older posts have one photo in event_image_url
+                                                    $pwMedia = !empty($row['media']) ? (json_decode($row['media'], true) ?: []) : [];
+                                                    if (!$pwMedia && $row['event_image_url']) $pwMedia = [['type' => 'image', 'url' => $row['event_image_url']]];
+                                                    $pwN = 0;
+                                                    foreach ($pwMedia as $pwM) {
+                                                        $pwUrl = $pwM['type'] === 'video' ? ($pwM['src'] ?? '') : ($pwM['url'] ?? '');
+                                                        if (!$pwUrl) continue;
+                                                        $pwLabel = $pwM['type'] === 'video' ? 'Video' : 'Photo ' . (++$pwN);
+                                                        echo '<a href="' . htmlspecialchars($pwUrl) . '" target="_blank" rel="noopener" class="d-block">' . $pwLabel . '</a>';
+                                                    }
+                                                    ?>
                                                 </td>
                                                 <td>
                                                     <?php if ($row['review_status'] === 'Approved' || $row['review_status'] === 'Rejected'): ?>
@@ -311,4 +322,4 @@ if (!$result) {
     </script>
 </body>
 
-</html>
+</html>

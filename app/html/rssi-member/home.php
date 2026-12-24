@@ -12,133 +12,105 @@ if (!isLoggedIn("aid")) {
 }
 
 validation();
-?>
-<?php
-// Query for certificates
-$query = "
-    SELECT 
-        c.awarded_to_id,
-        c.badge_name,
-        c.issuedon,
-        COALESCE(m.fullname, c.awarded_to_name, c.awarded_to_id) AS fullname,
-        m.photo
-    FROM certificate c
-    LEFT JOIN rssimyaccount_members m 
-        ON c.awarded_to_id = m.associatenumber
-    WHERE c.badge_name NOT IN (
-        'Experience Letter',
-        'Offer Letter',
-        'Joining Letter',
-        'Employment Verification Letter',
-        'Compensation Letter'
-    )
-    ORDER BY c.issuedon DESC
-    LIMIT 3";
 
-$result = pg_query($con, $query);
-?>
-<?php
-// Query for events
-$query_event = "
-    SELECT e.event_name_id, e.event_id, e.event_description, e.event_date, e.event_location, e.event_image_url, 
-           e.created_at, m.fullname, m.photo 
-    FROM events e
-    JOIN rssimyaccount_members m ON e.created_by = m.associatenumber
-    WHERE e.review_status = 'Approved'
-    ORDER BY e.created_at DESC
-    LIMIT 3";
-$result_event = pg_query($con, $query_event);
+/*
+ * Home page. The feed (posts, reactions, comments, pins) loads from home_feed_api.php and posts are created by create_post.php.
+ * Needs migrations/home_feed.sql. Everything else on the page is read here.
+ */
+$h = fn($v) => htmlspecialchars((string)($v ?? ''), ENT_QUOTES, 'UTF-8');
+$hmQ = function (string $sql, array $p = []) use ($con) {
+  $r = @pg_query_params($con, $sql, $p);
+  if (!$r) { error_log('[home] ' . pg_last_error($con)); return []; }
+  return pg_fetch_all($r) ?: [];
+};
+$hmInitials = function (?string $name): string {
+  $p = preg_split('/\s+/', trim((string)$name)) ?: [];
+  return mb_strtoupper(mb_substr($p[0] ?? '?', 0, 1) . (count($p) > 1 ? mb_substr(end($p), 0, 1) : ''));
+};
+$hmAvatar = function (?string $name, ?string $photo, int $size = 36, string $cls = '') use ($h, $hmInitials) {
+  $st = "width:{$size}px;height:{$size}px;font-size:" . round($size * .38) . "px";
+  return $photo
+    ? '<img class="hm-av ' . $cls . '" style="' . $st . '" src="' . $h($photo) . '" alt="" loading="lazy" data-i="' . $h($hmInitials($name)) . '">'
+    : '<span class="hm-av ' . $cls . '" style="' . $st . '">' . $h($hmInitials($name)) . '</span>';
+};
+$hmNum = fn($v) => rtrim(rtrim(number_format((float)$v, 1, '.', ''), '0'), '.');
 
-if (!$result_event) {
-  echo "<script>alert('Failed to fetch certificates or events');</script>";
-  exit;
-}
-?>
-<?php
-// Assuming you have a database connection in $con and $associatenumber holds the current user ID.
+$today = date('Y-m-d');
+$isAdmin = (($role ?? '') === 'Admin');
+$me = (string)$associatenumber;
+$meRow = $hmQ("SELECT fullname, photo, depb, doj FROM rssimyaccount_members WHERE associatenumber = $1", [$me])[0] ?? [];
+$myDepb = trim((string)($meRow['depb'] ?? ''));
 
-function getLikeCount($event_id, $con)
-{
-  $query = "SELECT COUNT(*) FROM likes WHERE event_id = $1";
-  $result = pg_query_params($con, $query, array($event_id));
-  return pg_fetch_result($result, 0, 0);
-}
+/* ---------------------------------------------------------------- your day */
+// holidays and events today, scoped to the person's centre like the calendar (admins see all)
+$scope = $isAdmin ? '' : ($myDepb !== '' ? " AND (location IS NULL OR location::text = \$2)" : " AND location IS NULL");
+$scopeP = (!$isAdmin && $myDepb !== '') ? [$today, $myDepb] : [$today];
+$todayHolidays = array_values(array_unique(array_column($hmQ("SELECT holiday_name FROM holidays WHERE holiday_date = \$1 $scope ORDER BY holiday_name", $scopeP), 'holiday_name')));
+$todayEvents = $hmQ("SELECT id, event_name, is_full_day, event_start_time FROM internal_events WHERE event_date = \$1 $scope ORDER BY event_start_time NULLS FIRST, event_name", $scopeP);
 
-function getLikedUsers($event_id, $con)
-{
-  $query = "
-    SELECT COALESCE(m.fullname, s.applicant_name) AS fullname
-    FROM likes l
-    LEFT JOIN rssimyaccount_members m ON l.user_id = m.associatenumber
-    LEFT JOIN signup s ON l.user_id = s.application_number
-    WHERE l.event_id = $1
-  ";
-  $result = pg_query_params($con, $query, array($event_id));
+// my attendance today (first punch = in, last = out)
+$punch = $hmQ("SELECT MIN(punch_in) AS pin, MAX(punch_in) AS pout, COUNT(*) AS n FROM attendance WHERE user_id = $1 AND punch_in >= $2::date AND punch_in < ($2::date + 1)", [$me, $today])[0] ?? [];
+$onLeaveMe = $hmQ("SELECT typeofleave, halfday FROM leavedb_leavedb WHERE applicantid = $1 AND status = 'Approved' AND $2::date BETWEEN fromdate AND todate LIMIT 1", [$me, $today])[0] ?? null;
 
-  $likedUsers = [];
-  while ($row = pg_fetch_assoc($result)) {
-    $likedUsers[] = $row['fullname'];
-  }
+// leave balance (same rule as leave.php)
+$lyear = (date('m') <= 3) ? (date('Y') - 1) . '-' . date('Y') : date('Y') . '-' . (date('Y') + 1);
+$lb = $hmQ("SELECT
+    (SELECT COALESCE(SUM(allo_daycount), 0) FROM leaveallocation WHERE allo_applicantid = $1 AND allo_leavetype = 'Casual Leave' AND allo_academicyear = $2)
+  + (SELECT COALESCE(SUM(adj_day), 0) FROM leaveadjustment WHERE adj_applicantid = $1 AND adj_leavetype = 'Casual Leave' AND adj_academicyear = $2)
+  - (SELECT COALESCE(SUM(days), 0) FROM leavedb_leavedb WHERE applicantid = $1 AND typeofleave = 'Casual Leave' AND lyear = $2 AND (status IS NULL OR status <> 'Rejected')) AS cl,
+    (SELECT COALESCE(SUM(allo_daycount), 0) FROM leaveallocation WHERE allo_applicantid = $1 AND allo_leavetype = 'Sick Leave' AND allo_academicyear = $2)
+  + (SELECT COALESCE(SUM(adj_day), 0) FROM leaveadjustment WHERE adj_applicantid = $1 AND adj_leavetype = 'Sick Leave' AND adj_academicyear = $2)
+  - (SELECT COALESCE(SUM(days), 0) FROM leavedb_leavedb WHERE applicantid = $1 AND typeofleave = 'Sick Leave' AND lyear = $2 AND (status IS NULL OR status <> 'Rejected')) AS sl", [$me, $lyear])[0] ?? ['cl' => 0, 'sl' => 0];
 
-  shuffle($likedUsers);
+// who is on approved leave today (names only); admins see everyone, others their own centre
+$olScope = $isAdmin || $myDepb === '' ? '' : ' AND m.depb = $2';
+$onLeave = $hmQ("SELECT DISTINCT ON (l.applicantid) l.applicantid, m.fullname, m.photo, l.halfday
+    FROM leavedb_leavedb l JOIN rssimyaccount_members m ON m.associatenumber = l.applicantid
+    WHERE l.status = 'Approved' AND \$1::date BETWEEN l.fromdate AND l.todate $olScope
+    ORDER BY l.applicantid", $olScope ? [$today, $myDepb] : [$today]);
 
-  return $likedUsers;
-}
-
-function hasUserLiked($event_id, $user_id, $con)
-{
-  $query = "SELECT COUNT(*) FROM likes WHERE event_id = $1 AND user_id = $2";
-  $result = pg_query_params($con, $query, array($event_id, $user_id));
-  return pg_fetch_result($result, 0, 0) > 0;
+/* ---------------------------------------------------------------- gems leaderboard */
+$fyStart = (date('n') >= 4 ? date('Y') : date('Y') - 1) . '-04-01';
+$boards = [];
+foreach (['month' => [date('Y-m-01'), 'This month'], 'year' => [$fyStart, 'This year'], 'all' => ['2000-01-01', 'All time']] as $k => [$from, $label]) {
+  $rows = $hmQ("SELECT t.*, RANK() OVER (ORDER BY t.gems DESC) AS rk FROM (
+      SELECT c.awarded_to_id AS id, SUM(c.gems) AS gems, COUNT(*) AS awards, m.fullname, m.photo
+      FROM certificate c JOIN rssimyaccount_members m ON m.associatenumber = c.awarded_to_id
+      WHERE c.gems > 0 AND c.issuedon >= \$1::date AND m.filterstatus = 'Active'
+      GROUP BY c.awarded_to_id, m.fullname, m.photo) t
+    ORDER BY rk, fullname", [$from]);
+  $mine = null;
+  foreach ($rows as $r) if ($r['id'] === $me) { $mine = $r; break; }
+  $boards[$k] = ['label' => $label, 'top' => array_slice($rows, 0, 5), 'mine' => $mine, 'count' => count($rows)];
 }
 
-if ($_SERVER['REQUEST_METHOD'] === 'POST') {
-  $event_id = $_POST['event_id'];
-  $user_id = $_POST['user_id'];
-
-  if (hasUserLiked($event_id, $user_id, $con)) {
-    $query = "DELETE FROM likes WHERE event_id = $1 AND user_id = $2";
-    pg_query_params($con, $query, array($event_id, $user_id));
-
-    $likedUsers = getLikedUsers($event_id, $con);
-
-    echo json_encode([
-      'success' => true,
-      'liked' => false,
-      'like_count' => getLikeCount($event_id, $con),
-      'liked_users' => $likedUsers
-    ]);
-  } else {
-    $query = "INSERT INTO likes (event_id, user_id) VALUES ($1, $2)";
-    pg_query_params($con, $query, array($event_id, $user_id));
-
-    $likedUsers = getLikedUsers($event_id, $con);
-
-    echo json_encode([
-      'success' => true,
-      'liked' => true,
-      'like_count' => getLikeCount($event_id, $con),
-      'liked_users' => $likedUsers
-    ]);
-  }
-  exit;
-}
-?>
-<?php
-if (!function_exists('makeClickableLinks')) {
-  function makeClickableLinks($text)
-  {
-    // Regular expression to identify URLs in the text
-    $text = preg_replace(
-      '~(https?://[^\s]+)~i', // Match URLs starting with http or https
-      '<a href="$1" target="_blank">$1</a>', // Replace with anchor tag
-      $text
-    );
-    return $text;
+/* ---------------------------------------------------------------- work anniversaries (next 7 days) */
+$anniv = [];
+foreach ($hmQ("SELECT associatenumber, fullname, photo, doj FROM rssimyaccount_members WHERE filterstatus = 'Active' AND doj IS NOT NULL AND doj < $1::date", [$today]) as $r) {
+  $doj = strtotime($r['doj']);
+  for ($i = 0; $i < 7; $i++) {
+    $d = strtotime("$today +$i day");
+    $md = date('m-d', $doj) === '02-29' && !date('L', $d) ? '02-28' : date('m-d', $doj);
+    if (date('m-d', $d) !== $md) continue;
+    $years = (int)date('Y', $d) - (int)date('Y', $doj);
+    if ($years >= 1) $anniv[] = $r + ['in' => $i, 'years' => $years, 'on' => date('Y-m-d', $d)];
+    break;
   }
 }
-?>
+usort($anniv, fn($a, $b) => [$a['in'], $a['fullname']] <=> [$b['in'], $b['fullname']]);
 
+/* ---------------------------------------------------------------- recognitions (latest certificates) */
+$recognitions = $hmQ("SELECT c.awarded_to_id, c.badge_name, c.issuedon, c.gems,
+        COALESCE(m.fullname, c.awarded_to_name, c.awarded_to_id) AS fullname, m.photo
+    FROM certificate c LEFT JOIN rssimyaccount_members m ON c.awarded_to_id = m.associatenumber
+    WHERE c.badge_name NOT IN ('Experience Letter', 'Offer Letter', 'Joining Letter', 'Employment Verification Letter', 'Compensation Letter')
+    ORDER BY c.issuedon DESC LIMIT 3");
+
+$firstName = explode(' ', trim((string)$fullname))[0];
+$hour = (int)date('H');
+$greeting = $hour >= 5 && $hour < 12 ? 'Good morning' : ($hour < 17 && $hour >= 12 ? 'Good afternoon' : 'Good evening');
+$isSunday = date('w') === '0';
+?>
 <!doctype html>
 <html lang="en">
 
@@ -159,418 +131,343 @@ if (!function_exists('makeClickableLinks')) {
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <?php include 'includes/meta.php' ?>
 
-
-
   <!-- Favicons -->
   <link href="../img/favicon.ico" rel="icon">
   <!-- Vendor CSS Files -->
   <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.2.3/dist/css/bootstrap.min.css" rel="stylesheet" integrity="sha384-rbsA2VBKQhggwzxH7pPCaAqO46MgnOM80zW1RWuH61DGLwZJEdK2Kadq2F9CUG65" crossorigin="anonymous">
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css">
-  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css">
 
   <!-- Template Main CSS File -->
   <link href="../assets_new/css/style.css?v=1.1.0" rel="stylesheet">
   <!-- Quill CSS -->
   <link href="https://cdn.quilljs.com/1.3.7/quill.snow.css" rel="stylesheet">
+  <!-- Select2 CSS -->
+  <link href="https://cdn.jsdelivr.net/npm/select2@4.1.0-rc.0/dist/css/select2.min.css" rel="stylesheet" />
+  <link href="https://cdn.jsdelivr.net/npm/select2-bootstrap-5-theme@1.3.0/dist/select2-bootstrap-5-theme.min.css" rel="stylesheet" />
 
   <script src="https://cdn.jsdelivr.net/gh/manucaralmo/GlowCookies@3.0.1/src/glowCookies.min.js"></script>
   <!-- Glow Cookies v3.0.1 -->
   <script>
     glowCookies.start('en', {
       analytics: 'G-S25QWTFJ2S',
-      //facebookPixel: '',
       policyLink: 'https://www.rssi.in/disclaimer'
     });
   </script>
   <style>
-    /* Default desktop view */
-    .responsive-iframe {
-      width: 800px;
-      height: 400px;
-    }
+    /* ---------- page */
+    .hm { --ink: #1f2937; --sub: #6b7280; --mute: #9aa3b2; --line: #eceff4; --soft: #f6f8fb; --blue: #1a73e8; --blue-soft: #e8f0fe; --card: #fff; color: var(--ink); }
+    .hm-card { background: var(--card); border: 0; border-radius: 16px; box-shadow: 0 1px 2px rgba(15, 23, 42, .04), 0 6px 18px rgba(15, 23, 42, .05); padding: 18px; margin-bottom: 18px; }
+    .hm-card > h5, .hm-h { font-size: 16px; font-weight: 600; color: var(--ink); margin: 0 0 12px; display: flex; align-items: center; gap: 8px; font-family: inherit; padding: 0; }
+    .hm-h .r { margin-left: auto; font-size: 13px; font-weight: 500; }
+    .hm-av { border-radius: 50%; object-fit: cover; flex: none; display: inline-flex; align-items: center; justify-content: center; background: #dbe4f3; color: #3d4b66; font-weight: 600; letter-spacing: .02em; }
+    .hm a { text-decoration: none; }
 
-    /* Mobile view */
-    @media (max-width: 768px) {
-      .responsive-iframe {
-        width: 100%;
-        height: auto;
-      }
-    }
+    /* ---------- your day */
+    .yd-top { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 6px 16px; margin-bottom: 14px; }
+    .yd-top h2 { font-size: 22px; font-weight: 600; margin: 0; color: var(--ink); }
+    .yd-top .dt { color: var(--sub); font-size: 14px; }
+    .yd-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; }
+    .yd-tile { background: var(--soft); border-radius: 14px; padding: 12px 14px; display: flex; flex-direction: column; gap: 4px; min-width: 0; color: inherit; border: 0; text-align: left; transition: background .15s, transform .15s; }
+    a.yd-tile:hover, button.yd-tile:hover { background: #eef2f8; transform: translateY(-1px); color: inherit; }
+    .yd-tile .k { font-size: 11.5px; text-transform: uppercase; letter-spacing: .05em; color: var(--sub); font-weight: 600; display: flex; align-items: center; gap: 6px; }
+    .yd-tile .k i { font-size: 14px; }
+    .yd-tile .v { font-size: 17px; font-weight: 600; line-height: 1.3; overflow: hidden; text-overflow: ellipsis; }
+    .yd-tile .s { font-size: 12.5px; color: var(--sub); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .yd-tile.t-hol { background: #fdeeec; } .yd-tile.t-hol .k { color: #b3261e; }
+    .yd-tile.t-ev { background: #e9f5ee; } .yd-tile.t-ev .k { color: #18794e; }
+    .yd-tile.t-warn { background: #fff5dd; } .yd-tile.t-warn .k { color: #8a5a00; }
+    .yd-tile.t-ok .k { color: #18794e; }
+    .yd-stack { display: flex; align-items: center; margin-top: 2px; }
+    .yd-stack .hm-av { border: 2px solid var(--soft); margin-left: -8px; }
+    .yd-stack .hm-av:first-child { margin-left: 0; }
+    .yd-stack .more { margin-left: 6px; font-size: 12.5px; color: var(--sub); }
 
-    .create-post-icon i {
-      font-size: 1.5rem;
-      /* Adjust icon size */
-      opacity: 0.8;
-      /* Slight fade */
-      transition: opacity 0.3s ease, transform 0.2s ease;
-    }
+    /* ---------- composer */
+    .cp-closed { display: flex; align-items: center; gap: 12px; }
+    .cp-open-btn { flex: 1; text-align: left; border: 0; background: var(--soft); border-radius: 24px; padding: 11px 18px; color: var(--sub); font-size: 15px; transition: background .15s; }
+    .cp-open-btn:hover { background: #eef2f8; }
+    .cp-quick { display: flex; gap: 4px; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line); }
+    .cp-quick button { border: 0; background: none; border-radius: 10px; padding: 6px 12px; font-size: 14px; color: #4b5563; font-weight: 500; display: inline-flex; align-items: center; gap: 7px; }
+    .cp-quick button:hover { background: var(--soft); }
+    .cp-quick .i1 { color: #1e8e3e; } .cp-quick .i2 { color: var(--blue); } .cp-quick .i3 { color: #c26401; }
+    .cp-form { display: none; }
+    .cp.open .cp-closed, .cp.open .cp-quick { display: none; }
+    .cp.open .cp-form { display: block; }
+    .cp-head { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }
+    .cp-head .who { font-weight: 600; line-height: 1.2; }
+    .cp-head .who small { display: block; font-weight: 400; color: var(--sub); font-size: 12.5px; }
+    .cp-seg { margin-left: auto; display: inline-flex; background: var(--soft); border-radius: 10px; padding: 3px; }
+    .cp-seg button { border: 0; background: none; border-radius: 8px; padding: 5px 12px; font-size: 13px; color: #4b5563; font-weight: 500; }
+    .cp-seg button.on { background: #fff; color: var(--ink); box-shadow: 0 1px 2px rgba(0, 0, 0, .08); }
+    .cp-event { margin-bottom: 10px; display: none; }
+    .cp-form.ev .cp-event { display: block; }
+    .cp-editor-wrap { border: 1px solid #e3e7ee; border-radius: 12px; overflow: hidden; transition: border-color .15s, box-shadow .15s; }
+    .cp-editor-wrap:focus-within { border-color: #b9cdf6; box-shadow: 0 0 0 3px #e8f0fe; }
+    .cp-editor-wrap .ql-toolbar.ql-snow { border: 0; border-bottom: 1px solid var(--line); background: #fafbfd; padding: 6px 8px; }
+    .cp-editor-wrap .ql-container.ql-snow { border: 0; font-size: 15px; font-family: inherit; }
+    .cp-editor-wrap .ql-editor { min-height: 120px; max-height: 360px; overflow-y: auto; line-height: 1.55; }
+    .cp-editor-wrap .ql-editor.ql-blank::before { color: #a3acba; font-style: normal; }
+    .cp-meta { display: flex; justify-content: space-between; font-size: 12px; color: var(--mute); padding: 4px 4px 0; }
+    .cp-meta .over { color: #d93025; font-weight: 600; }
+    .cp-drop { margin-top: 10px; border: 1.5px dashed #d5dce7; border-radius: 12px; padding: 12px; text-align: center; color: var(--sub); font-size: 13.5px; cursor: pointer; transition: background .15s, border-color .15s; }
+    .cp-drop:hover, .cp-drop.drag { background: #f3f7ff; border-color: #9ab8f0; color: #2f55a8; }
+    .cp-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 10px; }
+    .cp-tools button { border: 0; background: var(--soft); border-radius: 10px; padding: 6px 12px; font-size: 13.5px; color: #374151; font-weight: 500; display: inline-flex; align-items: center; gap: 7px; }
+    .cp-tools button:hover { background: #eef2f8; }
+    .cp-tools .i3 { color: #c26401; } .cp-tools .i4 { color: #d93025; }
+    .cp-tools .cnt { font-size: 12px; color: var(--mute); margin-left: auto; }
+    .cp-tiles { display: none; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 8px; margin-top: 10px; }
+    .cp-tiles.on { display: grid; }
+    .cp-tile { position: relative; aspect-ratio: 1; border-radius: 10px; overflow: hidden; background: var(--soft); cursor: grab; }
+    .cp-tile img { width: 100%; height: 100%; object-fit: cover; display: block; }
+    .cp-tile .x { position: absolute; top: 4px; right: 4px; border: 0; border-radius: 50%; width: 24px; height: 24px; background: rgba(15, 23, 42, .65); color: #fff; font-size: 11px; display: flex; align-items: center; justify-content: center; }
+    .cp-tile .bar { position: absolute; left: 6px; right: 6px; bottom: 6px; height: 4px; border-radius: 3px; background: rgba(255, 255, 255, .6); overflow: hidden; }
+    .cp-tile .bar i { display: block; height: 100%; background: var(--blue); width: 0; transition: width .2s; }
+    .cp-tile.up img { opacity: .55; }
+    .cp-tile.bad { outline: 2px solid #d93025; }
+    .cp-tile.bad img { opacity: .55; }
+    .cp-tile .retry { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); border: 0; border-radius: 20px; background: #fff; color: #d93025; font-size: 12.5px; font-weight: 600; padding: 4px 11px; box-shadow: 0 2px 8px rgba(0, 0, 0, .25); white-space: nowrap; display: inline-flex; align-items: center; gap: 4px; }
+    .cp-tile .retry:hover { background: #fff5f4; }
+    .cp-tile .one { position: absolute; left: 6px; top: 6px; background: rgba(15, 23, 42, .65); color: #fff; font-size: 10.5px; border-radius: 5px; padding: 0 6px; }
+    .cp-tile.dragging { opacity: .4; }
+    .cp-add { aspect-ratio: 1; border: 1.5px dashed #d5dce7; border-radius: 10px; background: none; color: var(--sub); font-size: 13px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; }
+    .cp-add:hover { background: #f3f7ff; border-color: #9ab8f0; color: #2f55a8; }
+    .cp-add i { font-size: 20px; }
+    .cp-vid { display: none; margin-top: 10px; background: var(--soft); border-radius: 12px; padding: 12px; }
+    .cp-vid.on { display: block; }
+    .cp-vid .row1 { display: flex; gap: 8px; }
+    .cp-vid input { flex: 1; min-width: 0; border: 1px solid #e3e7ee; border-radius: 10px; padding: 8px 12px; font-size: 14px; outline: none; background: #fff; }
+    .cp-vid input:focus { border-color: #b9cdf6; box-shadow: 0 0 0 3px #e8f0fe; }
+    .cp-vid .or { font-size: 12.5px; color: var(--sub); margin-top: 8px; }
+    .cp-vid .or button { border: 0; background: none; padding: 0; color: var(--blue); font-weight: 500; font-size: 12.5px; }
+    .cp-vid .shown { position: relative; }
+    .cp-vid .x { position: absolute; top: 8px; right: 8px; z-index: 2; border: 0; border-radius: 50%; width: 30px; height: 30px; background: rgba(15, 23, 42, .7); color: #fff; }
+    .cp-vid .prog { font-size: 13px; color: var(--sub); }
+    .cp-vid .prog .bar { height: 6px; border-radius: 4px; background: #e3e7ee; overflow: hidden; margin-top: 6px; }
+    .cp-vid .prog .bar i { display: block; height: 100%; width: 0; background: var(--blue); transition: width .2s; }
+    .vid-box { position: relative; width: 100%; aspect-ratio: 16 / 9; border-radius: 12px; overflow: hidden; background: #000; }
+    .vid-box iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
+    .cp-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; }
+    .cp-foot .note { font-size: 12.5px; color: var(--sub); margin-right: auto; display: flex; align-items: center; gap: 6px; }
+    .hm-btn { border: 0; border-radius: 10px; padding: 8px 16px; font-weight: 500; font-size: 14px; display: inline-flex; align-items: center; gap: 6px; }
+    .hm-btn.pri { background: var(--blue); color: #fff; }
+    .hm-btn.pri:hover { background: #1765cc; }
+    .hm-btn.pri:disabled { background: #a8c4f2; }
+    .hm-btn.ghost { background: var(--soft); color: #4b5563; }
+    .hm-btn.ghost:hover { background: #eef2f8; }
+    .cp-err { margin-top: 10px; display: none; }
+    .select2-container--bootstrap-5 .select2-selection { border-radius: 10px; border-color: #e3e7ee; min-height: 40px; }
 
-    .create-post-icon:hover i {
-      opacity: 1;
-      /* Fully visible on hover */
-      transform: scale(1.1);
-      /* Slightly enlarge */
-    }
+    /* ---------- feed */
+    .fd-filters { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 14px; }
+    .fd-filters button { border: 0; background: #fff; border-radius: 20px; padding: 6px 14px; font-size: 13.5px; color: #4b5563; font-weight: 500; box-shadow: 0 1px 2px rgba(15, 23, 42, .06); }
+    .fd-filters button.on { background: var(--blue-soft); color: #1967d2; }
+    .fd-filters button .n { background: #fde7c4; color: #8a5a00; border-radius: 9px; font-size: 11px; padding: 0 6px; margin-left: 4px; }
+    .pc { padding: 16px 18px 6px; }
+    .pc.pinned { box-shadow: 0 0 0 2px #d6e4fd, 0 6px 18px rgba(15, 23, 42, .05); }
+    .pc-head { display: flex; align-items: center; gap: 11px; }
+    .pc-head .nm { font-weight: 600; line-height: 1.25; }
+    .pc-head .meta { font-size: 12.5px; color: var(--sub); }
+    .pc-head .tags { margin-left: auto; display: flex; align-items: center; gap: 6px; }
+    .pc-tag { font-size: 11.5px; font-weight: 600; border-radius: 20px; padding: 2px 9px; white-space: nowrap; }
+    .pc-tag.pin { background: var(--blue-soft); color: #1967d2; }
+    .pc-tag.review { background: #fff4d6; color: #8a5a00; }
+    .pc-tag.rejected { background: #fde7e5; color: #a50e0e; }
+    .pc-tag.published { background: #e6f4ea; color: #0d652d; }
+    .pc-menu > button { border: 0; background: none; width: 32px; height: 32px; border-radius: 50%; color: var(--sub); }
+    .pc-menu > button:hover { background: var(--soft); }
+    .pc-ev { display: inline-flex; align-items: center; gap: 6px; margin-top: 10px; background: #eef7f1; color: #18794e; font-size: 12.5px; font-weight: 500; border-radius: 8px; padding: 3px 10px; }
+    .pc-body { margin-top: 10px; font-size: 15px; line-height: 1.6; color: #2b3442; overflow-wrap: anywhere; position: relative; }
+    .pc-body p { margin: 0 0 .5em; }
+    .pc-body.clamp { max-height: 220px; overflow: hidden; }
+    .pc-body.clamp::after { content: ''; position: absolute; left: 0; right: 0; bottom: 0; height: 60px; background: linear-gradient(transparent, #fff); }
+    .pc-more { border: 0; background: none; padding: 0; color: var(--blue); font-weight: 500; font-size: 14px; }
+    .pc-vid { margin-top: 12px; }
+    /* photo grid like Facebook: 1 wide, 2 side by side, 3 = one big + two, 4+ = 2x2 with "+N" */
+    .pg { margin-top: 12px; display: grid; gap: 4px; border-radius: 12px; overflow: hidden; }
+    .pg button { border: 0; padding: 0; background: var(--soft); position: relative; overflow: hidden; cursor: zoom-in; min-height: 0; }
+    .pg img { width: 100%; height: 100%; object-fit: cover; display: block; transition: transform .25s; }
+    .pg button:hover img { transform: scale(1.02); }
+    .pg.n1 { display: block; }
+    .pg.n1 img { height: auto; max-height: 560px; object-fit: contain; }
+    .pg.n2 { grid-template-columns: 1fr 1fr; grid-auto-rows: 280px; }
+    .pg.n3 { grid-template-columns: 2fr 1fr; grid-template-rows: 190px 190px; }
+    .pg.n3 button:first-child { grid-row: 1 / 3; }
+    .pg.n4 { grid-template-columns: 1fr 1fr; grid-auto-rows: 200px; }
+    .pg .more { position: absolute; inset: 0; background: rgba(15, 23, 42, .5); color: #fff; font-size: 28px; font-weight: 600; display: flex; align-items: center; justify-content: center; }
+    @media (max-width: 575px) { .pg.n2 { grid-auto-rows: 170px; } .pg.n3 { grid-template-rows: 130px 130px; } .pg.n4 { grid-auto-rows: 140px; } }
+    /* photo viewer */
+    .pv .modal-content { background: transparent; border: 0; }
+    .pv-stage { position: relative; display: flex; align-items: center; justify-content: center; min-height: 60vh; user-select: none; touch-action: pan-y; }
+    .pv-stage img { max-width: 100%; max-height: 84vh; object-fit: contain; border-radius: 10px; }
+    .pv-nav { position: absolute; top: 50%; transform: translateY(-50%); border: 0; width: 44px; height: 44px; border-radius: 50%; background: rgba(255, 255, 255, .9); color: #1f2937; font-size: 18px; box-shadow: 0 2px 10px rgba(0, 0, 0, .25); }
+    .pv-nav.prev { left: 6px; } .pv-nav.next { right: 6px; }
+    .pv-top { display: flex; align-items: center; color: #fff; margin-bottom: 8px; }
+    .pv-top .c { font-size: 14px; opacity: .9; }
+    .pc-sum { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--sub); padding: 10px 2px 8px; min-height: 20px; }
+    .pc-sum .emo { display: inline-flex; }
+    .pc-sum .emo span { width: 20px; height: 20px; border-radius: 50%; background: #fff; display: inline-flex; align-items: center; justify-content: center; font-size: 12px; box-shadow: 0 0 0 2px #fff; margin-left: -4px; }
+    .pc-sum .emo span:first-child { margin-left: 0; }
+    .pc-sum button { border: 0; background: none; padding: 0; color: inherit; font-size: inherit; }
+    .pc-sum button:hover { text-decoration: underline; }
+    .pc-sum .cc { margin-left: auto; }
+    .pc-acts { display: flex; border-top: 1px solid var(--line); padding: 4px 0; gap: 4px; }
+    .pc-acts > * { flex: 1; }
+    .pc-act { width: 100%; border: 0; background: none; border-radius: 10px; padding: 8px 6px; font-size: 14px; font-weight: 500; color: #4b5563; display: inline-flex; align-items: center; justify-content: center; gap: 7px; transition: background .12s; }
+    .pc-act:hover { background: var(--soft); }
+    .pc-act:disabled { opacity: .5; }
+    .pc-act .e { font-size: 16px; line-height: 1; }
+    .pc-act.r-like { color: #1967d2; } .pc-act.r-clap { color: #b06000; } .pc-act.r-love { color: #c5221f; } .pc-act.r-celebrate { color: #7b1fa2; }
+    .rx { position: relative; }
+    .rx-pick { position: absolute; bottom: calc(100% + 4px); left: 50%; transform: translateX(-50%) translateY(6px); background: #fff; border-radius: 28px; padding: 5px 8px; display: flex; gap: 2px; box-shadow: 0 6px 24px rgba(15, 23, 42, .18); opacity: 0; pointer-events: none; transition: opacity .15s, transform .15s; z-index: 5; }
+    .rx.show .rx-pick { opacity: 1; transform: translateX(-50%) translateY(0); pointer-events: auto; }
+    .rx-pick button { border: 0; background: none; font-size: 24px; width: 42px; height: 42px; border-radius: 50%; transition: transform .12s; line-height: 1; }
+    .rx-pick button:hover { transform: scale(1.25) translateY(-3px); }
+    .pc-note { font-size: 12.5px; color: var(--sub); text-align: center; padding: 8px 0 10px; border-top: 1px solid var(--line); }
+    /* comments */
+    .cm { border-top: 1px solid var(--line); padding: 10px 0 8px; display: none; }
+    .cm.open { display: block; }
+    .cm-item { display: flex; gap: 9px; margin-bottom: 10px; }
+    .cm-bub { background: var(--soft); border-radius: 14px; padding: 7px 12px; min-width: 0; }
+    .cm-bub .n { font-weight: 600; font-size: 13px; }
+    .cm-bub .t { font-size: 14px; color: #2b3442; overflow-wrap: anywhere; }
+    .cm-sub { font-size: 12px; color: var(--mute); margin: 2px 0 0 12px; display: flex; gap: 10px; }
+    .cm-sub button { border: 0; background: none; padding: 0; color: var(--sub); font-size: 12px; font-weight: 500; }
+    .cm-sub button:hover { color: #d93025; }
+    .cm-form { display: flex; gap: 9px; align-items: flex-end; }
+    .cm-input { flex: 1; display: flex; align-items: flex-end; background: var(--soft); border-radius: 20px; padding: 4px 4px 4px 14px; transition: box-shadow .15s, background .15s; }
+    .cm-input:focus-within { background: #fff; box-shadow: 0 0 0 2px #d6e4fd; }
+    .cm-input textarea { flex: 1; border: 0; background: transparent; resize: none; outline: none; font-size: 14px; padding: 6px 0; max-height: 120px; line-height: 1.4; }
+    .cm-input button { border: 0; background: none; width: 34px; height: 34px; border-radius: 50%; color: var(--blue); flex: none; }
+    .cm-input button:disabled { color: #b6c2d4; }
+    .cm-load { font-size: 13px; color: var(--sub); padding: 4px 0 10px; }
+    .cm-all { border: 0; background: none; padding: 0 0 10px; color: #4b5563; font-weight: 600; font-size: 13.5px; }
+    .cm-replies { margin-left: 41px; }
+    .cm-item.reply { margin-bottom: 8px; }
+    .cm-item.reply .cm-bub { padding: 6px 11px; }
+    .cm-vr, .cm-rform { margin: -4px 0 10px 41px; }
+    .cm-vr { border: 0; background: none; padding: 0; color: #4b5563; font-weight: 600; font-size: 13px; display: inline-flex; gap: 6px; align-items: center; }
+    .cm-vr:hover { text-decoration: underline; }
+    .cm-sub .rp:hover, .cm-sub .lk:hover { color: var(--blue); }
+    .cm-sub .lk.on { color: var(--blue); }
+    .cm-sub .lk.r-clap { color: #b06000; } .cm-sub .lk.r-love { color: #c5221f; } .cm-sub .lk.r-celebrate { color: #7b1fa2; }
+    .crx { display: inline-flex; }
+    .crx .rx-pick { left: 0; transform: translateY(6px); padding: 3px 5px; }
+    .crx.show .rx-pick { transform: translateY(0); }
+    .crx .rx-pick button { font-size: 19px; width: 34px; height: 34px; }
+    .cm-bub { position: relative; }
+    .cm-bub:has(.cm-likes) { margin-bottom: 7px; }
+    .cm-likes { position: absolute; right: -8px; bottom: -9px; background: #fff; border-radius: 12px; padding: 0 6px; font-size: 11.5px; line-height: 18px; color: #4b5563; box-shadow: 0 1px 3px rgba(15, 23, 42, .18); white-space: nowrap; }
+    .cm-all:hover { text-decoration: underline; }
+    .fd-more { text-align: center; padding: 4px 0 20px; }
+    .fd-empty { text-align: center; color: var(--sub); padding: 36px 16px; }
+    .fd-empty i { font-size: 30px; color: #c3cfe2; display: block; margin-bottom: 6px; }
+    .sk { background: linear-gradient(90deg, #f1f3f7 25%, #e8ebf1 37%, #f1f3f7 63%); background-size: 400% 100%; animation: sk 1.4s ease infinite; border-radius: 8px; }
+    @keyframes sk { 0% { background-position: 100% 50%; } 100% { background-position: 0 50%; } }
 
-    .liked {
-      cursor: pointer;
-      color: #007bff;
+    /* ---------- leaderboard */
+    .lb-tabs { display: inline-flex; background: var(--soft); border-radius: 10px; padding: 3px; margin-bottom: 12px; }
+    .lb-tabs button { border: 0; background: none; border-radius: 8px; padding: 4px 11px; font-size: 12.5px; color: #4b5563; font-weight: 500; }
+    .lb-tabs button.on { background: #fff; color: var(--ink); box-shadow: 0 1px 2px rgba(0, 0, 0, .08); }
+    .lb-pane { display: none; } .lb-pane.on { display: block; }
+    .lb-row { display: flex; align-items: center; gap: 10px; padding: 7px 4px; border-radius: 10px; }
+    .lb-row.me { background: #f1f6ff; }
+    .lb-rk { width: 26px; text-align: center; font-weight: 700; color: var(--sub); font-size: 14px; flex: none; }
+    .lb-rk.m1, .lb-rk.m2, .lb-rk.m3 { font-size: 18px; }
+    .lb-row .nm { min-width: 0; flex: 1; font-size: 14px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .lb-row .nm small { display: block; color: var(--sub); font-weight: 400; font-size: 12px; }
+    .lb-g { font-weight: 700; color: #7a4b00; background: #fff4d6; border-radius: 20px; padding: 2px 10px; font-size: 13px; white-space: nowrap; }
+    .lb-mine { margin-top: 8px; padding-top: 8px; border-top: 1px dashed var(--line); font-size: 13px; color: var(--sub); }
+    .lb-mine b { color: var(--ink); }
+    /* ---------- anniversaries / recognitions */
+    .an-row, .rc-row { display: flex; align-items: center; gap: 10px; padding: 6px 0; }
+    .an-row .nm, .rc-row .nm { flex: 1; min-width: 0; font-size: 14px; font-weight: 500; line-height: 1.3; }
+    .an-row .nm small, .rc-row .nm small { display: block; color: var(--sub); font-weight: 400; font-size: 12.5px; }
+    .an-when { font-size: 12px; font-weight: 600; color: var(--sub); white-space: nowrap; }
+    .an-when.today { color: #c26401; }
+    .hm-none { font-size: 13.5px; color: var(--sub); }
+    .ql-links a { display: flex; align-items: center; gap: 10px; padding: 7px 8px; border-radius: 10px; color: #374151; font-size: 14px; }
+    .ql-links a:hover { background: var(--soft); }
+    .ql-links a i { color: var(--blue); }
+    /* poll keeps its own markup */
+    .hm .poll-question { font-weight: 600; }
+    .hm-toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%) translateY(20px); background: #1f2937; color: #fff; border-radius: 12px; padding: 10px 18px; font-size: 14px; box-shadow: 0 8px 24px rgba(0, 0, 0, .2); opacity: 0; transition: opacity .2s, transform .2s; z-index: 2000; pointer-events: none; max-width: 92vw; }
+    .hm-toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+    @media (max-width: 575px) {
+      .hm-card { padding: 14px; border-radius: 14px; }
+      .pc { padding: 14px 14px 4px; }
+      .yd-grid { grid-template-columns: 1fr 1fr; gap: 8px; }
+      .yd-tile .v { font-size: 15px; }
+      .cp-seg { margin-left: 0; }
+      .cp-head { flex-wrap: wrap; }
     }
+    @media (max-width: 359px) { .pc-act span.l { display: none; } }
 
-    .pointer {
-      cursor: pointer;
-    }
-
-    .text-primary {
-      color: #007bff !important;
-    }
+    /* Home calendar (same look as the interview slots and leave calendars) */
+    .hc { --c-line: #e6e9ee; --c-sub: #6b7280; --c-blue: #1a73e8; --c-hol: #d93025; --c-ev: #1e8e3e; }
+    .hc-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 12px; }
+    .hc-top .card-title { padding: 0; }
+    .hc-add { border-radius: 20px; padding: 6px 14px; font-weight: 600; font-size: 13px; box-shadow: 0 1px 3px rgba(60, 64, 67, .3); background: #fff; border: 0; display: inline-flex; align-items: center; gap: 6px; color: #3c4043; text-decoration: none; white-space: nowrap; }
+    .hc-add:hover { box-shadow: 0 2px 6px rgba(60, 64, 67, .35); background: #f8fafd; color: #3c4043; }
+    .hc-add i { color: var(--c-blue); font-size: 17px; line-height: 1; }
+    .hc-bar { display: flex; align-items: center; gap: 6px; margin-bottom: 8px; }
+    .hc-bar .today { border: 1px solid #dadce0; background: #fff; border-radius: 6px; padding: 3px 12px; font-weight: 500; font-size: 13px; color: #3c4043; }
+    .hc-bar .today:hover { background: #f8f9fa; }
+    .hc-bar .nav { display: flex; }
+    .hc-bar .nav button { border: 0; background: none; width: 30px; height: 30px; border-radius: 50%; color: #3c4043; }
+    .hc-bar .nav button:hover { background: #f1f3f4; }
+    .hc-title { font-size: 16px; font-weight: 500; color: #3c4043; white-space: nowrap; margin-left: 2px; }
+    .hc-main { position: relative; border: 1px solid var(--c-line); border-radius: 12px; overflow: hidden; }
+    .hc-loading { position: absolute; top: 0; left: 0; right: 0; height: 3px; background: linear-gradient(90deg, transparent, var(--c-blue), transparent); background-size: 200% 100%; animation: hcld 1s linear infinite; display: none; z-index: 2; }
+    .hc-main.busy .hc-loading { display: block; }
+    @keyframes hcld { from { background-position: 200% 0; } to { background-position: -200% 0; } }
+    .hc-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); }
+    .hc-grid .dh { text-align: center; font-size: 11px; color: var(--c-sub); text-transform: uppercase; padding: 6px 0; border-bottom: 1px solid var(--c-line); }
+    .hc-grid .dh.sun { color: var(--c-hol); }
+    .hc-day { border: 0; background: none; padding: 5px 0 4px; display: flex; flex-direction: column; align-items: center; gap: 2px; min-height: 46px; border-radius: 0; transition: background .12s; }
+    .hc-day:hover { background: #f8fafd; }
+    .hc-day .n { width: 28px; height: 28px; line-height: 28px; border-radius: 50%; font-size: 13px; color: #3c4043; }
+    .hc-day.sun .n { color: var(--c-hol); }
+    .hc-day.out .n { color: #b0b5bd; }
+    .hc-day.hol:not(.out) .n { background: #fce8e6; color: #a50e0e; }
+    .hc-day.today .n { background: var(--c-blue); color: #fff; font-weight: 600; }
+    .hc-day.sel .n { box-shadow: inset 0 0 0 2px var(--c-blue); }
+    .hc-day .dots { display: flex; gap: 3px; height: 6px; }
+    .hc-day .dots i { width: 5px; height: 5px; border-radius: 50%; }
+    .hc-day .dots .h { background: var(--c-hol); }
+    .hc-day .dots .e { background: var(--c-ev); }
+    .hc-day.out .dots i { opacity: .45; }
+    .hc-legend { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12px; color: var(--c-sub); margin: 10px 2px 0; }
+    .hc-legend span { display: inline-flex; align-items: center; gap: 5px; }
+    .hc-legend i { width: 9px; height: 9px; border-radius: 50%; display: inline-block; }
+    /* coming up */
+    .hc-up { margin-top: 14px; border-top: 1px solid var(--c-line); padding-top: 10px; }
+    .hc-up h6 { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--c-sub); margin-bottom: 6px; }
+    .hc-item { display: flex; align-items: center; gap: 10px; padding: 6px 6px; border-radius: 8px; cursor: pointer; border: 0; background: none; width: 100%; text-align: left; }
+    .hc-item:hover { background: #f8fafd; }
+    .hc-item .dt { width: 38px; flex: none; text-align: center; line-height: 1.05; }
+    .hc-item .dt b { display: block; font-size: 17px; font-weight: 500; color: #3c4043; }
+    .hc-item .dt small { font-size: 10.5px; color: var(--c-sub); text-transform: uppercase; }
+    .hc-item .bar { width: 3px; align-self: stretch; border-radius: 2px; flex: none; }
+    .hc-item .bar.h { background: var(--c-hol); }
+    .hc-item .bar.e { background: var(--c-ev); }
+    .hc-item .tx { min-width: 0; font-size: 13px; color: #3c4043; }
+    .hc-item .tx div { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .hc-item .tx small { color: var(--c-sub); }
+    .hc-none { font-size: 13px; color: var(--c-sub); padding: 4px 6px; }
+    .hc-more { border: 0; background: none; color: var(--c-blue); font-size: 13px; font-weight: 500; padding: 4px 6px; }
+    /* date details */
+    .dd-sec { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: #6b7280; margin: 4px 0 8px; }
+    .dd-item { border: 1px solid #eef0f3; border-left: 3px solid var(--k); border-radius: 10px; padding: 10px 14px; margin-bottom: 10px; }
+    .dd-item.h { --k: #d93025; } .dd-item.e { --k: #1e8e3e; }
+    .dd-item .top { display: flex; align-items: flex-start; gap: 10px; }
+    .dd-item .nm { font-weight: 600; }
+    .dd-pill { margin-left: auto; display: inline-block; font-size: 11.5px; font-weight: 600; padding: 2px 9px; border-radius: 20px; white-space: nowrap; }
+    .dd-item.h .dd-pill { background: #fce8e6; color: #a50e0e; } .dd-item.e .dd-pill { background: #e6f4ea; color: #0d652d; }
+    .dd-item .desc { margin-top: 6px; font-size: 13.5px; color: #3c4043; white-space: pre-line; }
+    .dd-item .kv { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 6px 16px; margin-top: 8px; font-size: 13px; }
+    .dd-item .kv span { display: block; font-size: 11px; color: #6b7280; text-transform: uppercase; letter-spacing: .03em; }
   </style>
-  <!-- Add these in your <head> section -->
-  <link href='https://cdn.jsdelivr.net/npm/fullcalendar@5.11.3/main.min.css' rel='stylesheet' />
-  <script src='https://cdn.jsdelivr.net/npm/fullcalendar@5.11.3/main.min.js'></script>
-  <style>
-    /* Professional Compact Calendar */
-    .calendar-container {
-      position: relative;
-      min-height: 320px;
-    }
-
-    #calendar {
-      font-size: 12px;
-      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-    }
-
-    /* Very compact cells */
-    .fc .fc-daygrid-day-frame {
-      min-height: 40px !important;
-      padding: 0 !important;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-    }
-
-    .fc .fc-daygrid-day-top {
-      padding: 0;
-      justify-content: center;
-    }
-
-    .fc .fc-daygrid-day-number {
-      padding: 2px !important;
-      font-size: 11px;
-      font-weight: 400;
-      width: 24px;
-      height: 24px;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      text-decoration: none !important;
-      color: #333 !important;
-      border-radius: 3px;
-      position: relative;
-    }
-
-    /* Make entire date cell clickable */
-    .fc-daygrid-day {
-      cursor: pointer;
-    }
-
-    .fc-daygrid-day:hover {
-      background-color: #f8f9fa !important;
-    }
-
-    /* Today's date - blue circle */
-    .fc-day-today {
-      background-color: transparent !important;
-    }
-
-    .fc-day-today .fc-daygrid-day-number {
-      background-color: #007bff !important;
-      color: white !important;
-      border-radius: 50%;
-      font-weight: 500;
-    }
-
-    /* Sunday styling - red text */
-    .fc-day-sun .fc-daygrid-day-number {
-      color: #e74c3c !important;
-      font-weight: 500;
-    }
-
-    /* Holiday highlight - LIGHT RED BACKGROUND */
-    .fc-daygrid-day.holiday-date {
-      background-color: #ffeaea !important;
-    }
-
-    .fc-daygrid-day.holiday-date .fc-daygrid-day-number {
-      color: #d32f2f !important;
-      font-weight: 400;
-    }
-
-    /* Holiday indicator - Red dot */
-    .fc-daygrid-day.holiday-date .fc-daygrid-day-number::after {
-      content: '';
-      position: absolute;
-      bottom: -2px;
-      right: 2px;
-      width: 4px;
-      height: 4px;
-      background-color: #e74c3c;
-      border-radius: 50%;
-    }
-
-    /* Event highlight - LIGHT GREEN BACKGROUND */
-    .fc-daygrid-day.event-date {
-      background-color: #e8f5e9 !important;
-    }
-
-    .fc-daygrid-day.event-date .fc-daygrid-day-number {
-      color: #2e7d32 !important;
-      font-weight: 400;
-    }
-
-    /* Event indicator - Green dot */
-    .fc-daygrid-day.event-date .fc-daygrid-day-number::after {
-      content: '';
-      position: absolute;
-      bottom: -2px;
-      right: 2px;
-      width: 4px;
-      height: 4px;
-      background-color: #4caf50;
-      border-radius: 50%;
-    }
-
-    /* Both holiday and event on same day */
-    .fc-daygrid-day.holiday-date.event-date {
-      background: linear-gradient(135deg, #ffeaea 50%, #e8f5e9 50%) !important;
-    }
-
-    .fc-daygrid-day.holiday-date.event-date .fc-daygrid-day-number::after {
-      background: linear-gradient(135deg, #e74c3c 50%, #4caf50 50%);
-    }
-
-    /* Month/Year Selector */
-    .month-year-selector {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-      margin-left: 15px;
-    }
-
-    .month-select,
-    .year-select {
-      padding: 0.25em 0.5em;
-      font-size: 12px;
-      border: 1px solid #dee2e6;
-      border-radius: 4px;
-      background: white;
-      cursor: pointer;
-    }
-
-    .month-select:hover,
-    .year-select:hover {
-      border-color: #adb5bd;
-    }
-
-    /* Compact toolbar with enhanced controls */
-    .fc-toolbar {
-      padding: 0 0 10px 0 !important;
-      margin-bottom: 10px !important;
-      border-bottom: 1px solid #dee2e6;
-      display: flex;
-      align-items: center;
-      flex-wrap: wrap;
-    }
-
-    .fc-toolbar-title {
-      font-size: 16px !important;
-      font-weight: 600;
-      color: #2c3e50;
-      margin: 0 15px !important;
-      flex-grow: 1;
-    }
-
-    .fc-button {
-      padding: 0.3em 0.6em !important;
-      font-size: 12px !important;
-      height: 26px !important;
-      background-color: transparent !important;
-      border: 1px solid #dee2e6 !important;
-      color: #495057 !important;
-      border-radius: 4px !important;
-    }
-
-    .fc-button:hover {
-      background-color: #f8f9fa !important;
-    }
-
-    .fc-button:focus {
-      box-shadow: none !important;
-    }
-
-    .fc-button-primary:not(:disabled).fc-button-active {
-      background-color: #007bff !important;
-      border-color: #007bff !important;
-      color: white !important;
-    }
-
-    /* Header */
-    .fc-col-header {
-      background-color: #f8f9fa;
-    }
-
-    .fc-col-header-cell {
-      padding: 8px 0 !important;
-      font-size: 11px;
-      font-weight: 600;
-      color: #6c757d;
-      text-transform: uppercase;
-    }
-
-    .fc-col-header-cell-cushion {
-      padding: 4px 0 !important;
-      text-decoration: none !important;
-    }
-
-    /* Clean borders */
-    .fc-theme-standard td,
-    .fc-theme-standard th {
-      border: 1px solid #eaeaea !important;
-    }
-
-    .fc .fc-scrollgrid {
-      border: none !important;
-    }
-
-    /* Loading spinner */
-    .calendar-loading {
-      position: absolute;
-      top: 0;
-      left: 0;
-      width: 100%;
-      height: 100%;
-      background: white;
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      justify-content: center;
-      z-index: 1000;
-      border-radius: 4px;
-    }
-
-    .calendar-loading-overlay {
-      position: absolute;
-      top: 40px;
-      left: 0;
-      width: 100%;
-      height: calc(100% - 40px);
-      background: rgba(255, 255, 255, 0.9);
-      display: none;
-      flex-direction: column;
-      align-items: center;
-      justify-content: center;
-      z-index: 999;
-    }
-
-    .spinner {
-      width: 30px;
-      height: 30px;
-      border: 3px solid #f3f3f3;
-      border-top: 3px solid #007bff;
-      border-radius: 50%;
-      animation: spin 1s linear infinite;
-      margin-bottom: 10px;
-    }
-
-    .loading-text {
-      font-size: 12px;
-      color: #6c757d;
-    }
-
-    @keyframes spin {
-      0% {
-        transform: rotate(0deg);
-      }
-
-      100% {
-        transform: rotate(360deg);
-      }
-    }
-
-    /* Hide calendar while loading */
-    #calendar.hidden {
-      visibility: hidden;
-      opacity: 0;
-      height: 0;
-      overflow: hidden;
-    }
-
-    #calendar.visible {
-      visibility: visible;
-      opacity: 1;
-      height: auto;
-      transition: opacity 0.3s ease;
-    }
-
-    /* Compact calendar height */
-    .fc .fc-view-harness {
-      min-height: 280px !important;
-    }
-
-    /* Gray out days from other months */
-    .fc-day-other .fc-daygrid-day-number {
-      color: #adb5bd !important;
-      opacity: 0.7;
-    }
-
-    .fc-day-other.holiday-date {
-      background-color: #fff0f0 !important;
-    }
-
-    .fc-day-other.event-date {
-      background-color: #f0f8f0 !important;
-    }
-
-    /* Calendar legend */
-    .calendar-legend {
-      display: flex;
-      gap: 15px;
-      margin-top: 15px;
-      padding-top: 10px;
-      border-top: 1px solid #dee2e6;
-      font-size: 11px;
-    }
-
-    .legend-item {
-      display: flex;
-      align-items: center;
-      gap: 5px;
-    }
-
-    .legend-color {
-      width: 12px;
-      height: 12px;
-      border-radius: 2px;
-    }
-
-    .legend-holiday {
-      background-color: #ffeaea;
-    }
-
-    .legend-event {
-      background-color: #e8f5e9;
-    }
-
-    .legend-today {
-      width: 12px;
-      height: 12px;
-      background-color: #007bff;
-      border-radius: 50%;
-    }
-  </style>
-  <!-- Select2 CSS -->
-  <link href="https://cdn.jsdelivr.net/npm/select2@4.1.0-rc.0/dist/css/select2.min.css" rel="stylesheet" />
-  <link href="https://cdn.jsdelivr.net/npm/select2-bootstrap-5-theme@1.3.0/dist/select2-bootstrap-5-theme.min.css" rel="stylesheet" />
 </head>
 
 <body>
@@ -579,233 +476,246 @@ if (!function_exists('makeClickableLinks')) {
   <?php include 'inactive_session_expire_check.php'; ?>
 
   <main id="main" class="main">
-
-    <div class="pagetitle">
-      <?php
-
-      // Extract the first name from the full name
-      $firstName = explode(' ', $fullname)[0];
-
-      // Get the current hour
-      $currentHour = date('H');
-
-      // Determine the time of day and display the appropriate message
-      if ($currentHour >= 5 && $currentHour < 12) {
-        $greeting = "Good Morning";
-      } elseif ($currentHour >= 12 && $currentHour < 17) {
-        $greeting = "Good Afternoon";
-      } else {
-        $greeting = "Good Evening";
-      }
-
-      // Display the message
-      echo "<h2>$greeting, $firstName!</h2>";
+    <section class="section dashboard hm">
+      <?php include __DIR__ . '/attendance_alert_widget.php'; // own attendance days that need attention (attendance_alerts.php)
       ?>
 
-      <nav>
-        <ol class="breadcrumb">
-          <li class="breadcrumb-item"><a href="#">Discover What’s New and Stay Connected.</a></li>
-          <!-- <li class="breadcrumb-item active">Class details</li> -->
-        </ol>
-      </nav>
-    </div><!-- End Page Title -->
+      <!-- Your day -->
+      <div class="hm-card yd">
+        <div class="yd-top">
+          <h2><?php echo $h("$greeting, $firstName!"); ?></h2>
+          <div class="dt"><?php echo date('l, j F Y'); ?></div>
+        </div>
+        <div class="yd-grid">
+          <?php if ($todayHolidays): ?>
+            <div class="yd-tile t-hol">
+              <div class="k"><i class="bi bi-flag"></i> Holiday today</div>
+              <div class="v"><?php echo $h(implode(', ', $todayHolidays)); ?></div>
+              <div class="s">Enjoy the day off</div>
+            </div>
+          <?php elseif ($todayEvents): $ev0 = $todayEvents[0]; ?>
+            <button type="button" class="yd-tile t-ev" data-cal-day="<?php echo $today; ?>">
+              <div class="k"><i class="bi bi-calendar-event"></i> Today</div>
+              <div class="v"><?php echo $h($ev0['event_name']); ?></div>
+              <div class="s"><?php echo $ev0['is_full_day'] === 't' || empty($ev0['event_start_time']) ? 'Full day' : 'From ' . date('g:i a', strtotime($ev0['event_start_time'])); ?><?php echo count($todayEvents) > 1 ? ' · +' . (count($todayEvents) - 1) . ' more' : ''; ?></div>
+            </button>
+          <?php else: ?>
+            <div class="yd-tile">
+              <div class="k"><i class="bi bi-calendar3"></i> Today</div>
+              <div class="v"><?php echo $isSunday ? 'Sunday' : 'Regular day'; ?></div>
+              <div class="s">No events planned</div>
+            </div>
+          <?php endif; ?>
 
-    <section class="section dashboard">
+          <?php
+          $pin = $punch['pin'] ?? null;
+          $pout = ($punch['n'] ?? 0) > 1 ? $punch['pout'] : null;
+          if ($onLeaveMe): ?>
+            <a class="yd-tile" href="leave.php">
+              <div class="k"><i class="bi bi-cup-hot"></i> Attendance</div>
+              <div class="v">On leave</div>
+              <div class="s"><?php echo $h($onLeaveMe['typeofleave'] ?: 'Leave'); ?><?php echo $onLeaveMe['halfday'] == 1 ? ' · half day' : ''; ?></div>
+            </a>
+          <?php elseif ($pin): ?>
+            <div class="yd-tile t-ok">
+              <div class="k"><i class="bi bi-check2-circle"></i> Attendance</div>
+              <div class="v">In at <?php echo date('g:i a', strtotime($pin)); ?></div>
+              <div class="s"><?php echo $pout ? 'Last punch ' . date('g:i a', strtotime($pout)) : 'No exit punch yet'; ?></div>
+            </div>
+          <?php elseif ($todayHolidays || $isSunday): ?>
+            <div class="yd-tile">
+              <div class="k"><i class="bi bi-clock"></i> Attendance</div>
+              <div class="v">No work today</div>
+              <div class="s"><?php echo $todayHolidays ? 'Holiday' : 'Sunday'; ?></div>
+            </div>
+          <?php else: ?>
+            <div class="yd-tile t-warn">
+              <div class="k"><i class="bi bi-clock"></i> Attendance</div>
+              <div class="v">Not punched in</div>
+              <div class="s">No punch recorded today</div>
+            </div>
+          <?php endif; ?>
+
+          <button type="button" class="yd-tile" id="ydTasks">
+            <div class="k"><i class="bi bi-list-check"></i> Pending tasks</div>
+            <div class="v" id="ydTasksN">—</div>
+            <div class="s" id="ydTasksS">Checking…</div>
+          </button>
+
+          <a class="yd-tile" href="leave.php">
+            <div class="k"><i class="bi bi-calendar2-check"></i> Leave balance</div>
+            <div class="v">CL <?php echo $hmNum($lb['cl']); ?> · SL <?php echo $hmNum($lb['sl']); ?></div>
+            <div class="s">Leave year <?php echo $h($lyear); ?></div>
+          </a>
+
+          <div class="yd-tile" title="<?php echo $h(implode(', ', array_column($onLeave, 'fullname'))); ?>">
+            <div class="k"><i class="bi bi-people"></i> On leave today</div>
+            <?php if ($onLeave): ?>
+              <div class="yd-stack">
+                <?php foreach (array_slice($onLeave, 0, 4) as $p) echo $hmAvatar($p['fullname'], $p['photo'], 28); ?>
+                <span class="more"><?php echo count($onLeave) . ' ' . (count($onLeave) === 1 ? 'person' : 'people'); ?></span>
+              </div>
+              <div class="s"><?php echo $h(implode(', ', array_map(fn($p) => explode(' ', trim($p['fullname']))[0], array_slice($onLeave, 0, 3)))); ?><?php echo count($onLeave) > 3 ? '…' : ''; ?></div>
+            <?php else: ?>
+              <div class="v">Everyone's in</div>
+              <div class="s"><?php echo $isAdmin || $myDepb === '' ? 'Across all centres' : 'In your centre'; ?></div>
+            <?php endif; ?>
+          </div>
+        </div>
+      </div>
+
       <div class="row">
+        <!-- Feed -->
+        <div class="col-lg-8">
+          <!-- Composer -->
+          <div class="hm-card cp" id="cp">
+            <div class="cp-closed">
+              <?php echo $hmAvatar($fullname, $meRow['photo'] ?? null, 42); ?>
+              <button type="button" class="cp-open-btn" data-open="update">Share an update, <?php echo $h($firstName); ?>…</button>
+            </div>
+            <div class="cp-quick">
+              <button type="button" data-open="update"><i class="bi bi-pencil-square i2"></i> Update</button>
+              <button type="button" data-open="event"><i class="bi bi-calendar-event i1"></i> Event post</button>
+              <button type="button" data-open="photo"><i class="bi bi-images i3"></i> Photos</button>
+              <button type="button" data-open="video"><i class="bi bi-play-btn" style="color:#d93025"></i> Video</button>
+            </div>
 
-        <!-- Reports -->
-        <div class="col-12">
-          <div class="card">
+            <form class="cp-form" id="cpForm" novalidate>
+              <div class="cp-head">
+                <?php echo $hmAvatar($fullname, $meRow['photo'] ?? null, 40); ?>
+                <div class="who"><?php echo $h($fullname); ?><small>Posting to the home page</small></div>
+                <div class="cp-seg" role="group" aria-label="Post type">
+                  <button type="button" data-kind="update" class="on">General update</button>
+                  <button type="button" data-kind="event">About an event</button>
+                </div>
+              </div>
+              <div class="cp-event">
+                <select id="cpEvent" style="width:100%"><option value=""></option></select>
+                <div class="form-text">Search by event name or ID. The post takes the event's date and centre.</div>
+              </div>
+              <div class="cp-editor-wrap">
+                <div id="cpEditor"></div>
+              </div>
+              <div class="cp-meta"><span>Tip: paste a link and it becomes clickable</span><span id="cpCount">0 / 5000</span></div>
+              <div class="cp-tools">
+                <button type="button" id="cpAddPhotos"><i class="bi bi-images i3"></i> Photos</button>
+                <button type="button" id="cpAddVideo"><i class="bi bi-play-btn i4"></i> Video</button>
+                <span class="cnt" id="cpMediaCount"></span>
+              </div>
+              <div class="cp-drop" id="cpDrop"><i class="bi bi-images"></i> Drop photos here, or click to choose <span class="d-block small">Up to 10 photos · JPG, PNG or WebP · large photos are made smaller automatically</span></div>
+              <div class="cp-tiles" id="cpTiles"></div>
+              <input type="file" id="cpFile" accept="image/*" multiple hidden>
+              <input type="file" id="cpVidFile" accept="video/mp4,video/webm,video/quicktime" hidden>
+              <div class="cp-vid" id="cpVid">
+                <div class="pick">
+                  <div class="row1"><input type="url" id="cpVidLink" placeholder="Paste a YouTube or Google Drive video link"><button type="button" class="hm-btn pri" id="cpVidUse">Add</button></div>
+                  <div class="or">or <button type="button" id="cpVidUpload">upload a short video</button> (MP4, WebM or MOV, up to 25 MB). Longer videos: put them on YouTube or Google Drive and paste the link.</div>
+                </div>
+                <div class="prog" hidden>Uploading video… <span class="pc">0%</span><div class="bar"><i></i></div></div>
+                <div class="shown" hidden><button type="button" class="x" id="cpVidRemove" aria-label="Remove video"><i class="bi bi-x-lg"></i></button><div class="vid-box"></div><div class="small text-muted mt-1 note"></div></div>
+              </div>
+              <div class="alert alert-danger cp-err" id="cpErr"></div>
+              <div class="cp-foot">
+                <div class="note"><i class="bi bi-shield-check"></i> An admin reviews posts before they appear.</div>
+                <button type="button" class="hm-btn ghost" id="cpCancel">Cancel</button>
+                <button type="submit" class="hm-btn pri" id="cpSubmit" disabled><span class="spinner-border spinner-border-sm d-none"></span> Post</button>
+              </div>
+            </form>
+          </div>
 
-            <div class="card-body">
-              <br>
-              <!-- Top Bar -->
-              <?php include __DIR__ . '/attendance_alert_widget.php'; // own attendance days that need attention (attendance_alerts.php) 
-              ?>
-              <div class="container mt-4">
-                <div class="row">
-                  <!-- Main Content (Latest Activities - Blog Style) -->
-                  <div class="col-md-8 mb-4" style="padding-left: 20px;">
-                    <div class="card shadow-sm mb-3">
-                      <div class="card-body">
-                        <h5 class="card-title">Latest Updates</h5>
-                        <div class="d-flex justify-content-end mb-3">
-                          <a href="#" class="text-muted create-post-icon" data-bs-toggle="modal" data-bs-target="#editEventModal" title="Write a Post">
-                            <i class="bi bi-pencil-square"></i>
-                          </a>
-                        </div>
-                        <?php if ($result_event && pg_num_rows($result_event) > 0): ?>
-                          <?php while ($event = pg_fetch_assoc($result_event)): ?>
-                            <div class="mb-4 event-container" data-event-id="<?= $event['event_id'] ?>">
-                              <div class="card shadow-sm mb-3">
-                                <div class="card-body">
-                                  <div class="d-flex align-items-center mb-3">
-                                    <div class="profile-photo" style="width: 50px; height: 50px; border-radius: 50%; overflow: hidden; margin-right: 10px;">
-                                      <?php if (!empty($event['photo'])): ?>
-                                        <img src="<?= htmlspecialchars($event['photo'], ENT_QUOTES, 'UTF-8') ?>" alt="Profile Photo" class="img-fluid">
-                                      <?php else: ?>
-                                        <div class="profile-initials d-flex align-items-center justify-content-center" style="width: 50px; height: 50px; background-color: #ccc; font-size: 18px; color: #fff;">
-                                          <?= strtoupper(substr($event['fullname'], 0, 1)) . strtoupper(substr(explode(" ", $event['fullname'])[1], 0, 1)) ?>
-                                        </div>
-                                      <?php endif; ?>
-                                    </div>
-                                    <div>
-                                      <h6 class="mb-1"><?= htmlspecialchars($event['fullname'], ENT_QUOTES, 'UTF-8') ?></h6>
-                                      <small class="text-muted"><?= date('d/m/Y h:i A', strtotime($event['created_at'])) ?></small>
-                                    </div>
-                                  </div>
+          <div class="fd-filters" id="fdFilters" role="tablist">
+            <button type="button" class="on" data-f="all">All</button>
+            <button type="button" data-f="events">Events</button>
+            <button type="button" data-f="updates">Updates</button>
+            <button type="button" data-f="mine">My posts</button>
+          </div>
+          <div id="feed"></div>
+          <div class="fd-more"><button type="button" class="hm-btn ghost d-none" id="fdMore">Show more posts</button></div>
+        </div>
 
-                                  <p class="text-muted"><?= nl2br(makeClickableLinks($event['event_description'])); ?></p>
-
-                                  <?php if (!empty($event['event_image_url'])): ?>
-                                    <?php
-                                    // Process the Google Drive URL to proxy URL
-                                    $processedUrl = processImageUrl($event['event_image_url']);
-                                    ?>
-                                    <img src="<?= $processedUrl ?>"
-                                      class="img-fluid rounded mb-3"
-                                      alt="Event image"
-                                      style="max-height: 500px; object-fit: contain;"
-                                      loading="lazy">
-                                  <?php endif; ?>
-
-                                  <?php
-                                  $event_id = $event['event_id'];
-                                  $likeCount = getLikeCount($event_id, $con);
-                                  $liked = hasUserLiked($event_id, $associatenumber, $con);
-                                  $likedUsers = getLikedUsers($event_id, $con);
-                                  $displayText = '';
-                                  if (count($likedUsers) > 0) {
-                                    $displayText = implode(', ', array_slice($likedUsers, 0, 2));
-                                    if (count($likedUsers) > 2) {
-                                      $displayText .= ' and ' . (count($likedUsers) - 2) . ' others';
-                                    }
-                                  }
-                                  ?>
-
-                                  <div class="d-flex align-items-center mt-3 text-muted" id="like-button-<?= $event['event_id'] ?>" data-user-id="<?= $associatenumber ?>">
-                                    <div class="pointer" onclick="toggleLike(<?= $event['event_id'] ?>)">
-                                      <i id="thumbs-up-icon-<?= $event['event_id'] ?>" class="bi bi-hand-thumbs-up me-1 <?= $liked ? 'text-primary' : '' ?>"></i>
-                                      <span id="like-text-<?= $event['event_id'] ?>"><?= $liked ? 'Liked' : 'Like' ?></span>
-                                      <span class="ms-2" id="like-count-<?= $event['event_id'] ?>"><?= $likeCount ?></span>
-                                    </div>
-                                    <div class="ms-2" id="liked-users-<?= $event['event_id'] ?>"><?= $displayText ?></div>
-                                  </div>
-                                </div>
-                              </div>
-                            </div>
-                          <?php endwhile; ?>
-                          <div id="load_more"></div>
-                          <div class="d-flex justify-content-center mt-4">
-                            <button id="loadMoreBtn" class="btn btn-primary">Load More</button>
-                          </div>
-                        <?php else: ?>
-                          <p>No events available to display.</p>
-                        <?php endif; ?>
-                      </div>
-                    </div>
-
-                  </div>
-
-                  <!-- Right Sidebar (Poll, Wall of Fame, etc.) -->
-                  <div class="col-md-4 mb-4">
-                    <div class="card shadow-sm mb-4">
-                      <div class="card-body p-3">
-                        <div class="d-flex justify-content-between align-items-center mb-3">
+        <!-- Side column -->
+        <div class="col-lg-4">
+          <div class="hm-card hc">
+                      <div>
+                        <div class="hc-top">
                           <h5 class="card-title mb-0">Calendar</h5>
-                          <a href="create_event.php" class="btn btn-primary btn-sm" id="createEventBtn">
-                            <i class="bi bi-plus-circle me-1"></i> Create Event
-                          </a>
+                          <a href="create_event.php" class="hc-add" id="createEventBtn"><i class="bi bi-plus-lg"></i> Create event</a>
                         </div>
-                        <div class="calendar-container">
-                          <div id="calendar" class="hidden"></div>
-                          <div class="calendar-loading-overlay" id="monthLoadingOverlay">
-                            <div class="spinner"></div>
-                            <div class="loading-text">Loading...</div>
+                        <div class="hc-bar">
+                          <button type="button" class="today" id="hcToday">Today</button>
+                          <div class="nav">
+                            <button type="button" id="hcPrev" aria-label="Previous month"><i class="bi bi-chevron-left"></i></button>
+                            <button type="button" id="hcNext" aria-label="Next month"><i class="bi bi-chevron-right"></i></button>
                           </div>
+                          <div class="hc-title" id="hcTitle"></div>
                         </div>
-
-                        <!-- Calendar Legend -->
-                        <div class="calendar-legend">
-                          <div class="legend-item">
-                            <div class="legend-color legend-today"></div>
-                            <span>Today</span>
-                          </div>
-                          <div class="legend-item">
-                            <div class="legend-color legend-holiday"></div>
-                            <span>Holidays</span>
-                          </div>
-                          <div class="legend-item">
-                            <div class="legend-color legend-event"></div>
-                            <span>Events</span>
-                          </div>
+                        <div class="hc-main" id="hcMain">
+                          <div class="hc-loading"></div>
+                          <div class="hc-grid" id="hcGrid"></div>
+                        </div>
+                        <div class="hc-legend">
+                          <span><i style="background:#1a73e8"></i> Today</span>
+                          <span><i style="background:#d93025"></i> Holiday</span>
+                          <span><i style="background:#1e8e3e"></i> Event</span>
+                        </div>
+                        <div class="hc-up">
+                          <h6 id="hcUpTitle">Coming up</h6>
+                          <div id="hcUp"></div>
                         </div>
                       </div>
                     </div>
 
-                    <!-- Bootstrap Modal for Date Information -->
-                    <div class="modal fade" id="dateInfoModal" tabindex="-1" aria-labelledby="dateInfoModalLabel" aria-hidden="true">
-                      <div class="modal-dialog modal-dialog-centered modal-lg">
-                        <div class="modal-content">
-                          <div class="modal-header">
-                            <h5 class="modal-title" id="dateInfoModalLabel">Date Information</h5>
-                            <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
-                          </div>
-                          <div class="modal-body">
-                            <!-- Content will be dynamically loaded here -->
-                          </div>
-                          <div class="modal-footer">
-                            <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Close</button>
-                          </div>
-                        </div>
-                      </div>
-                    </div>
+          <!-- Gems leaderboard -->
+          <div class="hm-card">
+            <div class="hm-h"><span>💎 Gems leaderboard</span><a class="r" href="gems-mart.php">Gems mart</a></div>
+            <div class="lb-tabs" role="tablist">
+              <?php $first = true; foreach ($boards as $k => $b): ?>
+                <button type="button" data-lb="<?php echo $k; ?>" class="<?php echo $first ? 'on' : ''; ?>"><?php echo $h($b['label']); ?></button>
+              <?php $first = false; endforeach; ?>
+            </div>
+            <?php $first = true; foreach ($boards as $k => $b): ?>
+              <div class="lb-pane <?php echo $first ? 'on' : ''; ?>" data-lbp="<?php echo $k; ?>">
+                <?php if (!$b['top']): ?>
+                  <div class="hm-none">No gems awarded <?php echo $k === 'month' ? 'this month' : ($k === 'year' ? 'this year' : ''); ?> yet.</div>
+                <?php else: foreach ($b['top'] as $r): $rk = (int)$r['rk']; ?>
+                  <div class="lb-row <?php echo $r['id'] === $me ? 'me' : ''; ?>">
+                    <span class="lb-rk m<?php echo $rk; ?>"><?php echo [1 => '🥇', 2 => '🥈', 3 => '🥉'][$rk] ?? $rk; ?></span>
+                    <?php echo $hmAvatar($r['fullname'], $r['photo'], 32); ?>
+                    <span class="nm"><?php echo $h($r['fullname']); ?><small><?php echo (int)$r['awards']; ?> award<?php echo $r['awards'] == 1 ? '' : 's'; ?></small></span>
+                    <span class="lb-g"><?php echo $hmNum($r['gems']); ?></span>
+                  </div>
+                <?php endforeach; ?>
+                  <div class="lb-mine">
+                    <?php if ($b['mine'] && (int)$b['mine']['rk'] > 5): ?>
+                      You're <b>#<?php echo (int)$b['mine']['rk']; ?></b> of <?php echo $b['count']; ?> with <b><?php echo $hmNum($b['mine']['gems']); ?></b> gems.
+                    <?php elseif ($b['mine']): ?>
+                      You're in the top 5 — well done! 🎉
+                    <?php else: ?>
+                      No gems for you <?php echo $k === 'all' ? 'yet' : 'in this period'; ?>. Recognitions earn gems.
+                    <?php endif; ?>
+                  </div>
+                <?php endif; ?>
+              </div>
+            <?php $first = false; endforeach; ?>
+          </div>
 
-                    <!-- Month/Year Selector Template (will be added via JS) -->
-                    <template id="monthYearTemplate">
-                      <div class="month-year-selector">
-                        <select class="month-select">
-                          <option value="0">January</option>
-                          <option value="1">February</option>
-                          <option value="2">March</option>
-                          <option value="3">April</option>
-                          <option value="4">May</option>
-                          <option value="5">June</option>
-                          <option value="6">July</option>
-                          <option value="7">August</option>
-                          <option value="8">September</option>
-                          <option value="9">October</option>
-                          <option value="10">November</option>
-                          <option value="11">December</option>
-                        </select>
-                        <select class="year-select"></select>
-                      </div>
-                    </template>
+          <!-- Work anniversaries -->
+          <div class="hm-card">
+            <div class="hm-h"><span>🎊 Work anniversaries</span><span class="r text-muted">Next 7 days</span></div>
+            <?php if (!$anniv): ?>
+              <div class="hm-none">No work anniversaries this week.</div>
+            <?php else: foreach (array_slice($anniv, 0, 6) as $a): ?>
+              <div class="an-row">
+                <?php echo $hmAvatar($a['fullname'], $a['photo'], 36); ?>
+                <span class="nm"><?php echo $h($a['fullname']); ?><small><?php echo $a['years']; ?> year<?php echo $a['years'] == 1 ? '' : 's'; ?> at RSSI</small></span>
+                <span class="an-when <?php echo $a['in'] === 0 ? 'today' : ''; ?>"><?php echo $a['in'] === 0 ? 'Today 🎉' : ($a['in'] === 1 ? 'Tomorrow' : date('D, j M', strtotime($a['on']))); ?></span>
+              </div>
+            <?php endforeach; if (count($anniv) > 6): ?><div class="hm-none mt-1">+<?php echo count($anniv) - 6; ?> more this week</div><?php endif; endif; ?>
+          </div>
 
-                    <div class="card shadow-sm mb-4">
-                      <div class="card-body">
-                        <h5 class="card-title">Quick Links</h5>
-                        <a href="https://drive.google.com/drive/u/0/folders/14FVzPdcCP-w1Oy22Xwrexn7_XWSFqTaI" target="_blank" class="d-flex align-items-center text-muted text-decoration-none mb-2" title="Class Schedule (Google Drive)">
-                          <i class="bi bi-box-arrow-up-right me-2"></i>
-                          Class Schedule (Google Drive)
-                        </a>
-                        <!-- <a href="https://docs.google.com/spreadsheets/d/1ufn8vcA5tcpoVvbTgGBO9NsXmiYgjmz54Qqg_L2GZxI/edit#gid=1909211630" target="_blank" class="d-flex align-items-center text-muted text-decoration-none mb-2" title="Offline Attendance (Google Sheet)">
-                          <i class="bi bi-box-arrow-up-right me-2"></i>
-                          Offline Attendance (Google Sheet)
-                        </a> -->
-                        <a href="https://ncert.nic.in/textbook.php" target="_blank" class="d-flex align-items-center text-muted text-decoration-none" title="NCERT Textbooks PDF (I-XII)">
-                          <i class="bi bi-box-arrow-up-right me-2"></i>
-                          NCERT Textbooks PDF (I-XII)
-                        </a>
-                      </div>
-                    </div>
-                    <div class="card shadow-sm mb-4">
-                      <div class="card-body">
-                        <div class="d-flex justify-content-between align-items-center mb-3">
-                          <h5 class="card-title mb-0">Opinion Poll</h5>
-                          <a href="polls.php" class="text-muted text-decoration-none"
-                            style="font-family: inherit; font-size: 0.9rem; cursor: pointer;" title="View Poll Archives">View Poll Archives →</a>
-                        </div>
+          <!-- Opinion poll -->
+          <div class="hm-card">
+            <div class="hm-h"><span>Opinion poll</span><a class="r" href="polls.php" title="View poll archives">Archives →</a></div>
                         <?php
                         // Get the latest active poll
                         $latest_poll = get_latest_active_poll($con);
@@ -882,1138 +792,864 @@ if (!function_exists('makeClickableLinks')) {
                         <?php else: ?>
                           <div class="alert alert-info">No active polls available at this time.</div>
                         <?php endif; ?>
-                      </div>
-                    </div>
-
-                    <!-- Wall of Fame Section -->
-                    <div class="card shadow-sm mb-4">
-                      <div class="card-body">
-                        <h5 class="card-title">Recognitions</h5>
-                        <ul class="list-unstyled">
-                          <?php if ($result && pg_num_rows($result) > 0): ?>
-                            <?php while ($row = pg_fetch_assoc($result)): ?>
-                              <li class="mb-3">
-                                <div class="d-flex align-items-center">
-                                  <!-- Profile photo or initials -->
-                                  <div class="profile-photo" style="width: 50px; height: 50px; border-radius: 50%; overflow: hidden; margin-right: 10px;">
-                                    <?php if (!empty($row['photo'])): ?>
-                                      <img src="<?= htmlspecialchars($row['photo'], ENT_QUOTES, 'UTF-8') ?>"
-                                        class="rounded-circle" alt="<?= htmlspecialchars($row['fullname'], ENT_QUOTES, 'UTF-8') ?>"
-                                        style="width: 50px; height: 50px; object-fit: cover;">
-                                    <?php else: ?>
-                                      <!-- Use name initials if photo is not available -->
-                                      <div class="profile-initials d-flex align-items-center justify-content-center" style="width: 50px; height: 50px; background-color: #ccc; font-size: 18px; color: #fff;">
-                                        <?= strtoupper(substr($row['fullname'], 0, 1)) . strtoupper(substr(explode(" ", $row['fullname'])[1], 0, 1)) ?>
-                                      </div>
-                                    <?php endif; ?>
-                                  </div>
-                                  <div class="ms-3">
-                                    <span><strong><?= htmlspecialchars($row['fullname'], ENT_QUOTES, 'UTF-8') ?></strong></span><br>
-                                    <span class="text-muted"><?= htmlspecialchars($row['badge_name'], ENT_QUOTES, 'UTF-8') ?></span><br>
-                                    <small class="text-muted">Received on: <?= date('d/m/Y', strtotime($row['issuedon'])) ?></small>
-                                  </div>
-                                </div>
-                              </li>
-                            <?php endwhile; ?>
-                          <?php else: ?>
-                            <p>No certificates available to display.</p>
-                          <?php endif; ?>
-                        </ul>
-                      </div>
-                    </div>
-                    <!-- Add other blocks here if needed (e.g., latest news, updates, etc.) -->
-                  </div>
-                </div>
-              </div>
-            </div>
           </div>
-        </div><!-- End Reports -->
+
+          <!-- Recognitions -->
+          <div class="hm-card">
+            <div class="hm-h"><span>🏅 Recognitions</span><a class="r" href="my_certificate.php">My certificates</a></div>
+            <?php if (!$recognitions): ?>
+              <div class="hm-none">No recognitions to show yet.</div>
+            <?php else: foreach ($recognitions as $r): ?>
+              <div class="rc-row">
+                <?php echo $hmAvatar($r['fullname'], $r['photo'], 36); ?>
+                <span class="nm"><?php echo $h($r['fullname']); ?><small><?php echo $h($r['badge_name']); ?> · <?php echo date('j M Y', strtotime($r['issuedon'])); ?></small></span>
+                <?php if ((float)$r['gems'] > 0): ?><span class="lb-g">+<?php echo $hmNum($r['gems']); ?></span><?php endif; ?>
+              </div>
+            <?php endforeach; endif; ?>
+          </div>
+
+          <!-- Quick links -->
+          <div class="hm-card ql-links">
+            <div class="hm-h"><span>Quick links</span></div>
+            <a href="https://drive.google.com/drive/u/0/folders/14FVzPdcCP-w1Oy22Xwrexn7_XWSFqTaI" target="_blank" rel="noopener"><i class="bi bi-box-arrow-up-right"></i> Class Schedule (Google Drive)</a>
+            <a href="https://ncert.nic.in/textbook.php" target="_blank" rel="noopener"><i class="bi bi-box-arrow-up-right"></i> NCERT Textbooks PDF (I–XII)</a>
+          </div>
+        </div>
       </div>
     </section>
 
+    <!-- Bootstrap Modal for Date Information -->
+                    <div class="modal fade" id="dateInfoModal" tabindex="-1" aria-labelledby="dateInfoModalLabel" aria-hidden="true">
+                      <div class="modal-dialog modal-dialog-centered modal-dialog-scrollable modal-lg">
+                        <div class="modal-content">
+                          <div class="modal-header">
+                            <h5 class="modal-title" id="dateInfoModalLabel">Date Information</h5>
+                            <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                          </div>
+                          <div class="modal-body">
+                            <!-- Content will be dynamically loaded here -->
+                          </div>
+                          <div class="modal-footer">
+                            <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Close</button>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+
+    <!-- Who reacted -->
+    <div class="modal fade" id="reactorsModal" tabindex="-1" aria-labelledby="reactorsTitle" aria-hidden="true">
+      <div class="modal-dialog modal-dialog-centered modal-dialog-scrollable modal-sm">
+        <div class="modal-content" style="border-radius:16px">
+          <div class="modal-header"><h5 class="modal-title" id="reactorsTitle">Reactions</h5><button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button></div>
+          <div class="modal-body" id="reactorsBody"></div>
+        </div>
+      </div>
+    </div>
+    <!-- Photo viewer -->
+    <div class="modal fade pv" id="photoModal" tabindex="-1" aria-label="Photos" aria-hidden="true">
+      <div class="modal-dialog modal-dialog-centered modal-xl">
+        <div class="modal-content">
+          <div class="pv-top"><span class="c" id="pvCount"></span><button type="button" class="btn-close btn-close-white ms-auto" data-bs-dismiss="modal" aria-label="Close"></button></div>
+          <div class="pv-stage" id="pvStage">
+            <img id="photoModalImg" src="" alt="Photo">
+            <button type="button" class="pv-nav prev" id="pvPrev" aria-label="Previous photo"><i class="bi bi-chevron-left"></i></button>
+            <button type="button" class="pv-nav next" id="pvNext" aria-label="Next photo"><i class="bi bi-chevron-right"></i></button>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="hm-toast" id="hmToast" role="status" aria-live="polite"></div>
   </main><!-- End #main -->
 
   <a href="#" class="back-to-top d-flex align-items-center justify-content-center"><i class="bi bi-arrow-up-short"></i></a>
 
   <!-- Vendor JS Files -->
   <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.2.3/dist/js/bootstrap.bundle.min.js" integrity="sha384-kenU1KFdBIe4zVF0s0G1M5b4hcpxyD9F7jL+jjXkk+Q2h455rYXK/7HAuoJl+0I4" crossorigin="anonymous"></script>
-  <!-- JavaScript Library Files -->
   <script src="https://code.jquery.com/jquery-3.7.1.min.js"></script>
-  <!-- Select2 JS (after jQuery) -->
   <script src="https://cdn.jsdelivr.net/npm/select2@4.1.0-rc.0/dist/js/select2.min.js"></script>
-
-  <!-- Template Main JS File -->
   <script src="../assets_new/js/main.js"></script>
-  <script src="../assets_new/js/image-compressor-100kb.js"></script>
-  <script src="../assets_new/js/text-refiner.js?v=1.2.0"></script>
-
-  <!-- Quill JS -->
   <script src="https://cdn.quilljs.com/1.3.7/quill.min.js"></script>
 
-  <!-- Our Quill Manager -->
-  <script src="../assets_new/js/quill-manager.js?v=1.0.0"></script>
-
   <script>
+    // Home calendar: month grid with holiday and event dots, a "coming up" list, and day details
     document.addEventListener('DOMContentLoaded', function() {
-      const tooltipTriggerList = [].slice.call(document.querySelectorAll('[data-bs-toggle="tooltip"]'));
-      tooltipTriggerList.forEach(function(tooltipTriggerEl) {
-        new bootstrap.Tooltip(tooltipTriggerEl);
-      });
-    });
-  </script>
+      const $ = (id) => document.getElementById(id);
+      if (!$('hcGrid')) return;
+      const MONTH = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+      const MON = MONTH.map(m => m.slice(0, 3));
+      const WD = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']; // week starts on Monday, as before
+      const WDL = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+      const pad = (n) => String(n).padStart(2, '0');
+      const iso = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+      const parse = (s) => { const [y, m, d] = String(s).split('-').map(Number); return new Date(y, m - 1, d); };
+      const addDays = (d, n) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + n);
+      const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+      const TODAY = iso(new Date());
+      const modal = new bootstrap.Modal($('dateInfoModal'));
+      const st = { month: new Date(new Date().getFullYear(), new Date().getMonth(), 1), sel: null, hol: new Set(), ev: new Set(), items: [], showAll: false, req: 0 };
 
-  <!-- Bootstrap Modal for Post Creation -->
-  <div class="modal fade" id="editEventModal" data-bs-backdrop="static" tabindex="-1" aria-labelledby="editEventModalLabel" aria-hidden="true">
-    <div class="modal-dialog modal-dialog-scrollable modal-lg">
-      <div class="modal-content">
-        <div class="modal-header">
-          <h5 class="modal-title" id="editEventModalLabel">Write a Post</h5>
-          <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
-        </div>
-        <div class="modal-body">
-          <form method="POST" action="create_post.php" enctype="multipart/form-data" id="eventForm">
-            <!-- <div class="mb-3">
-              <label for="event_name" class="form-label required-field">Event Name <span class="text-danger">*</span></label>
-              <input type="text" class="form-control" id="event_name" name="event_name"
-                placeholder="Enter event name (e.g., Annual Conference 2024)" required>
-            </div> -->
-
-            <!-- Event Selection - Select2 Dropdown (replaces Event Name field) -->
-            <div class="mb-3">
-              <label for="event_name" class="form-label required-field">Event Name <span class="text-danger">*</span></label>
-              <select class="form-control" id="event_name" name="event_name" required style="width: 100%;">
-                <option value="">Search for an event...</option>
-              </select>
-              <div class="form-text">Start typing event name, ID, or date to search</div>
-            </div>
-
-            <!-- Rich Text Editor - NEW FORMAT -->
-            <div class="mb-3">
-              <label for="event_description" class="form-label required-field">Event Description <span class="text-danger">*</span></label>
-              <!-- Quill Editor Container -->
-              <div id="event_description_editor"
-                class="quill-rich-text"
-                data-hidden-input="event_description"
-                data-label="event description"
-                data-placeholder="Write your event description here..."
-                style="height: 200px;">
-              </div>
-              <!-- Hidden Input for Form Submission -->
-              <input type="hidden" id="event_description" name="event_description" required>
-              <div class="form-text">You can format your text using the toolbar</div>
-            </div>
-
-            <div class="mb-3">
-              <label for="event_date" class="form-label required-field">Event Date <span class="text-danger">*</span></label>
-              <input type="datetime-local" class="form-control" id="event_date" name="event_date" required>
-              <div class="form-text">Select date and time for the event</div>
-            </div>
-
-            <div class="mb-3">
-              <label for="event_image" class="form-label">Event Image</label>
-              <input type="file" class="form-control" id="event_image" name="event_image" accept="image/*" onchange="compressImageBeforeUpload(this)">
-              <div class="form-text">Upload an image for your event (optional)</div>
-              <img id="imagePreview" src="#" alt="Preview" class="mt-2" style="max-width: 300px; max-height: 200px; display: none; object-fit: contain;">
-            </div>
-        </div>
-        <div class="modal-footer">
-          <div class="d-flex gap-2">
-            <button type="submit" class="btn btn-primary" id="submitBtn">
-              <span id="submitText">Create Post</span>
-              <span class="spinner-border spinner-border-sm d-none" id="submitSpinner" role="status" aria-hidden="true"></span>
-            </button>
-            <button type="button" class="btn btn-outline-secondary" onclick="resetEventForm()" id="clearBtn">Clear</button>
-          </div>
-        </div>
-        </form>
-      </div>
-    </div>
-  </div>
-
-  <!-- Scripts -->
-  <script>
-    $(document).ready(function() {
-
-      // Add red asterisk to required fields
-      $('form')
-        .find('input[required]:not(.no-required-mark), select[required], textarea[required]')
-        .each(function() {
-          const label = $(this).closest('div').find('label');
-          if ($(this).prop('required') && label.length && !label.find('.text-danger').length) {
-            label.append(' <span class="text-danger">*</span>');
-          }
-        });
-
-      // Image preview handler - NO SIZE RESTRICTIONS
-      document.getElementById('event_image').addEventListener('change', function(e) {
-        const preview = document.getElementById('imagePreview');
-        const file = e.target.files[0];
-
-        if (file) {
-          const reader = new FileReader();
-          reader.onload = function(e) {
-            preview.src = e.target.result;
-            preview.style.display = 'block';
-          }
-          reader.readAsDataURL(file);
-        } else {
-          preview.style.display = 'none';
-        }
-      });
-
-      // Form submission handler with loading state
-      $('#eventForm').on('submit', function(e) {
-        e.preventDefault();
-
-        // Validate form before submission
-        if (!validateForm()) {
-          return false;
-        }
-
-        // Show loading state
-        showLoadingState(true);
-
-        // Get form data
-        const formData = new FormData(this);
-
-        // Get Quill content and add to form data
-        const quill = window.quillManager?.getQuillInstance('event_description_editor');
-        if (quill) {
-          const quillContent = quill.root.innerHTML;
-          formData.set('event_description', quillContent);
-        }
-
-        // Submit via AJAX
-        $.ajax({
-          url: $(this).attr('action'),
-          type: 'POST',
-          data: formData,
-          processData: false,
-          contentType: false,
-          success: function(response) {
-            // Hide loading state
-            showLoadingState(false);
-
-            // Show the response (your PHP script shows alerts)
-            $('body').append(response);
-
-            // Reset form
-            resetEventForm();
-
-            // Close modal after 1.5 seconds to let user see success message
-            setTimeout(function() {
-              $('#editEventModal').modal('hide');
-
-              // Reload the page after modal closes
-              setTimeout(function() {
-                window.location.reload();
-              }, 500);
-            }, 1500);
-          },
-          error: function(xhr, status, error) {
-            // Hide loading state
-            showLoadingState(false);
-
-            // Show error message
-            alert('Error submitting form: ' + error);
-
-            // Re-enable form
-            enableForm(true);
-          }
-        });
-
-        return false;
-      });
-
-      // Initially hide the image preview
-      $('#imagePreview').hide();
-    });
-
-    // Reset form function
-    function resetEventForm() {
-      const form = document.getElementById('eventForm');
-      if (!form) return;
-
-      // 1. Native reset
-      form.reset();
-
-      // 2. Select2 for #event_name
-      if ($('#event_name').data('select2')) {
-        $('#event_name').val(null).trigger('change');
-        $('#event_name').trigger('select2:clearing');
+      function range() {
+        const first = st.month, last = new Date(first.getFullYear(), first.getMonth() + 1, 0);
+        const a = addDays(first, -((first.getDay() + 6) % 7));
+        const b = addDays(last, 6 - ((last.getDay() + 6) % 7));
+        return [a, b];
       }
 
-      // 4. Clear Quill editor
-      const quill = window.quillManager?.getQuillInstance('event_description_editor');
-      if (quill) {
-        quill.setContents([]);
-        window.quillManager.saveEditorContent('event_description_editor');
-      }
-
-      // 5. Clear image preview
-      const preview = document.getElementById('imagePreview');
-      if (preview) {
-        preview.src = '';
-        preview.style.display = 'none';
-      }
-
-      // 6. Remove validation error styling
-      form.querySelectorAll('.is-invalid').forEach(el => el.classList.remove('is-invalid'));
-      form.querySelectorAll('.invalid-feedback').forEach(el => el.remove());
-      form.querySelectorAll('.text-danger.small').forEach(el => el.remove());
-      const editorContainer = document.getElementById('event_description_editor');
-      if (editorContainer) editorContainer.classList.remove('border-danger');
-
-      // 7. Reset submit button state
-      showLoadingState(false);
-
-      // 8. Re-enable everything
-      enableForm(true);
-    }
-
-    // Show/hide loading state
-    function showLoadingState(show) {
-      const submitBtn = document.getElementById('submitBtn');
-      const clearBtn = document.getElementById('clearBtn');
-      const submitText = document.getElementById('submitText');
-      const submitSpinner = document.getElementById('submitSpinner');
-
-      if (show) {
-        // Disable buttons
-        submitBtn.disabled = true;
-        clearBtn.disabled = true;
-
-        // Show spinner, hide text
-        submitText.textContent = 'Submitting...';
-        submitSpinner.classList.remove('d-none');
-
-        // Add processing class
-        submitBtn.classList.add('processing');
-      } else {
-        // Enable buttons
-        submitBtn.disabled = false;
-        clearBtn.disabled = false;
-
-        // Hide spinner, show original text
-        submitText.textContent = 'Create Post';
-        submitSpinner.classList.add('d-none');
-
-        // Remove processing class
-        submitBtn.classList.remove('processing');
-      }
-    }
-
-    // Enable/disable form elements
-    function enableForm(enable) {
-      const form = document.getElementById('eventForm');
-      const elements = form.querySelectorAll('input, select, textarea, button');
-
-      elements.forEach(element => {
-        if (element.id !== 'submitBtn' && element.id !== 'clearBtn') {
-          element.disabled = !enable;
-        }
-      });
-
-      // Enable/disable Quill editor
-      const quill = window.quillManager?.getQuillInstance('event_description_editor');
-      if (quill) {
-        quill.enable(enable);
-      }
-    }
-
-    // Form validation
-    function validateForm() {
-      const form = document.getElementById('eventForm');
-      let isValid = true;
-
-      // Clear previous errors
-      form.querySelectorAll('.is-invalid').forEach(el => el.classList.remove('is-invalid'));
-      form.querySelectorAll('.invalid-feedback').forEach(el => el.remove());
-      form.querySelectorAll('.text-danger').forEach(el => {
-        if (el.parentElement.classList.contains('form-text')) {
-          el.remove();
-        }
-      });
-
-      // Check required fields
-      const requiredFields = form.querySelectorAll('[required]');
-      requiredFields.forEach(field => {
-        if (!field.value.trim()) {
-          isValid = false;
-          field.classList.add('is-invalid');
-
-          // Add error message
-          const errorDiv = document.createElement('div');
-          errorDiv.className = 'invalid-feedback';
-          errorDiv.textContent = 'This field is required';
-          field.parentNode.appendChild(errorDiv);
-        }
-      });
-
-      // Check Quill editor content
-      const quill = window.quillManager?.getQuillInstance('event_description_editor');
-      if (quill) {
-        const quillText = quill.getText().trim();
-        if (quillText === '') {
-          isValid = false;
-          const editorContainer = document.getElementById('event_description_editor');
-          editorContainer.classList.add('border-danger');
-
-          // Show error message
-          const errorMsg = document.createElement('div');
-          errorMsg.className = 'text-danger small mt-1';
-          errorMsg.textContent = 'Event description is required';
-          const formText = editorContainer.parentNode.querySelector('.form-text');
-          if (formText) {
-            formText.after(errorMsg);
-          }
-        }
-      }
-
-      return isValid;
-    }
-
-    // Add CSS for loading state
-    const style = document.createElement('style');
-    style.textContent = `
-    #submitBtn.processing {
-      opacity: 0.8;
-      cursor: not-allowed;
-    }
-    
-    .quill-rich-text.border-danger {
-      border: 1px solid #dc3545 !important;
-    }
-    
-    .quill-rich-text.border-danger .ql-toolbar {
-      border-color: #dc3545 !important;
-    }
-    
-    .quill-rich-text.border-danger .ql-container {
-      border-color: #dc3545 !important;
-    }
-    
-    .is-invalid {
-      border-color: #dc3545 !important;
-    }
-    
-    .invalid-feedback {
-      display: block;
-      color: #dc3545;
-      font-size: 0.875em;
-      margin-top: 0.25rem;
-    }
-    
-    #submitBtn:disabled {
-      cursor: not-allowed;
-    }
-    
-    #clearBtn:disabled {
-      cursor: not-allowed;
-    }
-  `;
-    document.head.appendChild(style);
-  </script>
-  <script>
-    function toggleLike(eventId) {
-      const userId = document.getElementById(`like-button-${eventId}`).getAttribute('data-user-id');
-      const likeButton = document.getElementById(`like-button-${eventId}`);
-      const likeIcon = document.getElementById(`thumbs-up-icon-${eventId}`);
-      const likeText = document.getElementById(`like-text-${eventId}`);
-      const likeCountSpan = document.getElementById(`like-count-${eventId}`);
-      const likedUsersSpan = document.getElementById(`liked-users-${eventId}`);
-
-      const data = new FormData();
-      data.append('event_id', eventId);
-      data.append('user_id', userId);
-
-      fetch('home.php', {
-          method: 'POST',
-          body: data
-        })
-        .then(response => response.json())
-        .then(data => {
-          if (data.success) {
-            updateLikeUI(eventId, data); // Update UI using the new function
-          }
-        })
-        .catch(error => {
-          console.error('Error:', error);
-        });
-    }
-
-    function updateLikeUI(eventId, data) {
-      const likeIcon = document.getElementById(`thumbs-up-icon-${eventId}`);
-      const likeText = document.getElementById(`like-text-${eventId}`);
-      const likeCountSpan = document.getElementById(`like-count-${eventId}`);
-      const likedUsersSpan = document.getElementById(`liked-users-${eventId}`);
-
-      if (data.liked) {
-        likeIcon.classList.add('text-primary');
-        likeText.textContent = 'Liked';
-      } else {
-        likeIcon.classList.remove('text-primary');
-        likeText.textContent = 'Like';
-      }
-
-      likeCountSpan.textContent = data.like_count;
-
-      // Update liked users if needed
-      updateLikedUsers(eventId, data.liked_users);
-    }
-
-    function updateLikedUsers(eventId, likedUsers) {
-      const likedUsersSpan = document.getElementById(`liked-users-${eventId}`);
-      let displayText = '';
-
-      if (likedUsers.length > 0) {
-        displayText = likedUsers.slice(0, 2).join(', ');
-        if (likedUsers.length > 2) {
-          displayText += ' and ' + (likedUsers.length - 2) + ' others';
-        }
-      }
-
-      likedUsersSpan.textContent = displayText;
-    }
-
-    let offset = 3; // Start after the initial batch of 3
-    const limit = 3; // Number of events per batch
-
-    const loadMoreBtn = document.getElementById('loadMoreBtn');
-    const eventsContainer = document.getElementById('load_more');
-
-    loadMoreBtn.addEventListener('click', function() {
-      // Disable the button and show "Loading..."
-      loadMoreBtn.disabled = true;
-      loadMoreBtn.textContent = 'Loading...';
-
-      fetch(`load_more.php?offset=${offset}&limit=${limit}`)
-        .then((response) => response.json())
-        .then((data) => {
-          if (data.success && data.events.length > 0) {
-            // Append new events to the container
-            data.events.forEach((event) => {
-              const likedUsersText = event.liked_users.length > 0 ?
-                `${event.liked_users.slice(0, 2).join(', ')}${
-                              event.liked_users.length > 2 ? ` and ${event.liked_users.length - 2} others` : ''
-                          }` :
-                '';
-
-              const eventHtml = `
-                        <div class="mb-4 event-container" data-event-id="${event.event_id}">
-                            <div class="card shadow-sm mb-3">
-                                <div class="card-body">
-                                    <div class="d-flex align-items-center mb-3">
-                                        <div class="profile-photo" style="width: 50px; height: 50px; border-radius: 50%; overflow: hidden; margin-right: 10px;">
-                                            <img src="${event.photo}" alt="Profile Photo" class="img-fluid">
-                                        </div>
-                                        <div>
-                                            <h6 class="mb-1">${event.fullname}</h6>
-                                            <small class="text-muted">${new Date(event.created_at).toLocaleString()}</small>
-                                        </div>
-                                    </div>
-
-                                    <p class="text-muted">${event.event_description}</p>
-
-                                    ${event.event_image_url ? `<img src="${event.event_image_url}" class="img-fluid rounded mb-3" alt="Event image" style="max-height: 500px; object-fit: contain;" loading="lazy">` : ''}
-
-                                    <div class="d-flex align-items-center mt-3 text-muted" id="like-button-${event.event_id}" data-user-id="<?php echo $associatenumber; ?>">
-                                        <div class="pointer" onclick="toggleLike(${event.event_id})">
-                                            <i id="thumbs-up-icon-${event.event_id}" class="bi bi-hand-thumbs-up me-1 ${event.liked === 't' ? 'text-primary' : ''}"></i>
-                                            <span id="like-text-${event.event_id}">${event.liked === 't' ? 'Liked' : 'Like'}</span>
-                                            <span class="ms-2" id="like-count-${event.event_id}">${event.like_count}</span>
-                                        </div>
-                                        <div class="ms-2" id="liked-users-${event.event_id}">${likedUsersText}</div>
-                                    </div>
-                                </div>
-                            </div>
-                        </div>`;
-              eventsContainer.insertAdjacentHTML('beforeend', eventHtml);
-            });
-
-            // Increment the offset to load the next batch
-            offset += data.events.length;
-
-            // Re-enable the button
-            loadMoreBtn.disabled = false;
-            loadMoreBtn.textContent = 'Load More';
-          } else {
-            // No more events available, replace button with a message
-            loadMoreBtn.remove();
-            const noMoreMessage = `<p class="text-muted text-center mt-4">That's all we have for you now.</p>`;
-            eventsContainer.insertAdjacentHTML('beforeend', noMoreMessage);
-          }
-        })
-        .catch((error) => {
-          console.error('Error loading more events:', error);
-          // Reset the button on error
-          loadMoreBtn.disabled = false;
-          loadMoreBtn.textContent = 'Load More';
-        });
-    });
-  </script>
-  <script>
-    document.addEventListener('DOMContentLoaded', function() {
-      const calendarContainer = document.querySelector('.calendar-container');
-      const calendarEl = document.getElementById('calendar');
-      const monthLoadingOverlay = document.getElementById('monthLoadingOverlay');
-
-      // Create initial loading spinner
-      const loadingDiv = document.createElement('div');
-      loadingDiv.className = 'calendar-loading';
-      loadingDiv.innerHTML = `
-        <div class="spinner"></div>
-        <div class="loading-text">Loading Calendar...</div>
-      `;
-      calendarContainer.appendChild(loadingDiv);
-
-      // Get Bootstrap modal instance
-      const dateInfoModal = new bootstrap.Modal(document.getElementById('dateInfoModal'));
-
-      // Track if we're currently loading
-      let isLoadingMonth = false;
-      let currentDates = {
-        holiday_dates: [],
-        event_dates: []
-      };
-
-      // Function to show month loading spinner
-      function showMonthLoading() {
-        if (!isLoadingMonth) {
-          monthLoadingOverlay.style.display = 'flex';
-          isLoadingMonth = true;
-        }
-      }
-
-      // Function to hide month loading spinner
-      function hideMonthLoading() {
-        if (isLoadingMonth) {
-          monthLoadingOverlay.style.display = 'none';
-          isLoadingMonth = false;
-        }
-      }
-
-      // Initialize calendar
-      const calendar = new FullCalendar.Calendar(calendarEl, {
-        initialView: 'dayGridMonth',
-        headerToolbar: {
-          left: 'prev',
-          center: 'title',
-          right: 'next today'
-        },
-        height: 'auto',
-        firstDay: 1,
-        navLinks: false,
-        editable: false,
-        selectable: false,
-        weekNumbers: false,
-        dayMaxEvents: false,
-        handleWindowResize: true,
-        showNonCurrentDates: true,
-        fixedWeekCount: false,
-
-        // Set initial date to current
-        initialDate: new Date(),
-
-        // When dates change (month navigation)
-        datesSet: async function(info) {
-          showMonthLoading();
-
-          try {
-            await loadCalendarDates(info.start, info.end);
-          } catch (error) {
-            console.error('Error loading calendar dates:', error);
-          } finally {
-            hideMonthLoading();
-          }
-        },
-
-        // Customize day cells
-        dayCellDidMount: function(info) {
-          const date = info.date;
-          const dayCell = info.el;
-
-          // Set data-date attribute
-          const dateStr = formatDate(date);
-          dayCell.setAttribute('data-date', dateStr);
-
-          // Make entire cell clickable
-          dayCell.style.cursor = 'pointer';
-          dayCell.addEventListener('click', async function(e) {
-            e.stopPropagation();
-            await showDateDetails(dateStr, date);
-          });
-
-          // Color Sunday text red
-          if (date.getDay() === 0) {
-            dayCell.classList.add('fc-day-sun');
-          }
-        },
-
-        // Clean up when day cells are destroyed
-        dayCellWillUnmount: function(info) {
-          info.el.classList.remove('holiday-date', 'event-date', 'fc-day-sun');
-        }
-      });
-
-      // Function to show calendar after initial loading
-      function showCalendar() {
-        loadingDiv.style.display = 'none';
-        calendarEl.classList.remove('hidden');
-        calendarEl.classList.add('visible');
-        calendar.updateSize();
-      }
-
-      // Load calendar dates (for highlighting)
-      async function loadCalendarDates(startDate, endDate) {
+      async function load() {
+        const [a, b] = range(), my = ++st.req;
+        $('hcTitle').textContent = `${MONTH[st.month.getMonth()]} ${st.month.getFullYear()}`;
+        draw(); // draw the empty month straight away
+        $('hcMain').classList.add('busy');
         try {
-          const start = formatDate(startDate);
-          const end = formatDate(endDate);
+          const r = await fetch(`calendar_dates_api.php?start=${iso(a)}&end=${iso(b)}`);
+          if (!r.ok) throw new Error(r.status);
+          const d = await r.json();
+          if (my !== st.req) return;
+          st.hol = new Set(d.holiday_dates || []);
+          st.ev = new Set(d.event_dates || []);
+          st.items = [...(d.holidays || []).map(x => ({ ...x, k: 'h' })), ...(d.events || []).map(x => ({ ...x, k: 'e' }))]
+            .sort((x, y) => x.date.localeCompare(y.date) || x.k.localeCompare(y.k));
+          draw();
+        } catch (e) {
+          if (my === st.req) $('hcUp').innerHTML = '<div class="hc-none">Could not load the calendar. Please try again.</div>';
+        } finally {
+          if (my === st.req) $('hcMain').classList.remove('busy');
+        }
+      }
 
-          // Clear previous data
-          currentDates = {
-            holiday_dates: [],
-            event_dates: []
+      function draw() {
+        const [a, b] = range(), m = st.month.getMonth();
+        let html = WD.map((w, i) => `<div class="dh ${i === 6 ? 'sun' : ''}">${w}</div>`).join('');
+        for (let d = new Date(a); d <= b; d = addDays(d, 1)) {
+          const k = iso(d), h = st.hol.has(k), e = st.ev.has(k);
+          const cls = ['hc-day', d.getMonth() !== m ? 'out' : '', d.getDay() === 0 ? 'sun' : '', h ? 'hol' : '', k === TODAY ? 'today' : '', k === st.sel ? 'sel' : ''].join(' ');
+          const label = `${d.getDate()} ${MONTH[d.getMonth()]}${h ? ', holiday' : ''}${e ? ', event' : ''}`;
+          html += `<button type="button" class="${cls}" data-day="${k}" aria-label="${label}"><span class="n">${d.getDate()}</span><span class="dots">${h ? '<i class="h"></i>' : ''}${e ? '<i class="e"></i>' : ''}</span></button>`;
+        }
+        $('hcGrid').innerHTML = html;
+        drawUp();
+      }
+
+      // "Coming up": the rest of this month, or the whole of another month
+      function drawUp() {
+        const y = st.month.getFullYear(), m = st.month.getMonth();
+        const ym = `${y}-${pad(m + 1)}`, isNow = TODAY.slice(0, 7) === ym;
+        let list = st.items.filter(x => x.date.slice(0, 7) === ym && (!isNow || x.date >= TODAY));
+        $('hcUpTitle').textContent = isNow ? 'Coming up this month' : `In ${MONTH[m]}`;
+        if (!list.length) { $('hcUp').innerHTML = `<div class="hc-none">${isNow ? 'Nothing else this month.' : 'No holidays or events.'}</div>`; return; }
+        const total = list.length;
+        if (!st.showAll) list = list.slice(0, 5);
+        $('hcUp').innerHTML = list.map(x => {
+          const d = parse(x.date);
+          return `<button type="button" class="hc-item" data-day="${x.date}">
+              <span class="dt"><b>${d.getDate()}</b><small>${WDL[d.getDay()].slice(0, 3)}</small></span>
+              <span class="bar ${x.k}"></span>
+              <span class="tx"><div>${esc(x.name)}</div><small>${x.k === 'h' ? 'Holiday' : esc(x.type || 'Event')}${x.date === TODAY ? ' · Today' : ''}</small></span>
+            </button>`;
+        }).join('') + (total > 5 ? `<button type="button" class="hc-more" id="hcMore">${st.showAll ? 'Show less' : `Show all ${total}`}</button>` : '');
+      }
+
+      $('hcPrev').onclick = () => { st.month = new Date(st.month.getFullYear(), st.month.getMonth() - 1, 1); st.showAll = false; load(); };
+      $('hcNext').onclick = () => { st.month = new Date(st.month.getFullYear(), st.month.getMonth() + 1, 1); st.showAll = false; load(); };
+      $('hcToday').onclick = () => { st.month = new Date(new Date().getFullYear(), new Date().getMonth(), 1); st.showAll = false; load(); };
+      document.querySelector('.hc').addEventListener('click', (e) => {
+        if (e.target.closest('#hcMore')) { st.showAll = !st.showAll; drawUp(); return; }
+        const b = e.target.closest('[data-day]');
+        if (b) showDate(b.dataset.day);
+      });
+
+      // ---- day details
+      async function showDate(k) {
+        st.sel = k;
+        document.querySelectorAll('.hc-day.sel').forEach(x => x.classList.remove('sel'));
+        const cell = document.querySelector(`.hc-day[data-day="${k}"]`); if (cell) cell.classList.add('sel');
+        const d = parse(k), title = `${WDL[d.getDay()]}, ${d.getDate()} ${MONTH[d.getMonth()]} ${d.getFullYear()}`;
+        $('dateInfoModalLabel').textContent = title;
+        const body = document.querySelector('#dateInfoModal .modal-body');
+        body.innerHTML = '<div class="text-center py-4"><div class="spinner-border spinner-border-sm text-primary" role="status"></div><div class="small text-muted mt-2">Loading…</div></div>';
+        modal.show();
+        try {
+          const r = await fetch(`date_details_api.php?date=${k}`);
+          if (!r.ok) throw new Error(r.status);
+          body.innerHTML = details(await r.json());
+        } catch (e) {
+          body.innerHTML = '<div class="alert alert-danger mb-0">Could not load this date. Please try again.</div>';
+        }
+      }
+
+      function details(dd) {
+        const hol = dd.holidays || [], evs = dd.events || [];
+        if (!hol.length && !evs.length) return '<p class="text-muted mb-0"><i class="bi bi-calendar-x me-2"></i>No holidays or events on this day.</p>';
+        let html = '';
+        if (hol.length) {
+          html += '<div class="dd-sec">Holidays</div>' + hol.map(h => `
+            <div class="dd-item h"><div class="top"><div class="nm">${esc(h.name)}</div><span class="dd-pill">Holiday</span></div>
+              <div class="kv"><div><span>Applies to</span>${esc(h.location_name || 'All centres')}</div></div></div>`).join('');
+        }
+        if (evs.length) {
+          html += `<div class="dd-sec ${hol.length ? 'mt-3' : ''}">Events</div>` + evs.map(e => {
+            const classes = e.applicable_classes ? String(e.applicable_classes).replace(/[{}"]/g, '').split(',').filter(Boolean).join(', ') : '';
+            const time = e.is_full_day ? 'Full day' : [e.start_time, e.end_time].filter(Boolean).join(' – ') || '—';
+            return `<div class="dd-item e"><div class="top"><div class="nm">${esc(e.name)}</div><span class="dd-pill">${esc(e.type || 'Event')}</span></div>
+              ${e.description ? `<div class="desc">${esc(e.description)}</div>` : ''}
+              <div class="kv">
+                <div><span>Time</span>${esc(time)}</div>
+                ${!e.is_full_day && e.reporting_time ? `<div><span>Reporting</span>${esc(e.reporting_time)}</div>` : ''}
+                <div><span>Location</span>${esc(e.location || 'Not specified')}</div>
+                ${classes ? `<div><span>Classes</span>${esc(classes)}</div>` : ''}
+                <div><span>Created by</span>${esc(e.created_by_name || e.created_by || '—')}</div>
+                ${e.updated_by_name ? `<div><span>Last updated by</span>${esc(e.updated_by_name)}</div>` : ''}
+              </div></div>`;
+          }).join('');
+        }
+        return html;
+      }
+
+      load();
+    });
+  </script>
+  <script>
+    // Home: "your day" tasks, post composer, feed with reactions, comments and pins, leaderboard tabs
+    (function() {
+      const ME_ADMIN = <?php echo $isAdmin ? 'true' : 'false'; ?>;
+      const API = 'home_feed_api.php';
+      const $ = (s, el = document) => el.querySelector(s);
+      const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+      const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+      const EMO = { like: '👍', clap: '👏', love: '❤️', celebrate: '🎉' };
+      const LBL = { like: 'Like', clap: 'Clap', love: 'Love', celebrate: 'Celebrate' };
+      const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+      // a profile photo that fails to load falls back to initials
+      document.addEventListener('error', (e) => {
+        const img = e.target;
+        if (!(img instanceof HTMLImageElement) || !img.classList.contains('hm-av')) return;
+        const s = document.createElement('span');
+        s.className = img.className; s.style.cssText = img.style.cssText; s.textContent = img.dataset.i || '?';
+        img.replaceWith(s);
+      }, true);
+
+      function toast(msg) {
+        const t = $('#hmToast'); t.textContent = msg; t.classList.add('show');
+        clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove('show'), 3200);
+      }
+      async function api(params, body) {
+        const opt = { headers: { 'X-Requested-With': 'fetch' } };
+        let url = API;
+        if (body) { opt.method = 'POST'; opt.body = body instanceof FormData ? body : new URLSearchParams(body); }
+        else url += '?' + new URLSearchParams(params);
+        const r = await fetch(url, opt);
+        let d = {}; try { d = await r.json(); } catch (e) {}
+        if (!r.ok || !d.success) throw new Error(d.message || 'Something went wrong. Please try again.');
+        return d;
+      }
+      const avatar = (p, size = 36) => p.photo
+        ? `<img class="hm-av" style="width:${size}px;height:${size}px;font-size:${Math.round(size * .38)}px" src="${esc(p.photo)}" alt="" loading="lazy" data-i="${esc(p.initials)}">`
+        : `<span class="hm-av" style="width:${size}px;height:${size}px;font-size:${Math.round(size * .38)}px">${esc(p.initials)}</span>`;
+      function ago(ts) {
+        const d = new Date(String(ts).replace(' ', 'T')), s = (Date.now() - d) / 1000;
+        if (s < 60) return 'Just now';
+        if (s < 3600) return Math.floor(s / 60) + ' min ago';
+        if (s < 86400) return Math.floor(s / 3600) + ' h ago';
+        if (s < 7 * 86400) { const n = Math.floor(s / 86400); return n === 1 ? 'Yesterday' : n + ' days ago'; }
+        return `${d.getDate()} ${MON[d.getMonth()]}${d.getFullYear() !== new Date().getFullYear() ? ' ' + d.getFullYear() : ''}`;
+      }
+      const full = (ts) => { const d = new Date(String(ts).replace(' ', 'T')); return d.toLocaleString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit' }); };
+
+      /* ------------------------------------------------ your day: pending tasks */
+      fetch('pending_tasks_api.php?action=summary', { headers: { 'X-Requested-With': 'fetch' } })
+        .then(r => r.json()).then(d => {
+          const n = d && d.success ? d.total : null;
+          $('#ydTasksN').textContent = n === null ? '—' : n;
+          $('#ydTasksS').textContent = n === null ? 'Open the bell to see them' : (n ? 'Tap to see them' : 'All caught up');
+          if (n) $('#ydTasks').classList.add('t-warn');
+        }).catch(() => { $('#ydTasksS').textContent = 'Open the bell to see them'; });
+      $('#ydTasks').addEventListener('click', () => {
+        const bell = document.getElementById('ptwBell');
+        if (bell) { window.scrollTo({ top: 0, behavior: 'smooth' }); setTimeout(() => bell.click(), 250); }
+      });
+      $$('[data-cal-day]').forEach(b => b.addEventListener('click', () => {
+        const cell = document.querySelector(`.hc-day[data-day="${b.dataset.calDay}"]`); if (cell) cell.click();
+      }));
+
+      /* ------------------------------------------------ leaderboard tabs */
+      $$('[data-lb]').forEach(b => b.addEventListener('click', () => {
+        $$('[data-lb]').forEach(x => x.classList.toggle('on', x === b));
+        $$('[data-lbp]').forEach(p => p.classList.toggle('on', p.dataset.lbp === b.dataset.lb));
+      }));
+
+      /* ------------------------------------------------ composer */
+      const cp = $('#cp'), form = $('#cpForm'), MAX = 5000;
+      let quill = null, kind = 'update';
+      function ensureEditor() {
+        if (quill || !window.Quill) return;
+        quill = new Quill('#cpEditor', {
+          theme: 'snow',
+          placeholder: 'What would you like to share? Celebrate a win, share class news, thank a colleague…',
+          modules: { toolbar: [['bold', 'italic', 'underline'], [{ list: 'ordered' }, { list: 'bullet' }], ['link', 'blockquote'], ['clean']] }
+        });
+        quill.on('text-change', refresh);
+      }
+      const textLen = () => quill ? quill.getText().trim().length : 0;
+      function refresh() {
+        const n = textLen(), c = $('#cpCount');
+        c.textContent = `${n} / ${MAX}`; c.classList.toggle('over', n > MAX);
+        const hasMedia = typeof photos !== 'undefined' && (photos.some(p => p.status === 'done') || (video && video.src));
+        $('#cpSubmit').disabled = (n === 0 && !hasMedia) || n > MAX || (kind === 'event' && !$('#cpEvent').value) || (typeof busy === 'function' && busy());
+        $('#cpSubmit').title = typeof busy === 'function' && busy() ? 'Waiting for uploads to finish' : '';
+      }
+      function setKind(k) {
+        kind = k;
+        $$('.cp-seg button').forEach(b => b.classList.toggle('on', b.dataset.kind === k));
+        form.classList.toggle('ev', k === 'event');
+        refresh();
+      }
+      function open(what) {
+        cp.classList.add('open'); ensureEditor();
+        setKind(what === 'event' ? 'event' : 'update');
+        if (what === 'photo') $('#cpFile').click();
+        if (what === 'video') { $('#cpVid').classList.add('on'); setTimeout(() => $('#cpVidLink').focus(), 80); }
+        setTimeout(() => quill && quill.focus(), 50);
+      }
+      function close() {
+        cp.classList.remove('open'); if (quill) quill.setText('');
+        clearMedia(); $('#cpErr').style.display = 'none';
+        if (window.jQuery && jQuery.fn.select2) jQuery('#cpEvent').val(null).trigger('change');
+        setKind('update');
+      }
+      $$('[data-open]', cp).forEach(b => b.addEventListener('click', () => open(b.dataset.open)));
+      $$('.cp-seg button').forEach(b => b.addEventListener('click', () => setKind(b.dataset.kind)));
+      $('#cpCancel').addEventListener('click', () => {
+        if ((textLen() || photos.length || video) && !confirm('Discard this post?')) return;
+        close();
+      });
+
+      // event search (same source as before)
+      if (window.jQuery && jQuery.fn.select2) {
+        jQuery('#cpEvent').select2({
+          theme: 'bootstrap-5', placeholder: 'Which event is this about?', allowClear: true, width: '100%', minimumInputLength: 2,
+          ajax: { url: 'date_details_api.php', dataType: 'json', delay: 300, data: (p) => ({ search: p.term || '' }), processResults: (d) => ({ results: d.results || [] }) },
+          templateResult: (e) => e.loading ? e.text : jQuery(`<div><strong>${esc(e.event_name || e.text)}</strong><div class="small text-muted">${esc(e.formatted_date || '')}${e.location_name ? ' · ' + esc(e.location_name) : ''}</div></div>`),
+          templateSelection: (e) => e.event_name ? `${e.event_name} (${e.formatted_date})` : (e.text || '')
+        }).on('change', refresh);
+      }
+
+      // ---- photos: several per post, each shrunk in the browser and sent to Drive as soon as it is chosen
+      const MAX_PHOTOS = 10;
+      let photos = [], video = null, seq = 0;   // photos: {id, preview, status: up|done|bad, url, pct}; video: {src} or {uploading, pct}
+      async function shrink(file) {
+        if (file.size <= 280 * 1024 && /jpe?g|png|webp/.test(file.type)) return file;
+        const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = URL.createObjectURL(file); });
+        let w = img.naturalWidth, h = img.naturalHeight, side = 1600, blob = null;
+        for (let pass = 0; pass < 6; pass++) {
+          const sc = Math.min(1, side / Math.max(w, h)), c = document.createElement('canvas');
+          c.width = Math.round(w * sc); c.height = Math.round(h * sc);
+          c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+          for (const q of [0.85, 0.75, 0.65, 0.55]) {
+            blob = await new Promise(r => c.toBlob(r, 'image/jpeg', q));
+            if (blob && blob.size <= 280 * 1024) return new File([blob], 'photo.jpg', { type: 'image/jpeg' });
+          }
+          side = Math.round(side * 0.75);
+        }
+        return blob ? new File([blob], 'photo.jpg', { type: 'image/jpeg' }) : file;
+      }
+      // one file to post_media_upload.php, with progress
+      function upload(file, onPct) {
+        return new Promise((res, rej) => {
+          const x = new XMLHttpRequest(), fd = new FormData();
+          fd.append('file', file, file.name || 'file');
+          x.open('POST', 'post_media_upload.php'); x.setRequestHeader('X-Requested-With', 'fetch');
+          x.upload.onprogress = (e) => { if (e.lengthComputable) onPct(Math.round(e.loaded / e.total * 100)); };
+          x.onload = () => {
+            let d = {}; try { d = JSON.parse(x.responseText); } catch (e) {}
+            if (d.success) return res(d);
+            rej(new Error(d.message || (x.status === 413 ? 'This file is too large for the server.' : `Upload failed (error ${x.status || 'unknown'}).`)));
           };
-
-          // Clear previous classes
-          document.querySelectorAll('.fc-daygrid-day').forEach(cell => {
-            cell.classList.remove('holiday-date', 'event-date');
-          });
-
-          // Load dates from API
-          const apiData = await fetchCalendarDates(start, end);
-
-          // Store data
-          currentDates.holiday_dates = apiData.holiday_dates || [];
-          currentDates.event_dates = apiData.event_dates || [];
-
-          // Mark dates on calendar
-          markHolidayDates(currentDates.holiday_dates);
-          markEventDates(currentDates.event_dates);
-
-          console.log(`Found ${currentDates.holiday_dates.length} holiday dates and ${currentDates.event_dates.length} event dates`);
-
-        } catch (error) {
-          console.error('Error loading calendar dates:', error);
-          throw error;
-        }
-      }
-
-      // Fetch calendar dates from API
-      async function fetchCalendarDates(start, end) {
-        const response = await fetch(`calendar_dates_api.php?start=${start}&end=${end}`);
-        if (!response.ok) {
-          throw new Error(`HTTP error! status: ${response.status}`);
-        }
-
-        return await response.json();
-      }
-
-      // Mark holiday dates on calendar
-      function markHolidayDates(holidayDates) {
-        holidayDates.forEach(function(dateStr) {
-          const dateCell = document.querySelector(`.fc-daygrid-day[data-date="${dateStr}"]`);
-          if (dateCell) {
-            dateCell.classList.add('holiday-date');
-          }
+          x.onerror = () => rej(new Error('Upload failed. Please check your connection.'));
+          x.send(fd);
         });
       }
-
-      // Mark event dates on calendar
-      function markEventDates(eventDates) {
-        eventDates.forEach(function(dateStr) {
-          const dateCell = document.querySelector(`.fc-daygrid-day[data-date="${dateStr}"]`);
-          if (dateCell) {
-            dateCell.classList.add('event-date');
-          }
+      function addPhotos(files) {
+        files = [...files].filter(f => /^image\//.test(f.type));
+        if (!files.length) return;
+        const room = MAX_PHOTOS - photos.length;
+        if (room <= 0) { toast(`You can add up to ${MAX_PHOTOS} photos.`); return; }
+        if (files.length > room) toast(`Only the first ${room} photo${room === 1 ? '' : 's'} were added (${MAX_PHOTOS} at most).`);
+        files.slice(0, room).forEach((file) => {
+          const ph = { id: ++seq, preview: URL.createObjectURL(file), status: 'up', pct: 0, original: file };
+          photos.push(ph); queuePhoto(ph);
         });
+        drawTiles();
       }
-
-      // Show date details with loading spinner
-      async function showDateDetails(dateStr, dateObj) {
-        const formattedDate = dateObj.toLocaleDateString('en-US', {
-          weekday: 'long',
-          year: 'numeric',
-          month: 'long',
-          day: 'numeric'
-        });
-
-        // Show loading state in modal
-        showModalLoading(formattedDate);
-
-        // Show modal immediately
-        dateInfoModal.show();
-
-        try {
-          // Fetch detailed data for this date
-          const dateData = await fetchDateDetails(dateStr);
-
-          // Update modal with data
-          updateModalContent(dateData, formattedDate);
-        } catch (error) {
-          console.error('Error loading date details:', error);
-          showModalError('Failed to load date information', formattedDate);
-        }
+      // Photos go up one at a time: the Drive upload on the server is not safe to run several at once,
+      // and one at a time is also kinder to slow mobile connections. A failed photo is tried once more by itself.
+      let queue = Promise.resolve();
+      function queuePhoto(ph) {
+        ph.status = 'up'; ph.pct = 0; ph.err = '';
+        queue = queue.then(() => sendPhoto(ph));
       }
-
-      // Show loading state in modal
-      function showModalLoading(formattedDate) {
-        const modalBody = document.querySelector('#dateInfoModal .modal-body');
-        modalBody.innerHTML = `
-      <h6 class="mb-3 text-primary">${formattedDate}</h6>
-      <div class="text-center py-4">
-        <div class="spinner-border text-primary" role="status">
-          <span class="visually-hidden">Loading...</span>
-        </div>
-        <p class="mt-2">Loading date information...</p>
-      </div>
-    `;
-      }
-
-      // Show error in modal
-      function showModalError(message, formattedDate) {
-        const modalBody = document.querySelector('#dateInfoModal .modal-body');
-        modalBody.innerHTML = `
-      <h6 class="mb-3 text-primary">${formattedDate}</h6>
-      <div class="alert alert-danger">
-        <i class="bi bi-exclamation-triangle me-2"></i>
-        ${message}
-      </div>
-    `;
-      }
-
-      // Fetch detailed date information
-      async function fetchDateDetails(dateStr) {
-        const response = await fetch(`date_details_api.php?date=${dateStr}`);
-        if (!response.ok) {
-          throw new Error(`HTTP error! status: ${response.status}`);
-        }
-
-        return await response.json();
-      }
-
-      // Update modal content with fetched data
-      function updateModalContent(dateData, formattedDate) {
-        const modalBody = document.querySelector('#dateInfoModal .modal-body');
-        let content = `<h6 class="mb-3 text-primary">${formattedDate}</h6>`;
-
-        // Check if there's any data
-        if (!dateData.holidays?.length && !dateData.events?.length) {
-          content += `
-        <div class="alert alert-light">
-          <i class="bi bi-calendar-x me-2"></i>
-          <strong>No holidays or events scheduled for this date</strong>
-        </div>
-      `;
-        } else {
-          // Show holidays if any
-          if (dateData.holidays?.length > 0) {
-            content += `<h6 class="mt-3 mb-2"><i class="bi bi-calendar-event me-2"></i>Holidays</h6>`;
-            dateData.holidays.forEach(holiday => {
-              // Build location line only if location_name exists
-              const locationLine = holiday.location_name ?
-                `<div class="small text-muted mt-1">
-                     <i class="bi bi-geo-alt me-1"></i> ${escapeHtml(holiday.location_name)}
-                   </div>` :
-                '';
-
-              content += `
-            <div class="card mb-2 border-danger">
-              <div class="card-body p-3">
-                <h6 class="card-title text-danger mb-1">
-                  <i class="bi bi-flag me-2"></i>${escapeHtml(holiday.name)}
-                </h6>
-                <div class="small text-muted">
-                  <i class="bi bi-calendar-date me-1"></i> ${escapeHtml(holiday.date)}
-                </div>
-                ${locationLine}
-              </div>
-            </div>
-          `;
-            });
-          }
-
-          // Show events if any
-          if (dateData.events?.length > 0) {
-            content += `<h6 class="mt-4 mb-2"><i class="bi bi-calendar-check me-2"></i>Events</h6>`;
-            dateData.events.forEach(event => {
-              content += `
-            <div class="card mb-3 border-success">
-              <div class="card-body p-3">
-                <h6 class="card-title text-success mb-1">
-                  <i class="bi bi-calendar3 me-2"></i>${event.name}
-                  <span class="badge bg-secondary text-white ms-2">${event.type}</span>
-                </h6>
-                
-                ${event.description ? `<p class="card-text mb-2">${event.description}</p>` : ''}
-                
-                <div class="row small text-muted">
-                  ${event.location ? `
-                    <div class="col-12 mb-1">
-                      <i class="bi bi-geo-alt me-1"></i> ${event.location}
-                    </div>
-                  ` : ''}
-
-                  ${event.applicable_classes ? `
-    <div class="col-12 mb-1">
-        <i class="bi bi-people me-1"></i> ${event.applicable_classes.replace(/[{}]/g, '').split(',').join(', ')}
-    </div>
-` : ''}
-                  
-                  ${event.is_full_day ? `
-                    <div class="col-12 mb-1">
-                      <i class="bi bi-clock me-1"></i> Full Day Event
-                    </div>
-                  ` : `
-                    ${event.start_time ? `
-                      <div class="col-12 mb-1">
-                        <i class="bi bi-play-circle me-1"></i> Start: ${event.start_time}
-                      </div>
-                    ` : ''}
-                    ${event.end_time ? `
-                      <div class="col-12 mb-1">
-                        <i class="bi bi-stop-circle me-1"></i> End: ${event.end_time}
-                      </div>
-                    ` : ''}
-                    ${event.reporting_time ? `
-                      <div class="col-12 mb-1">
-                        <i class="bi bi-person-check me-1"></i> Reporting: ${event.reporting_time}
-                      </div>
-                    ` : ''}
-                  `}
-                  
-                  <div class="col-12 mb-1">
-                    <i class="bi bi-person-plus me-1"></i> Created by: ${event.created_by_name || event.created_by}
-                  </div>
-                  
-                  ${event.updated_by_name ? `
-                    <div class="col-12">
-                      <i class="bi bi-person-check me-1"></i> Last updated by: ${event.updated_by_name}
-                    </div>
-                  ` : ''}
-                </div>
-              </div>
-            </div>
-          `;
-            });
+      async function sendPhoto(ph) {
+        if (!photos.includes(ph)) return;   // removed while waiting
+        const bar = (p) => { ph.pct = p; const b = document.querySelector(`.cp-tile[data-id="${ph.id}"] .bar i`); if (b) b.style.width = p + '%'; };
+        for (let attempt = 1; attempt <= 2; attempt++) {
+          try {
+            if (!ph.file) ph.file = await shrink(ph.original);
+            const d = await upload(ph.file, bar);
+            ph.url = d.url; ph.status = 'done';
+            break;
+          } catch (e) {
+            ph.err = e.message || 'Upload failed.';
+            if (attempt === 2 || /too large|use a JPG|sign in/i.test(ph.err)) { ph.status = 'bad'; break; }
+            bar(0); await new Promise(r => setTimeout(r, 1500));   // wait a moment, then try once more
           }
         }
-
-        modalBody.innerHTML = content;
+        drawTiles(); photoErrors();
       }
-
-      // Format date as YYYY-MM-DD
-      function formatDate(date) {
-        const d = new Date(date);
-        const year = d.getFullYear();
-        const month = String(d.getMonth() + 1).padStart(2, '0');
-        const day = String(d.getDate()).padStart(2, '0');
-        return `${year}-${month}-${day}`;
+      function photoErrors() {
+        const bad = photos.filter(p => p.status === 'bad');
+        if (!bad.length) { if (!video || !video.uploading) $('#cpErr').style.display = 'none'; return; }
+        const why = [...new Set(bad.map(p => p.err).filter(Boolean))].join(' ');
+        $('#cpErr').innerHTML = `${bad.length === 1 ? '1 photo' : bad.length + ' photos'} could not be uploaded. ${esc(why)}
+          <div class="mt-2 d-flex gap-2 flex-wrap"><button type="button" class="hm-btn ghost" id="cpRetryAll"><i class="bi bi-arrow-clockwise"></i> Retry ${bad.length === 1 ? '' : 'all'}</button>
+          <button type="button" class="hm-btn ghost" id="cpDropBad"><i class="bi bi-trash"></i> Remove ${bad.length === 1 ? 'it' : 'them'}</button></div>`;
+        $('#cpErr').style.display = 'block';
       }
-
-      // Initialize calendar
-      function initializeCalendar() {
-        // Render — this fires datesSet exactly once, which triggers loadCalendarDates
-        calendar.render();
-
-        // No gotoDate — render() already positions to today
-        // No manual loadCalendarDates() — the datesSet handler does it
-
-        // Reveal the calendar once datesSet has run at least once
-        setTimeout(() => {
-          showCalendar();
-          calendar.updateSize();
-          addMonthYearSelector();
-        }, 400);
+      function drawTiles() {
+        const box = $('#cpTiles');
+        box.classList.toggle('on', photos.length > 0);
+        $('#cpDrop').style.display = photos.length ? 'none' : '';
+        box.innerHTML = photos.map((ph, i) => `<div class="cp-tile ${ph.status === 'up' ? 'up' : ''} ${ph.status === 'bad' ? 'bad' : ''}" data-id="${ph.id}" draggable="true">
+            <img src="${ph.preview}" alt="Photo ${i + 1}">${i === 0 && photos.length > 1 ? '<span class="one">First</span>' : ''}
+            ${ph.status === 'up' ? `<span class="bar"><i style="width:${ph.pct}%"></i></span>` : ''}
+            ${ph.status === 'bad' ? `<button type="button" class="retry" data-retry="${ph.id}" title="${esc(ph.err || '')}"><i class="bi bi-arrow-clockwise"></i> Retry</button>` : ''}
+            <button type="button" class="x" data-rm="${ph.id}" aria-label="Remove photo"><i class="bi bi-x-lg"></i></button></div>`).join('')
+          + (photos.length && photos.length < MAX_PHOTOS ? '<button type="button" class="cp-add" id="cpMore"><i class="bi bi-plus-lg"></i>Add</button>' : '');
+        const n = photos.length;
+        $('#cpMediaCount').textContent = n ? `${n} / ${MAX_PHOTOS} photos${n > 1 ? ' · drag to reorder' : ''}` : '';
+        refresh();
       }
+      const busy = () => photos.some(p => p.status === 'up') || (video && video.uploading);
+      $('#cpTiles').addEventListener('click', (e) => {
+        const rm = e.target.closest('[data-rm]');
+        if (rm) { photos = photos.filter(p => p.id !== +rm.dataset.rm); drawTiles(); photoErrors(); return; }
+        const rt = e.target.closest('[data-retry]');
+        if (rt) { const ph = photos.find(p => p.id === +rt.dataset.retry); if (ph) { queuePhoto(ph); drawTiles(); photoErrors(); } return; }
+        if (e.target.closest('#cpMore')) $('#cpFile').click();
+      });
+      // drag to reorder
+      let dragId = null;
+      $('#cpTiles').addEventListener('dragstart', (e) => { const t = e.target.closest('.cp-tile'); if (!t) return; dragId = +t.dataset.id; t.classList.add('dragging'); e.dataTransfer.effectAllowed = 'move'; });
+      $('#cpTiles').addEventListener('dragend', () => { dragId = null; $$('.cp-tile.dragging').forEach(t => t.classList.remove('dragging')); });
+      $('#cpTiles').addEventListener('dragover', (e) => { if (dragId !== null) e.preventDefault(); });
+      $('#cpTiles').addEventListener('drop', (e) => {
+        const t = e.target.closest('.cp-tile');
+        if (dragId === null) return;
+        e.preventDefault();
+        const from = photos.findIndex(p => p.id === dragId), to = t ? photos.findIndex(p => p.id === +t.dataset.id) : photos.length - 1;
+        if (from < 0 || to < 0 || from === to) return;
+        const [m] = photos.splice(from, 1); photos.splice(to, 0, m); drawTiles();
+      });
+      function clearMedia() { photos = []; $('#cpFile').value = ''; drawTiles(); setVideo(null); $('#cpVid').classList.remove('on'); }
+      $('#cpDrop').addEventListener('click', () => $('#cpFile').click());
+      $('#cpAddPhotos').addEventListener('click', () => $('#cpFile').click());
+      $('#cpFile').addEventListener('change', (e) => { addPhotos(e.target.files); e.target.value = ''; });
+      ['dragenter', 'dragover'].forEach(t => $('#cpDrop').addEventListener(t, (e) => { e.preventDefault(); $('#cpDrop').classList.add('drag'); }));
+      ['dragleave', 'drop'].forEach(t => $('#cpDrop').addEventListener(t, (e) => { e.preventDefault(); $('#cpDrop').classList.remove('drag'); }));
+      $('#cpDrop').addEventListener('drop', (e) => addPhotos(e.dataTransfer.files));
+      document.addEventListener('paste', (e) => {
+        if (!cp.classList.contains('open')) return;
+        const fs = [...(e.clipboardData?.files || [])].filter(x => /^image\//.test(x.type));
+        if (fs.length) { e.preventDefault(); addPhotos(fs); }
+      });
 
-      // Replace the addMonthYearSelector function with this:
-      function addMonthYearSelector() {
-        // Check if template exists
-        const template = document.getElementById('monthYearTemplate');
-        if (!template) return;
-
-        const clone = template.content.cloneNode(true);
-        const monthYearDiv = clone.querySelector('.month-year-selector');
-
-        // Find the calendar title element
-        const titleElement = document.querySelector('.fc-toolbar-title');
-        if (titleElement && monthYearDiv) {
-          // Replace the title with our month/year selector
-          titleElement.style.display = 'none';
-
-          // Create a container for our custom title
-          const customTitleContainer = document.createElement('div');
-          customTitleContainer.className = 'fc-custom-title';
-
-          // Style the selectors
-          const monthSelect = monthYearDiv.querySelector('.month-select');
-          const yearSelect = monthYearDiv.querySelector('.year-select');
-
-          monthSelect.style.cssText = `
-            padding: 5px 10px;
-            border-radius: 4px;
-            border: 1px solid #ccc;
-            background-color: white;
-            font-size: 1rem;
-            margin-right: 10px;
-        `;
-
-          yearSelect.style.cssText = `
-            padding: 5px 10px;
-            border-radius: 4px;
-            border: 1px solid #ccc;
-            background-color: white;
-            font-size: 1rem;
-        `;
-
-          // Add selectors to container
-          customTitleContainer.appendChild(monthSelect);
-          customTitleContainer.appendChild(yearSelect);
-
-          // Insert after the hidden title
-          titleElement.parentNode.insertBefore(customTitleContainer, titleElement.nextSibling);
-
-          // Set current month/year
-          const currentDate = calendar.getDate();
-          if (monthSelect) monthSelect.value = currentDate.getMonth();
-
-          // Populate years (current year ± 5 years)
-          const currentYear = currentDate.getFullYear();
-          if (yearSelect) {
-            // Clear existing options
-            yearSelect.innerHTML = '';
-
-            for (let year = currentYear - 5; year <= currentYear + 5; year++) {
-              const option = document.createElement('option');
-              option.value = year;
-              option.textContent = year;
-              option.selected = year === currentYear;
-              yearSelect.appendChild(option);
+      // ---- video: a YouTube / Google Drive link, or a short upload to Drive (one per post)
+      function videoSrc(url) {
+        let m = String(url).match(/(?:youtube(?:-nocookie)?\.com\/(?:watch\?(?:.*&)?v=|embed\/|shorts\/|live\/)|youtu\.be\/)([\w-]{11})/);
+        if (m) return `https://www.youtube-nocookie.com/embed/${m[1]}`;
+        m = String(url).match(/drive\.google\.com\/(?:file\/d\/|open\?id=|uc\?(?:.*&)?id=)([\w-]{20,})/);
+        return m ? `https://drive.google.com/file/d/${m[1]}/preview` : '';
+      }
+      function setVideo(v, note) {
+        video = v;
+        const box = $('#cpVid');
+        $('.pick', box).hidden = !!v;
+        $('.prog', box).hidden = !(v && v.uploading);
+        $('.shown', box).hidden = !(v && v.src);
+        if (v) $('#cpErr').style.display = 'none';
+        if (v && v.src) { $('.vid-box', box).innerHTML = `<iframe src="${esc(v.src)}" allow="autoplay; encrypted-media; picture-in-picture" allowfullscreen title="Video"></iframe>`; $('.note', box).textContent = note || ''; }
+        else $('.vid-box', box).innerHTML = '';
+        if (!v) $('#cpVidLink').value = '';
+        refresh();
+      }
+      $('#cpAddVideo').addEventListener('click', () => { $('#cpVid').classList.add('on'); if (!video) $('#cpVidLink').focus(); });
+      function useLink() {
+        const src = videoSrc($('#cpVidLink').value);
+        if (!src) { showErr('That is not a YouTube or Google Drive video link.'); return; }
+        $('#cpErr').style.display = 'none';
+        setVideo({ src }, src.includes('drive.google') ? 'Make sure the Drive video is shared with "Anyone with the link", or others will not be able to play it.' : '');
+      }
+      $('#cpVidUse').addEventListener('click', useLink);
+      $('#cpVidLink').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); useLink(); } });
+      $('#cpVidLink').addEventListener('paste', () => setTimeout(() => { if (videoSrc($('#cpVidLink').value)) useLink(); }, 0));
+      $('#cpVidUpload').addEventListener('click', () => $('#cpVidFile').click());
+      $('#cpVidRemove').addEventListener('click', () => setVideo(null));
+      $('#cpVidFile').addEventListener('change', async (e) => {
+        const f = e.target.files[0]; e.target.value = '';
+        if (!f) return;
+        if (f.size > 25 * 1024 * 1024) { showErr('This video is larger than 25 MB. Please put it on YouTube or Google Drive and paste the link.'); return; }
+        sendVideo(f);
+      });
+      let lastVideoFile = null;
+      async function sendVideo(f) {
+        lastVideoFile = f;
+        const v = { uploading: true, pct: 0 }; setVideo(v);
+        const pct = (p) => { $('#cpVid .prog .pc').textContent = p + '%'; $('#cpVid .prog .bar i').style.width = p + '%'; };
+        for (let attempt = 1; attempt <= 2; attempt++) {
+          try {
+            const d = await queue.then(() => upload(f, pct));   // after any photos still going up
+            if (video !== v) return;   // removed while uploading
+            setVideo({ src: d.view }, 'Uploaded to Google Drive. It can take a few minutes before it plays.');
+            return;
+          } catch (err) {
+            if (video !== v) return;
+            if (attempt === 2 || /too large|use a JPG|sign in/i.test(err.message)) {
+              setVideo(null);
+              $('#cpErr').innerHTML = `The video could not be uploaded. ${esc(err.message)}
+                <div class="mt-2"><button type="button" class="hm-btn ghost" id="cpRetryVideo"><i class="bi bi-arrow-clockwise"></i> Retry video</button></div>`;
+              $('#cpErr').style.display = 'block';
+              return;
             }
-          }
-
-          // Add change event listeners
-          if (monthSelect && yearSelect) {
-            monthSelect.addEventListener('change', function() {
-              const year = parseInt(yearSelect.value);
-              const month = parseInt(monthSelect.value);
-              calendar.gotoDate(new Date(year, month, 1));
-            });
-
-            yearSelect.addEventListener('change', function() {
-              const year = parseInt(yearSelect.value);
-              const month = parseInt(monthSelect.value);
-              calendar.gotoDate(new Date(year, month, 1));
-            });
-
-            // Update selectors when calendar changes
-            calendar.on('datesSet', function(info) {
-              const currentDate = info.view.currentStart;
-              if (monthSelect) monthSelect.value = currentDate.getMonth();
-              if (yearSelect) yearSelect.value = currentDate.getFullYear();
-            });
+            pct(0); await new Promise(r => setTimeout(r, 1500));
           }
         }
       }
+      document.getElementById('cpErr').addEventListener('click', (e) => { if (e.target.closest('#cpRetryVideo') && lastVideoFile) { $('#cpErr').style.display = 'none'; sendVideo(lastVideoFile); } });
+      // buttons inside the error box: retry every failed photo, or drop them
+      document.getElementById('cpErr').addEventListener('click', (e) => {
+        if (e.target.closest('#cpRetryAll')) { photos.filter(p => p.status === 'bad').forEach(queuePhoto); drawTiles(); photoErrors(); }
+        if (e.target.closest('#cpDropBad')) { photos = photos.filter(p => p.status !== 'bad'); drawTiles(); photoErrors(); }
+      });
+      function showErr(m) { const el = $('#cpErr'); el.textContent = m; el.style.display = 'block'; }
 
-      // Start initialization
-      initializeCalendar();
+      form.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        if ($('#cpSubmit').disabled) return;
+        const failed = photos.filter(p => p.status === 'bad').length;
+        if (failed && !confirm(`${failed === 1 ? '1 photo' : failed + ' photos'} could not be uploaded and will be left out. Post anyway?`)) return;
+        $('#cpErr').style.display = 'none';
+        const fd = new FormData();
+        fd.append('post_kind', kind);
+        if (kind === 'event') fd.append('event_name', $('#cpEvent').value);
+        fd.append('event_description', textLen() ? quill.root.innerHTML : '');
+        const media = photos.filter(p => p.status === 'done').map(p => ({ type: 'image', url: p.url }));
+        if (video && video.src) media.push({ type: 'video', src: video.src });
+        fd.append('media', JSON.stringify(media));
+        const btn = $('#cpSubmit'); btn.disabled = true; $('.spinner-border', btn).classList.remove('d-none');
+        try {
+          const r = await fetch('create_post.php', { method: 'POST', body: fd, headers: { 'X-Requested-With': 'fetch' } });
+          let d = {}; try { d = await r.json(); } catch (x) { d = { success: false, message: 'The post could not be sent. Please try again.' }; }
+          if (!d.success) throw new Error(d.message);
+          close(); toast('✓ ' + d.message);
+          setFilter('mine');
+        } catch (err) { showErr(err.message); btn.disabled = false; }
+        finally { $('.spinner-border', btn).classList.add('d-none'); refresh(); }
+      });
 
-      // Update size on window resize
-      window.addEventListener('resize', function() {
-        if (calendar) {
-          setTimeout(() => calendar.updateSize(), 100);
+      /* ------------------------------------------------ feed */
+      const feed = $('#feed'), posts = new Map();
+      const st = { filter: 'all', offset: 0, loading: false, more: false };
+      function skeleton() {
+        return [1, 2].map(() => `<div class="hm-card pc"><div class="pc-head"><span class="sk" style="width:42px;height:42px;border-radius:50%"></span><div style="flex:1"><div class="sk" style="width:40%;height:12px"></div><div class="sk mt-2" style="width:25%;height:10px"></div></div></div>
+          <div class="sk mt-3" style="height:12px"></div><div class="sk mt-2" style="height:12px;width:80%"></div><div class="sk mt-2 mb-3" style="height:12px;width:60%"></div></div>`).join('');
+      }
+      function summary(p) {
+        const tot = Object.values(p.reactions || {}).reduce((a, b) => a + b, 0);
+        const kinds = Object.keys(EMO).filter(k => (p.reactions || {})[k]).sort((a, b) => p.reactions[b] - p.reactions[a]).slice(0, 3);
+        let who = '';
+        if (tot) {
+          const names = (p.reactor_names || []).map((n, i) => i === 0 && p.my_reaction ? 'You' : n);
+          const rest = tot - names.length;
+          who = names.join(', ') + (rest > 0 ? ` and ${rest} other${rest === 1 ? '' : 's'}` : '');
         }
-      });
-    });
-  </script>
-  <script>
-    $(document).ready(function() {
-      // Initialize Select2 for event selection
-      $('#event_name').select2({
-        theme: 'bootstrap-5',
-        placeholder: 'Search for an event...',
-        allowClear: true,
-        width: '100%',
-        dropdownParent: $('#editEventModal'),
-        minimumInputLength: 2, // avoid 1-char noise
-        // cache: true,                 // <-- REMOVE this line
-        ajax: {
-          url: 'date_details_api.php',
-          dataType: 'json',
-          delay: 300,
-          data: function(params) {
-            return {
-              search: params.term || ''
-            };
-          },
-          processResults: function(data) {
-            return {
-              results: data.results || []
-            };
-          }
-          // no cache: true here
-        },
-        templateResult: formatEventResult,
-        templateSelection: formatEventSelection
-      });
+        return `${tot ? `<span class="emo">${kinds.map(k => `<span>${EMO[k]}</span>`).join('')}</span><button type="button" data-act="reactors">${esc(who)}</button>` : ''}
+          ${p.comments ? `<button type="button" class="cc" data-act="comments">${p.comments} comment${p.comments === 1 ? '' : 's'}</button>` : ''}`;
+      }
+      function reactBtn(p) {
+        const r = p.my_reaction;
+        return `<button type="button" class="pc-act ${r ? 'r-' + r : ''}" data-act="react" aria-label="React"><span class="e">${r ? EMO[r] : '<i class="bi bi-hand-thumbs-up"></i>'}</span><span class="l">${r ? LBL[r] : 'Like'}</span></button>`;
+      }
+      function gallery(list) {
+        if (!list.length) return '';
+        const n = list.length, shown = list.slice(0, n > 4 ? 4 : n);
+        return `<div class="pg n${Math.min(n, 4)}">${shown.map((ph, i) => `<button type="button" data-act="photo" data-i="${i}" aria-label="Open photo ${i + 1} of ${n}">
+          <img src="${esc(ph.src)}" alt="" loading="lazy">${i === 3 && n > 4 ? `<span class="more">+${n - 4}</span>` : ''}</button>`).join('')}</div>`;
+      }
+      function card(p) {
+        const tags = [];
+        if (p.pinned) tags.push('<span class="pc-tag pin"><i class="bi bi-pin-angle-fill"></i> Pinned</span>');
+        if (p.mine && st.filter === 'mine') tags.push({ review: '<span class="pc-tag review">Under review</span>', rejected: '<span class="pc-tag rejected">Not approved</span>', published: '<span class="pc-tag published">Published</span>' }[p.status]);
+        const menu = p.can_pin ? `<div class="dropdown pc-menu"><button type="button" data-bs-toggle="dropdown" aria-label="Post options"><i class="bi bi-three-dots"></i></button>
+            <ul class="dropdown-menu dropdown-menu-end"><li><button class="dropdown-item" type="button" data-act="pin">${p.pinned ? '<i class="bi bi-pin-angle me-2"></i>Unpin from top' : '<i class="bi bi-pin-angle-fill me-2"></i>Pin to top'}</button></li></ul></div>` : '';
+        // Event label on posts ("Christmas Craft · 23 Dec 2026") is switched off for now.
+        // To show it again, uncomment the next line and delete the "const ev = '';" line below it.
+        // const ev = p.event ? `<div class="pc-ev"><i class="bi bi-calendar-event"></i> ${esc(p.event.name)}${p.event.date ? ' · ' + (() => { const d = new Date(p.event.date + 'T00:00'); return `${d.getDate()} ${MON[d.getMonth()]} ${d.getFullYear()}`; })() : ''}</div>` : '';
+        const ev = '';
+        const live = p.status === 'published';
+        return `<article class="hm-card pc ${p.pinned ? 'pinned' : ''}" data-id="${p.id}">
+          <div class="pc-head">${avatar(p.author, 42)}
+            <div><div class="nm">${esc(p.author.name)}</div><div class="meta">${p.author.position ? esc(p.author.position) + ' · ' : ''}<span title="${esc(full(p.created_at))}">${esc(ago(p.created_at))}</span></div></div>
+            <div class="tags">${tags.join('')}${menu}</div>
+          </div>
+          ${ev}
+          <div class="pc-body">${p.html}</div>
+          ${p.video ? `<div class="pc-vid"><div class="vid-box"><iframe src="${esc(p.video)}" loading="lazy" allow="autoplay; encrypted-media; picture-in-picture" allowfullscreen title="Video"></iframe></div></div>` : ''}
+          ${gallery(p.photos || [])}
+          ${live ? `<div class="pc-sum">${summary(p)}</div>
+          <div class="pc-acts">
+            <div class="rx">${reactBtn(p)}<div class="rx-pick" role="menu">${Object.keys(EMO).map(k => `<button type="button" data-react="${k}" title="${LBL[k]}" aria-label="${LBL[k]}">${EMO[k]}</button>`).join('')}</div></div>
+            <div><button type="button" class="pc-act" data-act="comments"><i class="bi bi-chat"></i><span class="l">Comment</span></button></div>
+          </div>
+          <div class="cm"></div>` : `<div class="pc-note">${p.status === 'rejected' ? 'This post was not approved, so only you can see it.' : 'Waiting for an admin to approve it. Reactions and comments open once it is published.'}</div>`}
+        </article>`;
+      }
+      function clampLong(el) {
+        const b = $('.pc-body', el);
+        if (b.scrollHeight > 260) { b.classList.add('clamp'); b.insertAdjacentHTML('afterend', '<button type="button" class="pc-more" data-act="more">Show more</button>'); }
+        $$('a', b).forEach(a => { a.target = '_blank'; a.rel = 'noopener'; });
+      }
+      function emptyMsg() {
+        return { all: ['bi-chat-square-text', 'No posts yet. Be the first to share an update!'], events: ['bi-calendar-event', 'No event posts yet.'],
+          updates: ['bi-megaphone', 'No general updates yet.'], mine: ['bi-pencil-square', "You haven't posted yet. Share something above!"] }[st.filter];
+      }
+      async function load(reset) {
+        if (st.loading) return; st.loading = true;
+        if (reset) { st.offset = 0; posts.clear(); feed.innerHTML = skeleton(); }
+        $('#fdMore').disabled = true;
+        try {
+          const d = await api({ action: 'feed', filter: st.filter, offset: st.offset });
+          if (reset) feed.innerHTML = '';
+          [...d.pinned, ...d.posts].forEach(p => {
+            posts.set(p.id, p);
+            feed.insertAdjacentHTML('beforeend', card(p));
+            clampLong(feed.lastElementChild);
+            if (p.status === 'published') initComments(feed.lastElementChild, p);
+          });
+          st.offset += d.posts.length; st.more = d.more;
+          if (!feed.children.length) { const [i, m] = emptyMsg(); feed.innerHTML = `<div class="hm-card fd-empty"><i class="bi ${i}"></i>${m}</div>`; }
+        } catch (e) {
+          if (reset) feed.innerHTML = `<div class="hm-card fd-empty"><i class="bi bi-wifi-off"></i>${esc(e.message)}</div>`; else toast(e.message);
+        } finally {
+          st.loading = false; $('#fdMore').disabled = false; $('#fdMore').classList.toggle('d-none', !st.more);
+        }
+      }
+      function setFilter(f) {
+        st.filter = f; $$('#fdFilters button').forEach(b => b.classList.toggle('on', b.dataset.f === f)); load(true);
+      }
+      $$('#fdFilters button').forEach(b => b.addEventListener('click', () => setFilter(b.dataset.f)));
+      $('#fdMore').addEventListener('click', () => load(false));
+      if ('IntersectionObserver' in window) new IntersectionObserver((en) => { if (en[0].isIntersecting && st.more && !st.loading) load(false); }, { rootMargin: '300px' }).observe($('#fdMore'));
 
-      // Clear details when event is cleared
-      $('#event_name').on('select2:clearing', function() {
-        clearEventDetails();
-      });
-    });
-
-    // Format for dropdown items - shows: event_id - event_name (date)
-    function formatEventResult(event) {
-      if (event.loading) {
-        return event.text;
+      /* reactions */
+      async function react(el, p, kindR) {
+        const prev = { my: p.my_reaction, r: { ...p.reactions }, n: p.reactor_names };
+        // optimistic update
+        if (p.my_reaction) p.reactions[p.my_reaction] = Math.max(0, (p.reactions[p.my_reaction] || 1) - 1);
+        p.my_reaction = p.my_reaction === kindR ? null : kindR;
+        if (p.my_reaction) p.reactions[p.my_reaction] = (p.reactions[p.my_reaction] || 0) + 1;
+        paintReact(el, p);
+        try {
+          const d = await api(null, { action: 'react', event_id: p.id, reaction: kindR });
+          p.my_reaction = d.my_reaction; p.reactions = d.reactions || {}; p.reactor_names = d.reactor_names || [];
+        } catch (e) { p.my_reaction = prev.my; p.reactions = prev.r; p.reactor_names = prev.n; toast(e.message); }
+        paintReact(el, p);
+      }
+      function paintReact(el, p) {
+        $('.pc-sum', el).innerHTML = summary(p);
+        $('.rx [data-act="react"]', el).outerHTML = reactBtn(p);
       }
 
-      // Format: ID - Event Name (Date)
-      var displayText = event.id + ' - ' + event.event_name + ' (' + event.formatted_date + ')';
+      /* comments */
+      // Comments: the newest few show under every post; "View all" loads the rest. The comment box is always there.
+      // Replies are one level deep, like Facebook: each comment is a thread with its replies under it.
+      const ME_AV = <?php echo json_encode(['photo' => $meRow['photo'] ?? null, 'initials' => $hmInitials($fullname)]); ?>;
+      function growBox(ta, send) {
+        ta.addEventListener('input', () => { ta.style.height = 'auto'; ta.style.height = Math.min(120, ta.scrollHeight) + 'px'; send.disabled = !ta.value.trim(); });
+        ta.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); if (ta.value.trim()) ta.closest('form').requestSubmit(); } });
+      }
+      const boxHtml = (ph, size = 32) => `${avatar(ME_AV, size)}<div class="cm-input"><textarea rows="1" class="no-refiner" placeholder="${esc(ph)}" maxlength="1000" aria-label="${esc(ph)}"></textarea><button type="submit" disabled aria-label="Send"><i class="bi bi-send-fill"></i></button></div>`;
+      function thread(c, replies, collapsed) {
+        return `<div class="cm-thread" data-tid="${c.id}">${comment(c)}
+          <div class="cm-replies">${(replies || []).map(r => comment(r, true)).join('')}</div>
+          ${collapsed && c.replies ? `<button type="button" class="cm-vr" data-act="replies"><i class="bi bi-arrow-return-right"></i> View ${c.replies} repl${c.replies === 1 ? 'y' : 'ies'}</button>` : ''}
+        </div>`;
+      }
+      function drawThreads(box, list, collapsed) {
+        const kids = {};
+        list.filter(c => c.parent_id).forEach(c => (kids[c.parent_id] = kids[c.parent_id] || []).push(c));
+        $('.cm-list', box).innerHTML = list.filter(c => !c.parent_id).map(c => thread(c, kids[c.id], collapsed)).join('');
+      }
+      async function send(el, p, form, body, parentId) {
+        const ta = $('textarea', form), btn = $('.cm-input button', form);
+        btn.disabled = true; ta.disabled = true;
+        try {
+          const d = await api(null, parentId ? { action: 'comment', event_id: p.id, body, parent_id: parentId } : { action: 'comment', event_id: p.id, body });
+          if (d.comment.parent_id) {
+            const th = $(`.cm-thread[data-tid="${d.comment.parent_id}"]`, el);
+            if (th) { $('.cm-replies', th).insertAdjacentHTML('beforeend', comment(d.comment, true)); }
+            form.remove();
+          } else {
+            $('.cm-list', $('.cm', el)).insertAdjacentHTML('beforeend', thread(d.comment, [], false));
+            ta.value = ''; ta.style.height = 'auto';
+          }
+          p.comments = d.count; $('.pc-sum', el).innerHTML = summary(p);
+        } catch (err) { toast(err.message); }
+        finally { if (ta.isConnected) { ta.disabled = false; ta.focus(); btn.disabled = !ta.value.trim(); } }
+      }
+      function initComments(el, p) {
+        const box = $('.cm', el); if (!box) return;
+        const recent = p.recent_comments || [];
+        const shownCount = recent.length;
+        box.classList.add('open');
+        box.innerHTML = `${p.comments > shownCount ? `<button type="button" class="cm-all" data-act="allcomments">View all ${p.comments} comments</button>` : ''}
+          <div class="cm-list"></div><form class="cm-form">${boxHtml('Write a comment…')}</form>`;
+        drawThreads(box, recent, true);
+        const form = $('.cm-form', box), ta = $('textarea', form);
+        growBox(ta, $('.cm-input button', form));
+        form.addEventListener('submit', (e) => { e.preventDefault(); const b = ta.value.trim(); if (b) send(el, p, form, b, null); });
+      }
+      async function allComments(el, p, openTid) {
+        const box = $('.cm', el), btn = $('.cm-all', box);
+        if (btn) { btn.disabled = true; btn.textContent = 'Loading comments…'; }
+        try {
+          const d = await api({ action: 'comments', event_id: p.id });
+          drawThreads(box, d.comments, false);
+          btn?.remove();
+          if (openTid) $(`.cm-thread[data-tid="${openTid}"]`, el)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+        } catch (e) { if (btn) { btn.disabled = false; btn.textContent = `View all ${p.comments} comments`; } toast(e.message); }
+      }
+      function openComments(el, p, focus) {
+        if (!focus && $('.cm-all', el)) return allComments(el, p);
+        const ta = $('.cm-form textarea', el); if (ta) { ta.focus(); ta.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); }
+      }
+      function replyTo(el, p, item) {
+        const th = item.closest('.cm-thread'); if (!th) return;
+        let form = $('.cm-rform', th);
+        const name = $('.cm-bub .n', item).textContent;
+        if (!form) {
+          th.insertAdjacentHTML('beforeend', `<form class="cm-form cm-rform">${boxHtml('Reply to ' + name + '…', 26)}</form>`);
+          form = $('.cm-rform', th);
+          const ta = $('textarea', form);
+          growBox(ta, $('.cm-input button', form));
+          ta.addEventListener('keydown', (e) => { if (e.key === 'Escape') form.remove(); });
+          form.addEventListener('submit', (e) => { e.preventDefault(); const b = ta.value.trim(); if (b) send(el, p, form, b, th.dataset.tid); });
+        } else $('textarea', form).placeholder = 'Reply to ' + name + '…';
+        $('textarea', form).focus();
+      }
+      function comment(c, isReply) {
+        return `<div class="cm-item ${isReply ? 'reply' : ''}" data-cid="${c.id}">${avatar(c.author, isReply ? 26 : 32)}<div style="min-width:0"><div class="cm-bub"><div class="n">${esc(c.author.name)}</div><div class="t">${c.html}</div>${cLikes(c.reactions)}</div>
+          <div class="cm-sub"><span title="${esc(full(c.created_at))}">${esc(ago(c.created_at))}</span><span class="rx crx">${cBtn(c.my_reaction)}<span class="rx-pick" role="menu">${Object.keys(EMO).map(k => `<button type="button" data-creact="${k}" title="${LBL[k]}" aria-label="${LBL[k]}">${EMO[k]}</button>`).join('')}</span></span><button type="button" class="rp" data-act="reply">Reply</button>${c.can_delete ? '<button type="button" data-act="delcomment">Delete</button>' : ''}</div></div></div>`;
+      }
+      const cBtn = (r) => `<button type="button" class="lk ${r ? 'on r-' + r : ''}" data-act="likecomment" aria-pressed="${r ? 'true' : 'false'}">${r ? LBL[r] : 'Like'}</button>`;
+      // badge on the bubble: the reactions it has (most used first) and the total
+      function cLikes(rx) {
+        rx = rx || {};
+        const tot = Object.values(rx).reduce((a, b) => a + b, 0);
+        if (!tot) return '';
+        const kinds = Object.keys(EMO).filter(k => rx[k]).sort((a, b) => rx[b] - rx[a]).slice(0, 3);
+        const tip = Object.keys(EMO).filter(k => rx[k]).map(k => `${EMO[k]} ${rx[k]}`).join('  ');
+        return `<span class="cm-likes" title="${esc(tip)}" data-rx='${esc(JSON.stringify(rx))}'>${kinds.map(k => EMO[k]).join('')}${tot > 1 ? ' ' + tot : ''}</span>`;
+      }
+      async function likeComment(item, kindR) {
+        const bub = $('.cm-bub', item), wrap = $('.crx', item);
+        const was = ($('.lk', item).className.match(/r-(\w+)/) || [])[1] || null;
+        let rx = {}; try { rx = JSON.parse($('.cm-likes', bub)?.dataset.rx || '{}'); } catch (e) {}
+        const before = { ...rx };
+        const paint = (mine, counts) => {
+          $('.lk', item).outerHTML = cBtn(mine);
+          $('.cm-likes', bub)?.remove(); bub.insertAdjacentHTML('beforeend', cLikes(counts));
+        };
+        // show it straight away
+        if (was) rx[was] = Math.max(0, (rx[was] || 1) - 1);
+        const now = was === kindR ? null : kindR;
+        if (now) rx[now] = (rx[now] || 0) + 1;
+        paint(now, rx); wrap.classList.remove('show');
+        try { const d = await api(null, { action: 'like_comment', id: item.dataset.cid, reaction: kindR }); paint(d.my_reaction, d.reactions); }
+        catch (e) { paint(was, before); toast(e.message); }
+      }
 
-      var $container = $(
-        '<div>' +
-        '<strong>' + escapeHtml(displayText) + '</strong><br>' +
-        '<small class="text-muted">' +
-        '<i class="bi bi-geo-alt"></i> ' + escapeHtml(event.location_name || 'Location TBD') +
-        '</small>' +
-        '</div>'
-      );
-      return $container;
-    }
+      /* reactors list */
+      async function showReactors(p) {
+        const body = $('#reactorsBody'); body.innerHTML = '<div class="text-center py-3"><span class="spinner-border spinner-border-sm"></span></div>';
+        bootstrap.Modal.getOrCreateInstance($('#reactorsModal')).show();
+        try {
+          const d = await api({ action: 'reactors', event_id: p.id });
+          body.innerHTML = d.people.map(x => `<div class="d-flex align-items-center gap-2 py-1">${avatar(x, 34)}<span class="flex-grow-1">${esc(x.name)}</span><span style="font-size:18px">${EMO[x.reaction] || '👍'}</span></div>`).join('') || '<div class="text-muted">No reactions yet.</div>';
+        } catch (e) { body.innerHTML = `<div class="text-danger">${esc(e.message)}</div>`; }
+      }
 
-    // Format for selected item - shows: event_id - event name
-    function formatEventSelection(event) {
-      if (!event.id) return event.text;
-      return event.id + ' - ' + event.event_name;
-    }
+      /* photo viewer: arrows, keyboard and swipe */
+      const pv = { list: [], i: 0 };
+      function pvShow() {
+        const ph = pv.list[pv.i]; if (!ph) return;
+        $('#photoModalImg').src = ph.large || ph.src;
+        $('#pvCount').textContent = pv.list.length > 1 ? `${pv.i + 1} / ${pv.list.length}` : '';
+        $('#pvPrev').hidden = $('#pvNext').hidden = pv.list.length < 2;
+      }
+      function viewer(list, i) { pv.list = list; pv.i = i; pvShow(); bootstrap.Modal.getOrCreateInstance($('#photoModal')).show(); }
+      const pvStep = (d) => { if (pv.list.length < 2) return; pv.i = (pv.i + d + pv.list.length) % pv.list.length; pvShow(); };
+      $('#pvPrev').addEventListener('click', () => pvStep(-1));
+      $('#pvNext').addEventListener('click', () => pvStep(1));
+      document.addEventListener('keydown', (e) => { if (!$('#photoModal').classList.contains('show')) return; if (e.key === 'ArrowLeft') pvStep(-1); if (e.key === 'ArrowRight') pvStep(1); });
+      let pvX = null;
+      $('#pvStage').addEventListener('touchstart', (e) => { pvX = e.touches[0].clientX; }, { passive: true });
+      $('#pvStage').addEventListener('touchend', (e) => { if (pvX === null) return; const dx = e.changedTouches[0].clientX - pvX; if (Math.abs(dx) > 40) pvStep(dx < 0 ? 1 : -1); pvX = null; });
 
-    // Display selected event details (optional)
-    function displaySelectedEventDetails(event) {
-      $('#selectedEventDate').text(event.formatted_date);
-      $('#selectedEventLocation').text(event.location || 'Not specified');
-      $('#selectedEventDetails').show();
-    }
+      // one click handler for every post action
+      feed.addEventListener('click', async (e) => {
+        const el = e.target.closest('.pc'); if (!el) return;
+        const p = posts.get(+el.dataset.id); if (!p) return;
+        const cpick = e.target.closest('[data-creact]');
+        if (cpick) return likeComment(cpick.closest('.cm-item'), cpick.dataset.creact);
+        const pick = e.target.closest('[data-react]');
+        if (pick) { $('.pc-acts .rx', el).classList.remove('show'); return react(el, p, pick.dataset.react); }
+        const a = e.target.closest('[data-act]'); if (!a) return;
+        const act = a.dataset.act;
+        if (act === 'react') return react(el, p, p.my_reaction || 'like');
+        if (act === 'comments') return openComments(el, p, a.classList.contains('pc-act'));
+        if (act === 'allcomments') return allComments(el, p);
+        if (act === 'replies') return allComments(el, p, a.closest('.cm-thread')?.dataset.tid);
+        if (act === 'reply') return replyTo(el, p, a.closest('.cm-item'));
+        if (act === 'likecomment') { const it = a.closest('.cm-item'); return likeComment(it, (a.className.match(/r-(\w+)/) || [])[1] || 'like'); }
+        if (act === 'reactors') return showReactors(p);
+        if (act === 'more') { $('.pc-body', el).classList.remove('clamp'); a.remove(); return; }
+        if (act === 'photo') return viewer(p.photos || [], +a.dataset.i || 0);
+        if (act === 'delcomment') {
+          if (!confirm('Delete this comment?')) return;
+          const item = a.closest('.cm-item');
+          if (!item.classList.contains('reply') && $('.cm-replies .cm-item', item.closest('.cm-thread')) && !confirm('Its replies will be deleted too. Continue?')) return;
+          try {
+            const d = await api(null, { action: 'delete_comment', id: item.dataset.cid });
+            (item.classList.contains('reply') ? item : item.closest('.cm-thread') || item).remove();
+            p.comments = d.count; $('.pc-sum', el).innerHTML = summary(p);
+          }
+          catch (err) { toast(err.message); }
+          return;
+        }
+        if (act === 'pin') {
+          try { await api(null, { action: 'pin', event_id: p.id, pin: p.pinned ? '0' : '1' }); toast(p.pinned ? 'Post unpinned' : 'Post pinned to the top'); load(true); }
+          catch (err) { toast(err.message); }
+        }
+      });
+      // reaction picker: hover on desktop, long-press on touch
+      let hoverT = null, pressT = null, pressed = false;
+      feed.addEventListener('mouseover', (e) => { const rx = e.target.closest('.rx'); if (!rx) return; clearTimeout(hoverT); hoverT = setTimeout(() => rx.classList.add('show'), 350); });
+      feed.addEventListener('mouseout', (e) => { const rx = e.target.closest('.rx'); if (!rx || rx.contains(e.relatedTarget)) return; clearTimeout(hoverT); setTimeout(() => { if (!rx.matches(':hover')) rx.classList.remove('show'); }, 250); });
+      feed.addEventListener('touchstart', (e) => { const b = e.target.closest('.rx [data-act="react"], .rx [data-act="likecomment"]'); if (!b) return; pressed = false; pressT = setTimeout(() => { pressed = true; b.closest('.rx').classList.add('show'); }, 450); }, { passive: true });
+      feed.addEventListener('touchend', (e) => { clearTimeout(pressT); if (pressed) { e.preventDefault(); pressed = false; } });
+      document.addEventListener('click', (e) => { if (!e.target.closest('.rx')) $$('.rx.show').forEach(x => x.classList.remove('show')); });
 
-    // Clear event details
-    function clearEventDetails() {
-      $('#selectedEventDetails').hide();
-    }
-
-    // Escape HTML to prevent XSS
-    function escapeHtml(text) {
-      if (!text) return '';
-      return text
-        .replace(/&/g, '&amp;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;')
-        .replace(/"/g, '&quot;')
-        .replace(/'/g, '&#39;');
-    }
+      load(true);
+    })();
   </script>
 </body>
 

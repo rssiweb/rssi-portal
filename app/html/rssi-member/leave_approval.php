@@ -330,171 +330,124 @@ $resultArr = $result ? pg_fetch_all($result) : [];
             border: none;
         }
 
-        /* Calendar Styles */
-        .calendar-view {
-            background: white;
-            border-radius: 8px;
-            box-shadow: 0 2px 10px rgba(0, 0, 0, 0.1);
-            margin-bottom: 20px;
+        /* Leave calendar (same look as the interview slots calendar) */
+        .lc { --c-line: #e6e9ee; --c-sub: #6b7280; --c-blue: #1a73e8; display: grid; grid-template-columns: 250px minmax(0, 1fr); gap: 20px; background: #fff; border-radius: 12px; padding: 18px; box-shadow: 0 0 20px rgba(1, 41, 112, .08); align-items: start; }
+        @media (max-width: 991px) { .lc { grid-template-columns: minmax(0, 1fr); } .lc-side { order: 2; } }
+        .lc-side { display: flex; flex-direction: column; gap: 14px; }
+        /* mini month */
+        .lc .mini-top { display: flex; align-items: center; justify-content: space-between; font-weight: 600; font-size: 14px; padding: 0 4px 6px; }
+        .lc .mini-top button, .lc .cal-nav button { border: 0; background: none; width: 30px; height: 30px; border-radius: 50%; color: #3c4043; }
+        .lc .mini-top button:hover, .lc .cal-nav button:hover { background: #f1f3f4; }
+        .lc .mini { display: grid; grid-template-columns: repeat(7, 1fr); text-align: center; row-gap: 2px; }
+        .lc .mini .dh { font-size: 11px; color: var(--c-sub); padding: 2px 0; }
+        .lc .mini button { border: 0; background: none; height: 30px; width: 30px; margin: 0 auto; border-radius: 50%; font-size: 12px; color: #3c4043; position: relative; padding: 0; }
+        .lc .mini button.out { color: #b0b5bd; }
+        .lc .mini button:hover { background: #f1f3f4; }
+        .lc .mini button.inrange { background: #e8f0fe; border-radius: 0; width: 100%; }
+        .lc .mini button.today { color: #fff; background: var(--c-blue); border-radius: 50%; width: 30px; }
+        .lc .mini button.sel { box-shadow: inset 0 0 0 2px var(--c-blue); }
+        .lc .side-box { border-top: 1px solid var(--c-line); padding-top: 12px; font-size: 13px; }
+        .lc .side-box h6 { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--c-sub); margin-bottom: 8px; }
+        .lc .stat { display: flex; justify-content: space-between; padding: 3px 0; }
+        .lc .stat b { font-weight: 600; }
+        .lc .flt { display: flex; align-items: center; gap: 8px; padding: 3px 0; color: #3c4043; cursor: pointer; margin: 0; }
+        .lc .flt input { accent-color: var(--k); width: 15px; height: 15px; }
+        /* toolbar */
+        .lc .cal-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 10px; }
+        .lc .cal-bar .today { border: 1px solid #dadce0; background: #fff; border-radius: 6px; padding: 5px 14px; font-weight: 500; color: #3c4043; }
+        .lc .cal-bar .today:hover { background: #f8f9fa; }
+        .lc .cal-nav { display: flex; }
+        .lc .cal-title { font-size: 20px; font-weight: 500; color: #3c4043; margin: 0 6px 0 2px; white-space: nowrap; }
+        .lc .seg { margin-left: auto; display: inline-flex; border: 1px solid #dadce0; border-radius: 6px; overflow: hidden; }
+        .lc .seg button { border: 0; background: #fff; padding: 5px 14px; font-size: 14px; color: #3c4043; }
+        .lc .seg button + button { border-left: 1px solid #dadce0; }
+        .lc .seg button.on { background: #e8f0fe; color: #1967d2; font-weight: 600; }
+        .lc .range { display: none; align-items: center; gap: 6px; font-size: 13px; }
+        .lc .range.on { display: inline-flex; }
+        .lc .range input { border: 1px solid #dadce0; border-radius: 6px; padding: 4px 8px; font-size: 13px; }
+        .lc .cal-main { background: #fff; border: 1px solid var(--c-line); border-radius: 12px; overflow: hidden; position: relative; min-height: 420px; }
+        .lc .cal-loading { position: absolute; top: 0; left: 0; right: 0; height: 3px; background: linear-gradient(90deg, transparent, var(--c-blue), transparent); background-size: 200% 100%; animation: lcld 1s linear infinite; display: none; z-index: 5; }
+        .lc .cal-main.busy .cal-loading { display: block; }
+        @keyframes lcld { from { background-position: 200% 0; } to { background-position: -200% 0; } }
+        .lc .empty { padding: 60px 16px; text-align: center; color: var(--c-sub); }
+        /* status colours */
+        .lc .st-approved, .lv-pill.st-approved { --bg: #e6f4ea; --k: #1e8e3e; --ink: #0d652d; }
+        .lc .st-pending, .lv-pill.st-pending { --bg: #fef7e0; --k: #f9ab00; --ink: #7a5600; }
+        .lc .st-rejected, .lv-pill.st-rejected { --bg: #fce8e6; --k: #d93025; --ink: #a50e0e; }
+        .lc .st-other, .lv-pill.st-other { --bg: #f1f3f4; --k: #9aa0a6; --ink: #5f6368; }
+        /* month */
+        .lc .mg-head, .lc .mg { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); }
+        .lc .mg-head div { text-align: center; font-size: 11px; color: var(--c-sub); text-transform: uppercase; padding: 6px 0; border-bottom: 1px solid var(--c-line); }
+        .lc .mg-cell { min-height: 110px; border-right: 1px solid var(--c-line); border-bottom: 1px solid var(--c-line); padding: 4px; cursor: pointer; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+        .lc .mg-cell:nth-child(7n) { border-right: 0; }
+        .lc .mg-cell:hover { background: #f8fafd; }
+        .lc .mg-cell.out { background: #fafbfc; }
+        .lc .mg-cell.out .dn { color: #b0b5bd; }
+        .lc .mg-cell.wkend:not(.out) { background: #fcfcfd; }
+        .lc .mg-cell .dn { font-size: 12px; font-weight: 500; text-align: center; width: 24px; height: 24px; line-height: 24px; border-radius: 50%; margin: 0 auto 2px; }
+        .lc .mg-cell.today .dn { background: var(--c-blue); color: #fff; }
+        .lc .mg-ev { font-size: 11px; border-radius: 4px; padding: 1px 5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: #3c4043; }
+        .lc .mg-ev::before { content: ''; display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--k); margin-right: 4px; vertical-align: 0; }
+        .lc .mg-ev:hover { background: #f1f3f4; }
+        .lc .mg-ev.st-rejected { color: #8a9099; text-decoration: line-through; }
+        .lc .mg-more { font-size: 11px; font-weight: 600; color: #3c4043; padding: 1px 5px; border-radius: 4px; }
+        .lc .mg-more:hover { background: #f1f3f4; }
+        .lc .mg-dots { display: none; justify-content: center; gap: 3px; flex-wrap: wrap; }
+        .lc .mg-dots i { width: 6px; height: 6px; border-radius: 50%; background: var(--k); }
+        @media (max-width: 575px) {
+            .lc { padding: 12px; }
+            .lc .mg-cell { min-height: 58px; padding: 2px; }
+            .lc .mg-ev, .lc .mg-more { display: none; }
+            .lc .mg-dots { display: flex; }
+            .lc .seg { margin-left: 0; }
         }
-
-        .calendar-header {
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            padding: 15px 20px;
-            background: #f8f9fa;
-            border-bottom: 1px solid #dee2e6;
-        }
-
-        .calendar-nav {
-            display: flex;
-            gap: 10px;
-            align-items: center;
-        }
-
-        .calendar-grid {
-            display: grid;
-            grid-template-columns: repeat(7, 1fr);
-            gap: 1px;
-            background: #dee2e6;
-        }
-
-        .calendar-day-header {
-            background: #e9ecef;
-            padding: 10px;
-            text-align: center;
-            font-weight: 600;
-            font-size: 0.9em;
-        }
-
-        .calendar-day {
-            background: white;
-            min-height: 120px;
-            padding: 8px;
-            position: relative;
-            cursor: pointer;
-            transition: background-color 0.2s;
-        }
-
-        .calendar-day:hover {
-            background: #f8f9fa;
-        }
-
-        .calendar-day.other-month {
-            background: #f8f9fa;
-            color: #6c757d;
-        }
-
-        .calendar-day.today {
-            background: #e7f1ff;
-        }
-
-        .calendar-date {
-            font-weight: 600;
-            margin-bottom: 5px;
-            font-size: 0.9em;
-        }
-
-        .calendar-events {
-            font-size: 0.75em;
-        }
-
-        .calendar-event {
-            margin: 2px 0;
-            padding: 2px 4px;
-            border-radius: 3px;
-            white-space: nowrap;
-            overflow: hidden;
-            text-overflow: ellipsis;
-            cursor: pointer;
-        }
-
-        .calendar-event.approved {
-            background: #d1e7dd;
-            color: #0f5132;
-            border-left: 3px solid #198754;
-        }
-
-        .calendar-event.pending {
-            background: #fff3cd;
-            color: #664d03;
-            border-left: 3px solid #ffc107;
-        }
-
-        .calendar-event.under-review {
-            background: #fff3cd;
-            color: #664d03;
-            border-left: 3px solid #ffc107;
-        }
-
-        .calendar-event.rejected {
-            background: #f8d7da;
-            color: #721c24;
-            border-left: 3px solid #dc3545;
-        }
-
-        .calendar-event.multiple {
-            background: #e7f1ff;
-            color: #0d6efd;
-            border-left: 3px solid #0d6efd;
-        }
-
-        .calendar-view-selector {
-            margin-bottom: 20px;
-        }
-
-        .event-count {
-            background: #6c757d;
-            color: white;
-            border-radius: 50%;
-            width: 18px;
-            height: 18px;
-            font-size: 0.7em;
-            display: inline-flex;
-            align-items: center;
-            justify-content: center;
-            margin-left: 5px;
-        }
-
-        .legend {
-            display: flex;
-            gap: 15px;
-            margin-top: 15px;
-            flex-wrap: wrap;
-        }
-
-        .legend-item {
-            display: flex;
-            align-items: center;
-            gap: 5px;
-            font-size: 0.8em;
-        }
-
-        .legend-color {
-            width: 15px;
-            height: 15px;
-            border-radius: 3px;
-        }
-
-        .month-selector {
-            display: flex;
-            gap: 10px;
-            align-items: center;
-        }
-
-        .calendar-loading {
-            text-align: center;
-            padding: 20px;
-            color: #6c757d;
-        }
-
-        .calendar-filters {
-            background: #f8f9fa;
-            padding: 15px;
-            border-radius: 5px;
-            margin-bottom: 15px;
-        }
+        /* week: a column per day, each leave a bar across its days */
+        .lc .wk-head, .lc .wk-body { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); }
+        .lc .wk-head { border-bottom: 1px solid var(--c-line); }
+        .lc .wk-dh { text-align: center; padding: 8px 4px 6px; border-left: 1px solid var(--c-line); cursor: pointer; }
+        .lc .wk-dh:first-child { border-left: 0; }
+        .lc .wk-dh .w { font-size: 11px; color: var(--c-sub); text-transform: uppercase; letter-spacing: .05em; }
+        .lc .wk-dh .n { font-size: 22px; width: 40px; height: 40px; line-height: 40px; border-radius: 50%; margin: 2px auto 0; color: #3c4043; }
+        .lc .wk-dh:hover .n { background: #f1f3f4; }
+        .lc .wk-dh.today .w { color: var(--c-blue); }
+        .lc .wk-dh.today .n { background: var(--c-blue); color: #fff; }
+        .lc .wk-dh .c { font-size: 11px; color: var(--c-sub); margin-top: 2px; min-height: 16px; }
+        .lc .wk-body { position: relative; grid-auto-rows: 44px; row-gap: 4px; padding: 6px 0 10px; min-height: 380px; align-content: start;
+                        background-image: linear-gradient(90deg, var(--c-line) 1px, transparent 1px); background-size: calc(100% / 7) 100%; }
+        .lc .wk-bar { margin: 0 3px; border-radius: 6px; padding: 4px 8px; font-size: 12px; line-height: 1.3; overflow: hidden; cursor: pointer; background: var(--bg); border-left: 3px solid var(--k); color: var(--ink); transition: box-shadow .08s, transform .08s; min-width: 0; }
+        .lc .wk-bar:hover { box-shadow: 0 1px 4px rgba(0,0,0,.18); transform: translateY(-1px); }
+        .lc .wk-bar .t { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        .lc .wk-bar .b { opacity: .85; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 11px; }
+        .lc .wk-bar.st-rejected .t { text-decoration: line-through; }
+        .lc .wk-bar.cut-l { border-top-left-radius: 0; border-bottom-left-radius: 0; }
+        .lc .wk-bar.cut-r { border-top-right-radius: 0; border-bottom-right-radius: 0; }
+        .lc .wk-empty { grid-column: 1 / -1; padding: 60px 16px; text-align: center; color: var(--c-sub); }
+        /* schedule (any date range) */
+        .lc .sc-day { display: grid; grid-template-columns: 110px minmax(0, 1fr); gap: 12px; padding: 10px 16px; border-bottom: 1px solid var(--c-line); }
+        .lc .sc-day:last-child { border-bottom: 0; }
+        .lc .sc-date { cursor: pointer; }
+        .lc .sc-date .n { font-size: 22px; font-weight: 500; color: #3c4043; line-height: 1; }
+        .lc .sc-date .w { font-size: 11px; color: var(--c-sub); text-transform: uppercase; }
+        .lc .sc-date.today .n { color: var(--c-blue); }
+        .lc .sc-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; padding: 6px 8px; border-radius: 8px; cursor: pointer; font-size: 13px; }
+        .lc .sc-row:hover { background: #f8fafd; }
+        .lc .sc-row .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--k); flex: none; }
+        .lc .sc-row .nm { font-weight: 600; color: #3c4043; }
+        .lc .sc-row .sub { color: var(--c-sub); }
+        .lc .sc-row .lv-pill { margin-left: auto; }
+        @media (max-width: 575px) { .lc .sc-day { grid-template-columns: 64px minmax(0, 1fr); padding: 10px; } }
+        /* details modal */
+        .lv-pill { display: inline-block; font-size: 11.5px; font-weight: 600; padding: 2px 9px; border-radius: 20px; background: var(--bg); color: var(--ink); white-space: nowrap; }
+        .lv-item { border: 1px solid #eef0f3; border-left: 3px solid var(--k); border-radius: 10px; padding: 10px 14px; margin-bottom: 10px; }
+        .lv-item:last-child { margin-bottom: 0; }
+        .lv-item.st-approved { --k: #1e8e3e; } .lv-item.st-pending { --k: #f9ab00; } .lv-item.st-rejected { --k: #d93025; } .lv-item.st-other { --k: #9aa0a6; }
+        .lv-item .top { display: flex; align-items: flex-start; gap: 10px; }
+        .lv-item .nm { font-weight: 600; }
+        .lv-item .id { font-size: 12px; color: #6b7280; }
+        .lv-item .top .lv-pill { margin-left: auto; }
+        .lv-item .kv { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 6px 16px; margin-top: 8px; font-size: 13px; }
+        .lv-item .kv span { display: block; font-size: 11px; color: #6b7280; text-transform: uppercase; letter-spacing: .03em; }
+        .lv-item .note { margin-top: 8px; font-size: 13px; background: #f8f9fb; border-radius: 8px; padding: 6px 10px; color: #3c4043; }
     </style>
     <!-- CSS Library Files -->
     <link rel="stylesheet" href="https://cdn.datatables.net/2.1.4/css/dataTables.bootstrap5.css">
@@ -746,97 +699,63 @@ $resultArr = $result ? pg_fetch_all($result) : [];
 
                             <!-- CALENDAR VIEW SECTION -->
                             <div id="calendar-view-section" style="display: none;">
-                                <div class="calendar-filters">
-                                    <div class="row align-items-center">
-                                        <div class="col-md-6">
-                                            <h6 class="mb-0"><i class="bi bi-info-circle"></i> Calendar shows all leaves at a glance</h6>
-                                        </div>
-                                        <div class="col-md-6 text-end">
-                                            <small class="text-muted">Click on any date to view leave details</small>
-                                        </div>
-                                    </div>
-                                </div>
-
-                                <div class="calendar-view">
-                                    <div class="calendar-header">
-                                        <div class="month-selector">
-                                            <button class="btn btn-sm btn-outline-secondary" id="prev-month">
-                                                <i class="bi bi-chevron-left"></i>
-                                            </button>
-                                            <button class="btn btn-sm btn-outline-primary" id="today-btn">Today</button>
-                                            <button class="btn btn-sm btn-outline-secondary" id="next-month">
-                                                <i class="bi bi-chevron-right"></i>
-                                            </button>
-                                            <h5 id="current-month" class="mb-0 mx-2"></h5>
-
-                                            <!-- Month Picker -->
-                                            <select class="form-select form-select-sm" id="calendar-month" style="width: auto;">
-                                                <option value="0">January</option>
-                                                <option value="1">February</option>
-                                                <option value="2">March</option>
-                                                <option value="3">April</option>
-                                                <option value="4">May</option>
-                                                <option value="5">June</option>
-                                                <option value="6">July</option>
-                                                <option value="7">August</option>
-                                                <option value="8">September</option>
-                                                <option value="9">October</option>
-                                                <option value="10">November</option>
-                                                <option value="11">December</option>
-                                            </select>
-
-                                            <select class="form-select form-select-sm" id="calendar-year" style="width: auto;">
-                                                <?php
-                                                $currentYear = date('Y');
-                                                for ($i = 0; $i <= 5; $i++) {
-                                                    $yearOption = $currentYear - $i;
-                                                    $selected = ($yearOption == $currentYear) ? 'selected' : '';
-                                                    echo "<option value='$yearOption' $selected>$yearOption</option>";
-                                                }
-                                                ?>
-                                            </select>
-                                        </div>
-                                        <div class="calendar-nav">
-                                            <span id="calendar-stats" class="text-muted small"></span>
-                                        </div>
-                                    </div>
-
-                                    <div class="calendar-grid" id="calendar-grid">
-                                        <div class="calendar-loading" id="calendar-loading">
-                                            <div class="spinner-border spinner-border-sm" role="status"></div>
-                                            Loading calendar data...
-                                        </div>
-                                    </div>
-
-                                    <div class="p-3">
-                                        <div class="legend">
-                                            <div class="legend-item">
-                                                <div class="legend-color" style="background-color: #d1e7dd;"></div>
-                                                <span>Approved</span>
+                                <div class="lc">
+                                    <!-- Side panel -->
+                                    <aside class="lc-side">
+                                        <div>
+                                            <div class="mini-top">
+                                                <button type="button" id="miniPrev" aria-label="Previous month"><i class="bi bi-chevron-left"></i></button>
+                                                <span id="miniTitle"></span>
+                                                <button type="button" id="miniNext" aria-label="Next month"><i class="bi bi-chevron-right"></i></button>
                                             </div>
-                                            <div class="legend-item">
-                                                <div class="legend-color" style="background-color: #fff3cd;"></div>
-                                                <span>Pending/Under Review</span>
+                                            <div class="mini" id="mini"></div>
+                                        </div>
+                                        <div class="side-box">
+                                            <h6>Show</h6>
+                                            <label class="flt st-approved"><input type="checkbox" data-st="approved" checked> Approved</label>
+                                            <label class="flt st-pending"><input type="checkbox" data-st="pending" checked> Pending / under review</label>
+                                            <label class="flt st-rejected"><input type="checkbox" data-st="rejected" checked> Rejected</label>
+                                        </div>
+                                        <div class="side-box">
+                                            <h6 id="statTitle">This period</h6>
+                                            <div class="stat"><span>Leave days applied</span><b id="sTotal">0</b></div>
+                                            <div class="stat"><span>Approved</span><b id="sApproved">0</b></div>
+                                            <div class="stat"><span>Pending</span><b id="sPending">0</b></div>
+                                            <div class="stat"><span>Rejected</span><b id="sRejected">0</b></div>
+                                            <div class="stat"><span>People with leave</span><b id="sPeople">0</b></div>
+                                        </div>
+                                        <div class="small text-muted">Click a day or a leave to see its details.</div>
+                                    </aside>
+
+                                    <!-- Calendar -->
+                                    <div style="min-width:0">
+                                        <div class="cal-bar">
+                                            <button type="button" class="today" id="todayBtn">Today</button>
+                                            <div class="cal-nav">
+                                                <button type="button" id="prevBtn" aria-label="Previous"><i class="bi bi-chevron-left"></i></button>
+                                                <button type="button" id="nextBtn" aria-label="Next"><i class="bi bi-chevron-right"></i></button>
                                             </div>
-                                            <div class="legend-item">
-                                                <div class="legend-color" style="background-color: #f8d7da;"></div>
-                                                <span>Rejected</span>
+                                            <div class="cal-title" id="calTitle"></div>
+                                            <div class="range" id="rangeBox">
+                                                <input type="date" id="rFrom" aria-label="From"> <span>to</span> <input type="date" id="rTo" aria-label="To">
                                             </div>
-                                            <div class="legend-item">
-                                                <div class="legend-color" style="background-color: #e7f1ff;"></div>
-                                                <span>Multiple Status</span>
+                                            <div class="seg" role="group">
+                                                <button type="button" data-view="week">Week</button>
+                                                <button type="button" data-view="month">Month</button>
+                                                <button type="button" data-view="range">Date range</button>
                                             </div>
                                         </div>
+                                        <div class="cal-main" id="calMain"><div class="cal-loading"></div><div id="calView"></div></div>
                                     </div>
                                 </div>
                             </div>
 
                             <!-- Leave Details Modal -->
                             <div class="modal fade" id="leaveDetailsModal" tabindex="-1" aria-labelledby="leaveDetailsModalLabel" aria-hidden="true">
-                                <div class="modal-dialog modal-lg">
+                                <div class="modal-dialog modal-dialog-scrollable modal-lg">
                                     <div class="modal-content">
                                         <div class="modal-header">
-                                            <h5 class="modal-title" id="leaveDetailsModalLabel">Leave Details - <span id="modal-date"></span></h5>
+                                            <h5 class="modal-title" id="leaveDetailsModalLabel">Leave on <span id="modal-date"></span></h5>
                                             <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
                                         </div>
                                         <div class="modal-body">
@@ -886,439 +805,279 @@ $resultArr = $result ? pg_fetch_all($result) : [];
 
 
     <script>
-        // Calendar functionality
-        let currentDate = new Date();
-        let leaveData = {};
+        // ---- Calendar view (same layout as the interview slots calendar)
         let calendarInitialized = false;
 
-        // View type toggle
+        function showView(isCal) {
+            document.getElementById('table-view-section').style.display = isCal ? 'none' : 'block';
+            document.getElementById('calendar-view-section').style.display = isCal ? 'block' : 'none';
+            if (isCal && !calendarInitialized) {
+                calendarInitialized = true;
+                LeaveCal.init();
+            }
+        }
+
+        // Table / Calendar toggle
         document.querySelectorAll('input[name="view-type"]').forEach(radio => {
             radio.addEventListener('change', function() {
                 const url = new URL(window.location);
-
-                if (this.id === 'view-calendar') {
-                    document.getElementById('table-view-section').style.display = 'none';
-                    document.getElementById('calendar-view-section').style.display = 'block';
-                    url.searchParams.set('view', 'calendar');
-                    if (!calendarInitialized) {
-                        initializeCalendar();
-                        calendarInitialized = true;
-                    }
-                } else {
-                    document.getElementById('table-view-section').style.display = 'block';
-                    document.getElementById('calendar-view-section').style.display = 'none';
-                    url.searchParams.delete('view');
-                }
-
-                // Update URL without page reload
+                if (this.id === 'view-calendar') url.searchParams.set('view', 'calendar');
+                else { url.searchParams.delete('view'); url.searchParams.delete('cv'); url.searchParams.delete('d'); }
                 window.history.replaceState({}, '', url);
+                showView(this.id === 'view-calendar');
             });
         });
 
-        // Set initial view from URL on page load
         document.addEventListener('DOMContentLoaded', function() {
-            const urlParams = new URLSearchParams(window.location.search);
-            const viewParam = urlParams.get('view');
-
-            if (viewParam === 'calendar') {
+            if (new URLSearchParams(window.location.search).get('view') === 'calendar') {
                 document.getElementById('view-calendar').checked = true;
-                document.getElementById('table-view-section').style.display = 'none';
-                document.getElementById('calendar-view-section').style.display = 'block';
-                if (!calendarInitialized) {
-                    initializeCalendar();
-                    calendarInitialized = true;
+                showView(true);
+            }
+        });
+
+        const LeaveCal = (() => {
+            const $ = (id) => document.getElementById(id);
+            const MONTH = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+            const MON = MONTH.map(m => m.slice(0, 3));
+            const WD = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+            const pad = (n) => String(n).padStart(2, '0');
+            const iso = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+            const parse = (s) => { const [y, m, d] = String(s).split('-').map(Number); return new Date(y, m - 1, d); };
+            const addDays = (d, n) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + n);
+            const startOfWeek = (d) => addDays(d, -d.getDay());
+            const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+            const num = (v) => { const n = Math.round((parseFloat(v) || 0) * 10) / 10; return n % 1 === 0 ? String(n) : n.toFixed(1); };
+            const fmt = (s) => { const d = parse(s); return `${d.getDate()} ${MON[d.getMonth()]} ${d.getFullYear()}`; };
+            const TODAY = iso(new Date());
+            const stKey = (s) => { s = String(s || '').toLowerCase(); return s === 'approved' ? 'approved' : s === 'rejected' ? 'rejected' : (s === '' || s === 'pending' || s === 'under review') ? 'pending' : 'other'; };
+            const stLabel = (s) => s || 'Pending';
+
+            const q = new URLSearchParams(location.search);
+            const st = {
+                view: ['week', 'month', 'range'].includes(q.get('cv')) ? q.get('cv') : (window.innerWidth < 576 ? 'range' : 'month'),
+                date: q.get('d') ? parse(q.get('d')) : new Date(),
+                from: q.get('from'), to: q.get('to'),
+                show: { approved: true, pending: true, rejected: true, other: true },
+                data: {}, loaded: null
+            };
+            st.mini = new Date(st.date.getFullYear(), st.date.getMonth(), 1);
+            if (!st.from || !st.to) { st.from = iso(new Date(st.date.getFullYear(), st.date.getMonth(), 1)); st.to = iso(new Date(st.date.getFullYear(), st.date.getMonth() + 1, 0)); }
+
+            function range() {
+                if (st.view === 'month') { const a = startOfWeek(new Date(st.date.getFullYear(), st.date.getMonth(), 1)); return [a, addDays(a, 41)]; }
+                if (st.view === 'week') { const a = startOfWeek(st.date); return [a, addDays(a, 6)]; }
+                let a = parse(st.from), b = parse(st.to); if (b < a) [a, b] = [b, a]; return [a, b];
+            }
+            // the days that count for the side totals (month view: only that month)
+            function countRange() {
+                if (st.view === 'month') return [new Date(st.date.getFullYear(), st.date.getMonth(), 1), new Date(st.date.getFullYear(), st.date.getMonth() + 1, 0)];
+                return range();
+            }
+            function title() {
+                const [a, b] = range();
+                if (st.view === 'month') return `${MONTH[st.date.getMonth()]} ${st.date.getFullYear()}`;
+                if (st.view === 'range') return '';
+                return a.getMonth() === b.getMonth() ? `${a.getDate()} – ${b.getDate()} ${MONTH[a.getMonth()]} ${a.getFullYear()}`
+                    : `${a.getDate()} ${MON[a.getMonth()]}${a.getFullYear() !== b.getFullYear() ? ' ' + a.getFullYear() : ''} – ${b.getDate()} ${MON[b.getMonth()]} ${b.getFullYear()}`;
+            }
+            const dayList = (k) => (st.data[k] || []).filter(e => st.show[stKey(e.status)]);
+
+            function sync() {
+                const url = new URL(location);
+                url.searchParams.set('view', 'calendar'); url.searchParams.set('cv', st.view);
+                if (st.view === 'range') { url.searchParams.set('from', st.from); url.searchParams.set('to', st.to); url.searchParams.delete('d'); }
+                else { url.searchParams.set('d', iso(st.date)); url.searchParams.delete('from'); url.searchParams.delete('to'); }
+                history.replaceState({}, '', url);
+                document.querySelectorAll('.lc .seg button').forEach(b => b.classList.toggle('on', b.dataset.view === st.view));
+                $('rangeBox').classList.toggle('on', st.view === 'range');
+                $('rFrom').value = st.from; $('rTo').value = st.to;
+                $('calTitle').textContent = title();
+                drawMini(); load();
+            }
+
+            function load() {
+                const [a, b] = range(), key = iso(a) + iso(b);
+                if (st.loaded === key) return render();
+                $('calMain').classList.add('busy');
+                fetch('get_calendar_leaves.php', {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ start: iso(a), end: iso(b), month: st.date.getMonth(), year: st.date.getFullYear() })
+                })
+                    .then(r => { if (!r.ok) throw new Error(r.status); return r.json(); })
+                    .then(d => { if (iso(range()[0]) + iso(range()[1]) !== key) return; st.data = d.leaves || {}; st.loaded = key; render(); })
+                    .catch(() => { $('calView').innerHTML = '<div class="empty">Could not load the calendar. Please try again.</div>'; })
+                    .finally(() => $('calMain').classList.remove('busy'));
+            }
+
+            function render() {
+                stats();
+                if (st.view === 'month') return renderMonth();
+                if (st.view === 'week') return renderWeek();
+                return renderRange();
+            }
+
+            function stats() {
+                const [a, b] = countRange(), from = iso(a), to = iso(b), s = { t: 0, approved: 0, pending: 0, rejected: 0 }, people = new Set();
+                Object.keys(st.data).forEach(k => {
+                    if (k < from || k > to) return;
+                    st.data[k].forEach(e => {
+                        const v = parseFloat(e.days_this_date) || 0, sk = stKey(e.status);
+                        s.t += v; if (s[sk] !== undefined) s[sk] += v;
+                        if (sk !== 'rejected') people.add(e.applicantid);
+                    });
+                });
+                $('statTitle').textContent = st.view === 'month' ? `${MONTH[st.date.getMonth()]} at a glance` : st.view === 'week' ? 'This week' : 'This period';
+                $('sTotal').textContent = num(s.t); $('sApproved').textContent = num(s.approved); $('sPending').textContent = num(s.pending); $('sRejected').textContent = num(s.rejected); $('sPeople').textContent = people.size;
+            }
+
+            const chipText = (e) => `${e.applicant_name || e.applicantid} · ${e.typeofleave || 'Leave'}${(parseFloat(e.days_this_date) || 1) < 1 ? ' (½)' : ''}`;
+
+            function renderMonth() {
+                const [a] = range(), m = st.date.getMonth();
+                let html = '<div class="mg-head">' + WD.map(w => `<div>${w}</div>`).join('') + '</div><div class="mg">';
+                for (let i = 0; i < 42; i++) {
+                    const d = addDays(a, i), k = iso(d), list = dayList(k), shown = list.slice(0, 3);
+                    html += `<div class="mg-cell ${d.getMonth() !== m ? 'out' : ''} ${k === TODAY ? 'today' : ''} ${d.getDay() % 6 === 0 ? 'wkend' : ''}" data-day="${k}">
+                        <div class="dn">${d.getDate()}</div>
+                        ${shown.map(e => `<div class="mg-ev st-${stKey(e.status)}" data-day="${k}" data-leave="${esc(e.leaveid)}" title="${esc(chipText(e) + ' – ' + stLabel(e.status))}">${esc(chipText(e))}</div>`).join('')}
+                        ${list.length > 3 ? `<div class="mg-more" data-day="${k}">+${list.length - 3} more</div>` : ''}
+                        ${list.length ? `<div class="mg-dots">${list.slice(0, 6).map(e => `<i class="st-${stKey(e.status)}"></i>`).join('')}</div>` : ''}
+                    </div>`;
                 }
+                $('calView').innerHTML = html + '</div>';
             }
-            // else table view is already set by default
-        });
 
-        // Initialize calendar with current date
-        function initializeCalendar() {
-            const currentMonth = currentDate.getMonth();
-            const currentYear = currentDate.getFullYear();
-
-            // Set month and year pickers to current date
-            document.getElementById('calendar-month').value = currentMonth;
-            document.getElementById('calendar-year').value = currentYear;
-
-            // Load data for current month
-            loadCalendarData();
-        }
-
-        // Calendar navigation
-        document.getElementById('prev-month').addEventListener('click', () => {
-            currentDate.setMonth(currentDate.getMonth() - 1);
-            updateDatePickers();
-            loadCalendarData();
-        });
-
-        document.getElementById('next-month').addEventListener('click', () => {
-            currentDate.setMonth(currentDate.getMonth() + 1);
-            updateDatePickers();
-            loadCalendarData();
-        });
-
-        document.getElementById('today-btn').addEventListener('click', () => {
-            currentDate = new Date();
-            updateDatePickers();
-            loadCalendarData();
-        });
-
-        // Month picker change
-        document.getElementById('calendar-month').addEventListener('change', function() {
-            currentDate.setMonth(parseInt(this.value));
-            loadCalendarData();
-        });
-
-        // Year picker change
-        document.getElementById('calendar-year').addEventListener('change', function() {
-            currentDate.setFullYear(parseInt(this.value));
-            loadCalendarData();
-        });
-
-        // Update date pickers to match currentDate
-        function updateDatePickers() {
-            document.getElementById('calendar-month').value = currentDate.getMonth();
-            document.getElementById('calendar-year').value = currentDate.getFullYear();
-        }
-
-        // Load calendar data via AJAX
-        function loadCalendarData() {
-            const calendarGrid = document.getElementById('calendar-grid');
-            const loadingElement = document.getElementById('calendar-loading');
-            const statsElement = document.getElementById('calendar-stats');
-
-            // Show loading - create a new loading element instead of moving existing one
-            calendarGrid.innerHTML = '<div class="calendar-loading" id="calendar-loading-temp"><div class="spinner-border spinner-border-sm" role="status"></div> Loading calendar data...</div>';
-            statsElement.textContent = 'Loading...';
-
-            // Calculate date range for current month view - using local dates
-            const firstDay = new Date(currentDate.getFullYear(), currentDate.getMonth(), 1);
-            const lastDay = new Date(currentDate.getFullYear(), currentDate.getMonth() + 1, 0);
-
-            // Extend range by one week on each side for better UX
-            const startDate = new Date(firstDay);
-            startDate.setDate(startDate.getDate() - 7);
-
-            const endDate = new Date(lastDay);
-            endDate.setDate(endDate.getDate() + 7);
-
-            // Format dates as YYYY-MM-DD for consistent timezone handling
-            const formatDateForAPI = (date) => {
-                const year = date.getFullYear();
-                const month = String(date.getMonth() + 1).padStart(2, '0');
-                const day = String(date.getDate()).padStart(2, '0');
-                return `${year}-${month}-${day}`;
-            };
-
-            const dateRange = {
-                start: formatDateForAPI(startDate),
-                end: formatDateForAPI(endDate),
-                month: currentDate.getMonth(),
-                year: currentDate.getFullYear()
-            };
-
-            // AJAX call to fetch calendar data
-            fetch('get_calendar_leaves.php', {
-                    method: 'POST',
-                    headers: {
-                        'Content-Type': 'application/json',
-                    },
-                    body: JSON.stringify(dateRange)
-                })
-                .then(response => {
-                    if (!response.ok) {
-                        throw new Error('Network response was not ok');
-                    }
-                    return response.json();
-                })
-                .then(data => {
-                    leaveData = data.leaves || {};
-                    generateCalendar();
-                    updateCalendarStats(data.stats || {});
-                })
-                .catch(error => {
-                    console.error('Error loading calendar data:', error);
-                    calendarGrid.innerHTML = '<div class="calendar-loading">Error loading calendar data. Please try again.</div>';
-                    statsElement.textContent = 'Error loading data';
+            function renderWeek() {
+                const [a, b] = range(), from = iso(a), to = iso(b);
+                // one bar per leave, clipped to this week
+                const map = {};
+                for (let i = 0; i < 7; i++) dayList(iso(addDays(a, i))).forEach(e => { map[e.leaveid] = e; });
+                const bars = Object.values(map).map(e => {
+                    const s = e.fromdate < from ? from : e.fromdate, f = e.todate > to ? to : e.todate;
+                    return { e, c1: Math.round((parse(s) - a) / 864e5) + 1, c2: Math.round((parse(f) - a) / 864e5) + 2, cutL: e.fromdate < from, cutR: e.todate > to };
+                }).sort((x, y) => x.c1 - y.c1 || (y.c2 - y.c1) - (x.c2 - x.c1));
+                // put bars in rows so they never overlap
+                const rows = [];
+                bars.forEach(bar => {
+                    let r = rows.findIndex(end => end <= bar.c1);
+                    if (r < 0) { r = rows.length; rows.push(0); }
+                    rows[r] = bar.c2; bar.row = r + 1;
                 });
-        }
-
-        function updateCalendarStats(stats) {
-            const statsElement = document.getElementById('calendar-stats');
-            let statsText = [];
-
-            // Format numbers to show decimals only when needed
-            const formatDecimal = (value) => {
-                if (value === undefined || value === null) return '0';
-                // If it's a whole number, show without decimals, otherwise show 1 decimal
-                return value % 1 === 0 ? value.toString() : value.toFixed(1);
-            };
-
-            // Use the day-based statistics for current month only (with decimals)
-            const totalDays = stats.total_days !== undefined ? stats.total_days : stats.total_leaves;
-            const approvedDays = stats.approved_days !== undefined ? stats.approved_days : stats.approved;
-            const pendingDays = stats.pending_days !== undefined ? stats.pending_days : stats.pending;
-
-            if (totalDays > 0) {
-                statsText.push(`${formatDecimal(totalDays)} days applied`);
-            } else {
-                statsText.push(`0 days applied`);
-            }
-
-            if (approvedDays > 0) {
-                statsText.push(`${formatDecimal(approvedDays)} approved`);
-            }
-
-            if (pendingDays > 0) {
-                statsText.push(`${formatDecimal(pendingDays)} pending`);
-            }
-
-            statsElement.textContent = statsText.join(' • ');
-        }
-
-        function generateCalendar() {
-            const calendarGrid = document.getElementById('calendar-grid');
-            const currentMonth = currentDate.getMonth();
-            const currentYear = currentDate.getFullYear();
-
-            // Update month header
-            const monthNames = ["January", "February", "March", "April", "May", "June",
-                "July", "August", "September", "October", "November", "December"
-            ];
-            document.getElementById('current-month').textContent =
-                `${monthNames[currentMonth]} ${currentYear}`;
-
-            // Clear previous calendar
-            calendarGrid.innerHTML = '';
-
-            // Add day headers
-            const dayHeaders = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-            dayHeaders.forEach(day => {
-                const dayHeader = document.createElement('div');
-                dayHeader.className = 'calendar-day-header';
-                dayHeader.textContent = day;
-                calendarGrid.appendChild(dayHeader);
-            });
-
-            // Get first day of month and total days
-            const firstDay = new Date(currentYear, currentMonth, 1);
-            const lastDay = new Date(currentYear, currentMonth + 1, 0);
-            const totalDays = lastDay.getDate();
-            const startingDay = firstDay.getDay(); // 0 = Sunday, 1 = Monday, etc.
-
-            // Get the previous month's last day to show trailing days
-            const prevMonthLastDay = new Date(currentYear, currentMonth, 0).getDate();
-
-            // Add empty days from previous month (trailing days)
-            for (let i = startingDay - 1; i >= 0; i--) {
-                const dayNumber = prevMonthLastDay - i;
-                const prevMonthDay = new Date(currentYear, currentMonth - 1, dayNumber);
-                const dayElement = createDayElement(prevMonthDay, true);
-                calendarGrid.appendChild(dayElement);
-            }
-
-            // Add current month days
-            for (let day = 1; day <= totalDays; day++) {
-                const currentDay = new Date(currentYear, currentMonth, day);
-                const dayElement = createDayElement(currentDay, false);
-                calendarGrid.appendChild(dayElement);
-            }
-
-            // Calculate how many empty days needed for next month to complete grid
-            const totalCellsDisplayed = startingDay + totalDays;
-            const remainingCells = totalCellsDisplayed < 35 ? 35 - totalCellsDisplayed : 42 - totalCellsDisplayed;
-
-            // Add empty days from next month
-            for (let day = 1; day <= remainingCells; day++) {
-                const nextMonthDay = new Date(currentYear, currentMonth + 1, day);
-                const dayElement = createDayElement(nextMonthDay, true);
-                calendarGrid.appendChild(dayElement);
-            }
-        }
-
-        function createDayElement(date, isOtherMonth) {
-            const dayElement = document.createElement('div');
-            dayElement.className = `calendar-day ${isOtherMonth ? 'other-month' : ''}`;
-
-            // Create date string in local timezone (YYYY-MM-DD format)
-            const year = date.getFullYear();
-            const month = String(date.getMonth() + 1).padStart(2, '0');
-            const day = String(date.getDate()).padStart(2, '0');
-            const dateStr = `${year}-${month}-${day}`;
-
-            // Check if today - use local date comparison
-            const today = new Date();
-            const todayStr = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
-
-            if (!isOtherMonth && dateStr === todayStr) {
-                dayElement.classList.add('today');
-            }
-
-            const dayEvents = leaveData[dateStr] || [];
-
-            // Date number
-            const dateNumber = document.createElement('div');
-            dateNumber.className = 'calendar-date';
-            dateNumber.textContent = date.getDate();
-            dayElement.appendChild(dateNumber);
-
-            // Events container
-            const eventsContainer = document.createElement('div');
-            eventsContainer.className = 'calendar-events';
-
-            if (dayEvents.length > 0) {
-                // Group events by status
-                const eventsByStatus = {};
-                dayEvents.forEach(event => {
-                    const status = event.status.toLowerCase().replace(' ', '-');
-                    if (!eventsByStatus[status]) {
-                        eventsByStatus[status] = [];
-                    }
-                    eventsByStatus[status].push(event);
-                });
-
-                const statuses = Object.keys(eventsByStatus);
-
-                if (statuses.length === 1) {
-                    // Single status - show all events
-                    const status = statuses[0];
-                    const events = eventsByStatus[status];
-
-                    if (events.length === 1) {
-                        // Single event
-                        const eventElement = createEventElement(events[0], status);
-                        eventsContainer.appendChild(eventElement);
-                    } else {
-                        // Multiple events with same status
-                        const eventElement = document.createElement('div');
-                        eventElement.className = `calendar-event ${status}`;
-                        eventElement.innerHTML = `${events.length} leaves <span class="event-count">${events.length}</span>`;
-                        eventElement.setAttribute('data-date', dateStr);
-                        eventElement.setAttribute('data-status', status);
-                        eventsContainer.appendChild(eventElement);
-                    }
-                } else {
-                    // Multiple statuses
-                    const eventElement = document.createElement('div');
-                    eventElement.className = 'calendar-event multiple';
-                    const totalEvents = dayEvents.length;
-                    eventElement.innerHTML = `${totalEvents} leaves <span class="event-count">${totalEvents}</span>`;
-                    eventElement.setAttribute('data-date', dateStr);
-                    eventElement.setAttribute('data-status', 'multiple');
-                    eventsContainer.appendChild(eventElement);
+                let head = '';
+                for (let i = 0; i < 7; i++) {
+                    const d = addDays(a, i), k = iso(d), n = dayList(k).length;
+                    head += `<div class="wk-dh ${k === TODAY ? 'today' : ''}" data-day="${k}"><div class="w">${WD[d.getDay()]}</div><div class="n">${d.getDate()}</div><div class="c">${n ? n + ' on leave' : ''}</div></div>`;
                 }
+                const body = bars.length ? bars.map(({ e, c1, c2, row, cutL, cutR }) =>
+                    `<div class="wk-bar st-${stKey(e.status)} ${cutL ? 'cut-l' : ''} ${cutR ? 'cut-r' : ''}" style="grid-column:${c1} / ${c2};grid-row:${row}" data-leave="${esc(e.leaveid)}" data-day="${e.fromdate < from ? from : e.fromdate}" title="${esc(stLabel(e.status))}">
+                        <div class="t">${esc(e.applicant_name || e.applicantid)}</div>
+                        <div class="b">${esc(e.typeofleave || 'Leave')}${e.shift ? ' · ' + esc(e.shift) : ''} · ${num(e.days)} day${parseFloat(e.days) === 1 ? '' : 's'} · ${esc(stLabel(e.status))}</div>
+                    </div>`).join('') : '<div class="wk-empty">No leave this week.</div>';
+                $('calView').innerHTML = `<div class="wk-head">${head}</div><div class="wk-body">${body}</div>`;
             }
 
-            dayElement.appendChild(eventsContainer);
+            function renderRange() {
+                const [a, b] = range();
+                if ((b - a) / 864e5 > 366) { $('calView').innerHTML = '<div class="empty">Please choose at most one year.</div>'; return; }
+                // each leave once, under its first day in this period
+                const seen = new Set();
+                let html = '';
+                for (let d = new Date(a); d <= b; d = addDays(d, 1)) {
+                    const k = iso(d), list = dayList(k).filter(e => !seen.has(e.leaveid) && seen.add(e.leaveid));
+                    if (!list.length) continue;
+                    html += `<div class="sc-day"><div class="sc-date ${k === TODAY ? 'today' : ''}" data-day="${k}"><div class="n">${d.getDate()}</div><div class="w">${MON[d.getMonth()]}, ${WD[d.getDay()]}</div></div><div>
+                        ${list.map(e => `<div class="sc-row st-${stKey(e.status)}" data-day="${k}" data-leave="${esc(e.leaveid)}"><span class="dot"></span>
+                            <span class="nm">${esc(e.applicant_name || e.applicantid)}</span>
+                            <span class="sub">${esc(e.typeofleave || 'Leave')}${e.shift ? ' · ' + esc(e.shift) : ''}</span>
+                            <span class="sub">${e.fromdate === e.todate ? fmt(e.fromdate) : fmt(e.fromdate) + ' – ' + fmt(e.todate)} · ${num(e.days)} day${parseFloat(e.days) === 1 ? '' : 's'}</span>
+                            <span class="lv-pill st-${stKey(e.status)}">${esc(stLabel(e.status))}</span></div>`).join('')}
+                    </div></div>`;
+                }
+                $('calView').innerHTML = html || '<div class="empty">No leave in this period.</div>';
+            }
 
-            // Add click handler for day
-            if (!isOtherMonth) {
-                dayElement.style.cursor = 'pointer';
-                dayElement.addEventListener('click', () => {
-                    showLeaveDetails(dateStr, dayEvents);
+            // ---- mini month (click a day to open it in the current view)
+            function drawMini() {
+                const m = st.mini, a = startOfWeek(m), [ra, rb] = range();
+                $('miniTitle').textContent = `${MONTH[m.getMonth()]} ${m.getFullYear()}`;
+                let html = WD.map(w => `<div class="dh">${w[0]}</div>`).join('');
+                for (let i = 0; i < 42; i++) {
+                    const d = addDays(a, i), k = iso(d);
+                    const cls = [d.getMonth() !== m.getMonth() ? 'out' : '', k === TODAY ? 'today' : '', k >= iso(ra) && k <= iso(rb) && st.view === 'week' ? 'inrange' : '', k === iso(st.date) && st.view !== 'range' ? 'sel' : ''];
+                    html += `<button type="button" class="${cls.join(' ')}" data-go="${k}">${d.getDate()}</button>`;
+                }
+                $('mini').innerHTML = html;
+            }
+
+            // ---- details modal
+            function openDetails(day, leaveId) {
+                let list = day ? dayList(day) : [];
+                if (leaveId) list = list.filter(e => String(e.leaveid) === String(leaveId)).slice(0, 1);
+                const d = parse(day);
+                document.getElementById('modal-date').textContent = `${WD[d.getDay()]}, ${d.getDate()} ${MONTH[d.getMonth()]} ${d.getFullYear()}`;
+                document.getElementById('leave-details-content').innerHTML = list.length ? list.map(e => `
+                    <div class="lv-item st-${stKey(e.status)}">
+                        <div class="top"><div><div class="nm">${esc(e.applicant_name || '—')}</div><div class="id">${esc(e.applicantid)} · ${esc(e.leaveid)}</div></div>
+                            <span class="lv-pill st-${stKey(e.status)}">${esc(stLabel(e.status))}</span></div>
+                        <div class="kv">
+                            <div><span>Leave type</span>${esc(e.typeofleave || '—')}${e.shift ? ' · ' + esc(e.shift) : ''}</div>
+                            <div><span>Period</span>${e.fromdate === e.todate ? fmt(e.fromdate) : fmt(e.fromdate) + ' – ' + fmt(e.todate)}</div>
+                            <div><span>Days</span>${num(e.days)}</div>
+                            <div><span>Reviewed by</span>${esc(e.reviewer_name || '—')}</div>
+                        </div>
+                        ${e.comment ? `<div class="note">${esc(e.comment)}</div>` : ''}
+                    </div>`).join('') : '<p class="text-muted mb-0">No leave on this day.</p>';
+                bootstrap.Modal.getOrCreateInstance(document.getElementById('leaveDetailsModal')).show();
+            }
+
+            function step(dir) {
+                if (st.view === 'week') st.date = addDays(st.date, 7 * dir);
+                else if (st.view === 'month') st.date = new Date(st.date.getFullYear(), st.date.getMonth() + dir, 1);
+                else {
+                    const [a, b] = range(), len = Math.round((b - a) / 864e5) + 1;
+                    st.from = iso(addDays(a, len * dir)); st.to = iso(addDays(b, len * dir));
+                }
+                st.mini = new Date((st.view === 'range' ? parse(st.from) : st.date).getFullYear(), (st.view === 'range' ? parse(st.from) : st.date).getMonth(), 1);
+                sync();
+            }
+
+            function init() {
+                $('prevBtn').onclick = () => step(-1);
+                $('nextBtn').onclick = () => step(1);
+                $('todayBtn').onclick = () => {
+                    st.date = new Date();
+                    if (st.view === 'range') { const t = new Date(); st.from = iso(new Date(t.getFullYear(), t.getMonth(), 1)); st.to = iso(new Date(t.getFullYear(), t.getMonth() + 1, 0)); }
+                    st.mini = new Date(st.date.getFullYear(), st.date.getMonth(), 1); sync();
+                };
+                $('miniPrev').onclick = () => { st.mini = new Date(st.mini.getFullYear(), st.mini.getMonth() - 1, 1); drawMini(); };
+                $('miniNext').onclick = () => { st.mini = new Date(st.mini.getFullYear(), st.mini.getMonth() + 1, 1); drawMini(); };
+                $('mini').addEventListener('click', (e) => {
+                    const b = e.target.closest('[data-go]'); if (!b) return;
+                    st.date = parse(b.dataset.go);
+                    if (st.view === 'range') { st.view = 'week'; }
+                    st.mini = new Date(st.date.getFullYear(), st.date.getMonth(), 1); sync();
                 });
-            }
-
-            return dayElement;
-        }
-
-        function createEventElement(event, status) {
-            const eventElement = document.createElement('div');
-            eventElement.className = `calendar-event ${status}`;
-
-            // Shorten name for display
-            const shortName = event.applicant_name.length > 12 ?
-                event.applicant_name.substring(0, 12) + '...' : event.applicant_name;
-
-            eventElement.textContent = `${shortName} (${event.typeofleave})`;
-            eventElement.setAttribute('data-date', event.fromdate);
-            eventElement.setAttribute('data-status', status);
-
-            // Add tooltip
-            eventElement.setAttribute('title',
-                `Applicant: ${event.applicant_name}\nType: ${event.typeofleave}\nStatus: ${event.status}\nDays: ${event.days}\nFrom: ${formatDateForDisplay(event.fromdate)}\nTo: ${formatDateForDisplay(event.todate)}`
-            );
-
-            return eventElement;
-        }
-
-        function formatDateForDisplay(dateStr) {
-            // Parse the date string in local timezone
-            const parts = dateStr.split('-');
-            if (parts.length === 3) {
-                const [year, month, day] = parts;
-                return `${day}/${month}/${year}`;
-            }
-            return dateStr;
-        }
-
-        function showLeaveDetails(dateStr, events) {
-            const modal = new bootstrap.Modal(document.getElementById('leaveDetailsModal'));
-            const modalDate = document.getElementById('modal-date');
-            const content = document.getElementById('leave-details-content');
-
-            // Format date for display - parse the YYYY-MM-DD string properly
-            const parts = dateStr.split('-');
-            let displayDate;
-            if (parts.length === 3) {
-                const [year, month, day] = parts;
-                const date = new Date(year, month - 1, day); // Use local timezone
-                displayDate = date.toLocaleDateString('en-US', {
-                    weekday: 'long',
-                    year: 'numeric',
-                    month: 'long',
-                    day: 'numeric'
+                document.querySelectorAll('.lc .seg button').forEach(b => b.onclick = () => {
+                    if (b.dataset.view === 'range' && st.view !== 'range') {
+                        const [a, z] = countRange(); st.from = iso(a); st.to = iso(z);
+                    } else if (st.view === 'range' && b.dataset.view !== 'range') st.date = parse(st.from);
+                    st.view = b.dataset.view; sync();
                 });
-            } else {
-                displayDate = dateStr;
-            }
-
-            modalDate.textContent = displayDate;
-
-            if (events.length === 0) {
-                content.innerHTML = '<p>No leave requests for this date.</p>';
-            } else {
-                let html = `<div class="table-responsive">
-            <table class="table table-sm">
-                <thead>
-                    <tr>
-                        <th>Leave ID</th>
-                        <th>Applicant</th>
-                        <th>Leave Type</th>
-                        <th>Period</th>
-                        <th>Days</th>
-                        <th>Status</th>
-                        <th>Reviewed By</th>
-                        <th>Remarks</th>
-                    </tr>
-                </thead>
-                <tbody>`;
-
-                events.forEach(event => {
-                    const statusClass = event.status === 'Approved' ? 'text-success' :
-                        event.status === 'Rejected' ? 'text-danger' :
-                        event.status === 'Under review' ? 'text-warning' : 'text-secondary';
-
-                    html += `<tr>
-                    <td>${event.leaveid}</td>
-                <td>${event.applicant_name}<br><small class="text-muted">${event.applicantid}</small></td>
-                <td>${event.typeofleave}${event.shift ? ' - ' + event.shift : ''}</td>
-                <td>${formatDateForDisplay(event.fromdate)} - ${formatDateForDisplay(event.todate)}</td>
-                <td>${event.days}</td>
-                <td><span class="${statusClass} fw-bold">${event.status}</span></td>
-                <td>${event.reviewer_name}</td>
-                <td>${event.comment || '-'}</td>
-            </tr>`;
+                ['rFrom', 'rTo'].forEach(id => $(id).addEventListener('change', () => {
+                    if (!$('rFrom').value || !$('rTo').value) return;
+                    st.from = $('rFrom').value; st.to = $('rTo').value; sync();
+                }));
+                document.querySelectorAll('.lc .flt input').forEach(c => c.addEventListener('change', () => { st.show[c.dataset.st] = c.checked; render(); }));
+                $('calView').addEventListener('click', (e) => {
+                    const ev = e.target.closest('[data-leave]');
+                    if (ev) return openDetails(ev.dataset.day, ev.dataset.leave);
+                    const day = e.target.closest('[data-day]');
+                    if (day) openDetails(day.dataset.day);
                 });
-
-                html += `</tbody></table></div>`;
-                content.innerHTML = html;
+                sync();
             }
-
-            modal.show();
-        }
-
+            return { init };
+        })();
         // Make the entire row clickable to toggle the checkbox
         document.querySelectorAll('#table-view-section tbody tr').forEach(row => {
             row.addEventListener('click', (e) => {
@@ -1468,4 +1227,4 @@ $resultArr = $result ? pg_fetch_all($result) : [];
     </script>
 </body>
 
-</html>
+</html>

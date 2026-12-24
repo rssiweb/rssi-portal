@@ -1,37 +1,65 @@
 <?php
 require_once __DIR__ . '/../bootstrap.php';
 include(__DIR__ . "/../util/login_util.php");
-$searchField = isset($_GET['searchField']) ? trim($_GET['searchField']) : '';
 
-// Set up the database connection ($con) here if not already done.
+/*
+ * Public donation receipt (invoice). Opened from the donor's email or the QR on the receipt; no login.
+ * Only approved donations show a receipt.
+ */
+$h = fn($v) => htmlspecialchars((string)$v, ENT_QUOTES, 'UTF-8');
+$searchField = trim((string)($_GET['searchField'] ?? ''));
 
+$d = null;
+$state = 'none';   // none | notfound | pending | ok
 if ($searchField !== '') {
-    // Use parameterized queries to prevent SQL injection
-    $query = "SELECT *
-              FROM donation_paymentdata AS pd
-              LEFT JOIN donation_userdata AS ud ON pd.tel = ud.tel
-              WHERE pd.donationid = $1"; // Using $1 as a placeholder for the parameter
-    $result = pg_query_params($con, $query, array($searchField));
-    // Fetch all the rows as an associative array
-    $resultArr = pg_fetch_all($result);
-} else {
-    // If $searchField is empty, set an empty result array
-    $resultArr = array();
+    $r = pg_query_params($con, "SELECT * FROM donation_paymentdata AS pd LEFT JOIN donation_userdata AS ud ON pd.tel = ud.tel WHERE pd.donationid = $1", [$searchField]);
+    $d = ($r && pg_num_rows($r)) ? pg_fetch_assoc($r) : null;
+    $state = !$d ? 'notfound' : (strtolower(trim((string)($d['status'] ?? ''))) === 'approved' ? 'ok' : 'pending');
 }
 
-// Check if donation exists and if its status is Approved
-$isValidDonation = false;
-
-if (is_array($resultArr) && count($resultArr) > 0) {
-    if (strtolower($resultArr[0]['status'] ?? '') === 'approved') {
-        $isValidDonation = true;
+// Amount in words (Indian numbering: thousand, lakh, crore)
+function inv_words_below_1000(int $n): string
+{
+    static $ones = ['', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine', 'Ten', 'Eleven', 'Twelve', 'Thirteen', 'Fourteen', 'Fifteen', 'Sixteen', 'Seventeen', 'Eighteen', 'Nineteen'];
+    static $tens = ['', '', 'Twenty', 'Thirty', 'Forty', 'Fifty', 'Sixty', 'Seventy', 'Eighty', 'Ninety'];
+    $w = [];
+    if ($n >= 100) { $w[] = $ones[intdiv($n, 100)] . ' Hundred'; $n %= 100; }
+    if ($n >= 20) $w[] = $tens[intdiv($n, 10)] . ($n % 10 ? ' ' . $ones[$n % 10] : '');
+    elseif ($n > 0) $w[] = $ones[$n];
+    return implode(' ', $w);
+}
+function inv_amount_in_words(float $amount): string
+{
+    $amount = round(abs($amount), 2);
+    $r = (int)floor($amount);
+    $p = (int)round(($amount - $r) * 100);
+    $parts = [];
+    foreach ([[10000000, 'Crore'], [100000, 'Lakh'], [1000, 'Thousand']] as [$div, $name]) {
+        if ($r >= $div) { $parts[] = inv_words_below_1000(intdiv($r, $div) % 1000) . ' ' . $name; $r %= $div; }
     }
+    if ($r > 0) $parts[] = inv_words_below_1000($r);
+    $s = $parts ? implode(' ', $parts) . ' Rupees' : 'Zero Rupees';
+    if ($p) $s .= ' and ' . inv_words_below_1000($p) . ' Paise';
+    return $s . ' Only';
 }
-// Close the database connection if needed
-?>
 
+if ($state === 'ok') {
+    $cur = strtoupper(trim((string)($d['currency'] ?? ''))) ?: 'INR';
+    $sym = ['INR' => '₹', 'USD' => '$', 'EUR' => '€', 'GBP' => '£'][$cur] ?? ($cur . ' ');
+    $amount = (float)$d['amount'];
+    $when = strtotime($d['timestamp']);
+    $fyStart = (int)date('n', $when) >= 4 ? (int)date('Y', $when) : (int)date('Y', $when) - 1;
+    $fy = $fyStart . '–' . substr((string)($fyStart + 1), -2);
+    $idNo = trim((string)($d['id_number'] ?? ''));
+    $idType = trim((string)($d['id_type'] ?? '')) ?: 'PAN';
+    $eligible = $idNo !== '';   // 80G needs the donor's PAN (or other ID) on record
+    $maskedId = $idNo !== '' ? str_repeat('X', max(0, strlen($idNo) - 4)) . substr($idNo, -4) : '';
+    $verifyUrl = 'https://login.rssi.in/donation_invoice.php?searchField=' . rawurlencode($d['donationid']);
+    $fileName = preg_replace('/[^A-Za-z0-9_-]+/', '_', 'Donation_Receipt_' . $d['donationid']);
+}
+?>
 <!DOCTYPE html>
-<html>
+<html lang="en">
 
 <head>
     <!-- Google tag (gtag.js) -->
@@ -46,408 +74,229 @@ if (is_array($resultArr) && count($resultArr) > 0) {
 
         gtag('config', 'AW-11316670180');
     </script>
-    <meta name="description" content="">
-    <meta name="author" content="">
     <meta charset="UTF-8">
     <meta http-equiv="X-UA-Compatible" content="IE=Edge">
-    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
-    <title>Invoice_<?php echo $searchField ?></title>
-    <link rel="shortcut icon" href="../img/favicon.ico" type="image/x-icon" />
-    <!-- Bootstrap CSS -->
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="robots" content="noindex, nofollow">
+    <!-- Same name as the saved file, so "Save as PDF" gets a proper file name -->
+    <title><?php echo $state === 'ok' ? $h($fileName) : 'Donation receipt · RSSI'; ?></title>
+    <link rel="shortcut icon" href="img/favicon.ico" type="image/x-icon" />
     <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.2.3/dist/css/bootstrap.min.css" rel="stylesheet">
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css">
-    <!------ Include the above in your HEAD tag ---------->
     <script src="https://cdn.jsdelivr.net/gh/manucaralmo/GlowCookies@3.0.1/src/glowCookies.min.js"></script>
-    <!-- Glow Cookies v3.0.1 -->
     <script>
         glowCookies.start('en', {
             analytics: 'G-S25QWTFJ2S',
-            //facebookPixel: '',
             policyLink: 'https://www.rssi.in/disclaimer'
         });
     </script>
     <style>
-        .prebanner {
-            display: none;
-        }
+        :root { --ink: #1f2937; --sub: #64748b; --mute: #94a3b8; --line: #e8edf3; --soft: #f7f9fc; --brand: #3567d6; --brand-ink: #1d4ab0; --tint: #eef3fd; --ok: #1e7a46; --ok-soft: #eaf6ef; --wait: #8a5a00; --wait-soft: #fff6dc; }
+        body { background: #f1f4f9; color: var(--ink); }
+        .prebanner { display: none; }
+        .wrap { max-width: 884px; margin: 0 auto; padding: 0 12px 40px; }
 
-        .logo {
-            width: 50%;
-        }
+        /* soft toolbar */
+        .bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 24px 0 16px; padding: 8px; background: #fff; border-radius: 16px; box-shadow: 0 1px 2px rgba(15, 23, 42, .04), 0 4px 14px rgba(15, 23, 42, .03); }
+        .search { position: relative; display: flex; align-items: center; flex: 1 1 280px; max-width: 440px; height: 40px; background: #f5f7fb; border-radius: 12px; padding: 4px; transition: background .15s, box-shadow .15s; }
+        .search:focus-within { background: #fff; box-shadow: 0 0 0 2px #dce7fb; }
+        .search > i { position: absolute; left: 14px; color: var(--mute); pointer-events: none; }
+        .search input { border: 0; background: transparent; height: 100%; flex: 1; padding-left: 38px; font-size: .93rem; outline: none; color: #334155; min-width: 0; }
+        .search input::placeholder { color: #a3adbd; }
+        .btn-s { display: inline-flex; align-items: center; gap: 6px; height: 40px; padding: 0 14px; border: 0; border-radius: 11px; font-weight: 500; font-size: .93rem; text-decoration: none; white-space: nowrap; transition: background .15s; }
+        .btn-s.tint { background: #e8effc; color: #2f55a8; }
+        .btn-s.tint:hover { background: #dce7fb; }
+        .search .btn-s { height: 100%; border-radius: 9px; padding: 0 14px; font-size: .86rem; }
+        .bar .actions { margin-left: auto; display: flex; gap: 6px; }
+        @media (max-width: 575px) { .search { max-width: none; flex-basis: 100%; order: 3; } }
 
-        .invoice-text {
-            text-align: right;
-        }
+        /* the receipt */
+        .sheet { background: #fff; border-radius: 18px; box-shadow: 0 4px 18px rgba(15, 23, 42, .06); padding: 34px 38px; position: relative; overflow: hidden; }
+        @media (max-width: 640px) { .sheet { padding: 20px 16px; border-radius: 14px; } }
+        .hd { display: flex; align-items: flex-start; gap: 18px; padding-bottom: 18px; border-bottom: 2px solid var(--brand); }
+        .hd .logo img { height: 52px; }
+        .hd .org { font-size: .78rem; color: var(--sub); margin-top: 8px; line-height: 1.45; }
+        .hd .org b { color: var(--ink); font-size: .84rem; }
+        .hd .ttl { margin-left: auto; text-align: right; }
+        .hd .ttl .k { font-size: .72rem; letter-spacing: .14em; text-transform: uppercase; color: var(--brand); font-weight: 700; }
+        .hd .ttl .p { font-size: 1.35rem; font-weight: 700; line-height: 1.25; }
+        .hd .ttl .r { font-size: .8rem; color: var(--sub); }
+        .hd .qr img { width: 84px; height: 84px; display: block; }
+        @media (max-width: 640px) { .hd { flex-wrap: wrap; } .hd .ttl { margin-left: 0; text-align: left; } }
 
-        .flex-align {
-            display: flex;
-            align-items: flex-start;
-            justify-content: space-between;
-        }
+        .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 20px; }
+        @media (max-width: 640px) { .grid2 { grid-template-columns: 1fr; } }
+        .box { background: var(--soft); border-radius: 14px; padding: 14px 16px; }
+        .box .k { font-size: .72rem; color: var(--mute); text-transform: uppercase; letter-spacing: .05em; font-weight: 600; margin-bottom: 6px; }
+        .box .n { font-weight: 700; font-size: 1.02rem; }
+        .box .l { font-size: .86rem; color: #334155; line-height: 1.55; word-break: break-word; }
+        .kv { display: grid; grid-template-columns: auto 1fr; gap: 6px 14px; font-size: .86rem; }
+        .kv span:nth-child(odd) { color: var(--sub); }
+        .kv span:nth-child(even) { font-weight: 600; text-align: right; word-break: break-word; }
 
-        /* Additional styles for the footer and QR code */
-        .footer {
-            position: fixed;
-            bottom: 0;
-            left: 0;
-            right: 0;
-            padding: 10px;
-            text-align: center;
-        }
+        .amount { margin-top: 18px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 22px; background: var(--tint); border-radius: 14px; padding: 16px 20px; }
+        .amount .k { font-size: .74rem; text-transform: uppercase; letter-spacing: .08em; color: var(--brand-ink); font-weight: 700; }
+        .amount .v { font-size: 1.8rem; font-weight: 800; color: var(--brand-ink); line-height: 1.15; }
+        .amount .w { font-size: .84rem; color: #334155; }
+        .amount .c { margin-left: auto; font-size: .8rem; color: var(--sub); text-align: right; }
 
-        hr {
-            margin-top: 0;
-        }
+        .tax { margin-top: 16px; display: flex; gap: 10px; align-items: flex-start; border-radius: 14px; padding: 12px 16px; font-size: .86rem; }
+        .tax i { font-size: 1.1rem; margin-top: 1px; }
+        .tax.ok { background: var(--ok-soft); color: #1b5e37; }
+        .tax.no { background: var(--wait-soft); color: var(--wait); }
 
-        #qrcode {
-            margin-top: 10px;
-            float: right;
-        }
+        .regs { margin-top: 18px; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 20px; font-size: .78rem; color: var(--sub); }
+        .regs b { color: #334155; font-weight: 600; }
+        @media (max-width: 640px) { .regs { grid-template-columns: 1fr; } }
+        .ft { margin-top: 22px; padding-top: 12px; border-top: 1px solid var(--line); display: flex; flex-wrap: wrap; gap: 6px 20px; font-size: .74rem; color: var(--sub); }
+        .ft .r { margin-left: auto; text-align: right; }
+        .thanks { margin-top: 18px; font-size: .92rem; color: #334155; }
 
-        .qr-code-section {
-            margin-top: 10px;
-            text-align: right;
-        }
+        .watermark { position: absolute; top: 46%; left: 50%; transform: translate(-50%, -50%) rotate(-30deg); font-size: 44px; font-weight: 800; letter-spacing: .04em;
+                     color: rgba(138, 90, 0, .08); white-space: nowrap; pointer-events: none; user-select: none; }
 
+        .msg { max-width: 520px; margin: 50px auto; background: #fff; border-radius: 18px; padding: 30px; text-align: center; box-shadow: 0 4px 18px rgba(15, 23, 42, .06); }
+        .msg i { font-size: 2.2rem; }
+        .msg h5 { margin-top: 10px; }
+
+        @page { size: A4; margin: 12mm; }
         @media print {
-
-            /* Hide search and print section in print preview */
-            .search-print-section {
-                display: none;
-            }
-
-            /* Make sure the footer is visible in print preview */
-            .report-footer {
-                position: fixed;
-                bottom: 0;
-                display: inline-block;
-                /* width: 100%; */
-                border-top: solid 1px #ccc;
-                /* padding: 5px 0;
-                text-align: center; */
-                /* background-color: #f9f9f9; */
-                word-wrap: break-word;
-            }
-        }
-
-        @media print {
-            .watermark {
-                position: fixed;
-                top: 50%;
-                left: 50%;
-                transform: translate(-50%, -50%) rotate(-45deg);
-                font-size: 60px;
-                width: 80%;
-                color: rgba(0, 0, 0, 0.15);
-                /* Light gray with transparency */
-                z-index: 9999;
-                pointer-events: none;
-                font-weight: bold;
-                text-align: center;
-                /* opacity: 0.8; */
-            }
-        }
-
-        /*@media print {
-            .watermark {
-                position: fixed;
-                width: 100%;
-                height: 100%;
-                top: 0;
-                left: 0;
-                z-index: 9999;
-                pointer-events: none;
-                opacity: 0.1;
-                background: url('path/to/watermark-image.png') center center no-repeat;
-                background-size: 50% auto;
-            }
-        }*/
-
-        @media screen {
-            .watermark {
-                display: none;
-            }
+            body { background: #fff; }
+            .bar { display: none !important; }
+            .wrap { max-width: none; padding: 0; }
+            .sheet { box-shadow: none; border-radius: 0; padding: 0; overflow: visible; }
+            .sheet * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+            .watermark { position: fixed; top: 50%; font-size: 52px; color: rgba(138, 90, 0, .12); }
         }
     </style>
-    <!-- QR Code library -->
-    <script src="https://cdn.rawgit.com/davidshimjs/qrcodejs/gh-pages/qrcode.min.js"></script>
-    <!-- JavaScript functions for search and print -->
-    <script>
-        function printDocument() {
-            window.print();
-        }
-
-        document.addEventListener("DOMContentLoaded", function() {
-            // Assuming $resultArr contains your database query results
-            <?php if (sizeof($resultArr) > 0) { ?>
-                var donationId = "<?php echo $resultArr[0]['donationid']; ?>"; // Assuming donationid is in the first row
-            <?php } ?>
-
-            // Generate and display QR code
-            var qrcode = new QRCode(document.getElementById("qrcode"), {
-                text: "https://login.rssi.in/donation_invoice.php?searchField=" + donationId,
-                width: 128,
-                height: 128
-            });
-
-            // Get current date and display it in the footer
-            var today = new Date();
-            var dateOptions = {
-                year: 'numeric',
-                month: 'long',
-                day: 'numeric'
-            };
-            document.getElementById("printDate").innerText = today.toLocaleDateString(undefined, dateOptions);
-        });
-    </script>
 </head>
 
 <body>
-    <div class="container-lg">
-        <!-- Search and print section (Not visible in print preview) -->
-        <form action="donation_invoice.php" method="get" class="mt-3">
-            <div class="row mb-3 search-print-section">
-                <div class="col-md-3">
-                    <input type="text" class="form-control" id="searchField" name="searchField" placeholder="Donation reference ID" value="<?php echo $searchField ?>">
+    <div class="wrap">
+        <div class="bar">
+            <form action="donation_invoice.php" method="get" class="search" role="search">
+                <i class="bi bi-search"></i>
+                <input type="text" id="searchField" name="searchField" placeholder="Donation reference ID" value="<?php echo $h($searchField); ?>" aria-label="Donation reference ID">
+                <button type="submit" class="btn-s tint">Open</button>
+            </form>
+            <?php if ($state === 'ok'): ?>
+                <div class="actions">
+                    <button type="button" class="btn-s tint" onclick="window.print()"><i class="bi bi-printer"></i> Print / Save as PDF</button>
                 </div>
-                <div class="col-md-2">
-                    <button type="submit" class="btn btn-primary btn-sm"><i class="bi bi-search"></i>&nbsp;Search</button>
-                    <!-- Add a small gap between the buttons -->
-                    <button type="button" class="btn btn-danger btn-sm ms-1" onclick="printDocument()"><i class="bi bi-save"></i>&nbsp;Save</button>
-                </div>
-            </div>
-        </form>
+            <?php endif; ?>
+        </div>
 
-        <?php if (sizeof($resultArr) > 0) { ?>
-
-            <?php foreach ($resultArr as $array) { ?>
-                <?php if ($isValidDonation): ?>
-                    <!-- Display the invoice only if the donation is valid -->
-                    <div class="row">
-                        <div class="col-md-6">
-                            <div class="flex-align">
-                                <div>
-                                    <img src="../img/logo_bg.png" alt="Logo" class="logo">
-                                </div>
-                                <div class="invoice-text">
-                                    <h2>Invoice</h2>
-                                    <p class="text-end">Invoice number: <?php echo $array['donationid'] ?></br>
-                                        Date (dd/MM/yyyy): <?php echo date("d/m/Y g:i a", strtotime($array['timestamp'])) ?></p>
-                                </div>
-                            </div>
-                            <hr>
-                            <h2>Rina Shiksha Sahayak Foundation</h2>
-                            <p>1074/801/A Jhapetapur, Backside of Municipality, West Medinipur, West Bengal, 721301, India<br>
-                                CIN: U80101WB2020NPL237900<br>
-                                Section-12A Reg No: AAKCR2540KE20214 dated 31-05-2021<br>
-                                Section-80G Reg No: AAKCR2540KF20214 dated 31-05-2021<br>
-                                Permanent Account Number (PAN): AAKCR2540K<br>
-                                Tax Deduction and Collection Account Number (TAN): CALR17955A<br>
-                                www.rssi.in
-                            </p>
-                        </div>
-                        <div class="col-md-6">
-                            <div class="qr-code-section">
-                                <!-- QR code to check authenticity -->
-                                <div id="qrcode"></div>
-                            </div>
-                            <h4>Bill to</h4>
-                            <p><?php echo $array['fullname'] ?><br>
-                                <?php echo $array['postaladdress'] ?><br>
-                                <?php
-                                if (!empty($array['id_number'])) {
-                                    $idType = !empty($array['id_type']) ? $array['id_type'] : 'pan';
-
-                                    echo $idType . ' - '
-                                        . str_repeat('X', max(0, strlen($array['id_number']) - 4))
-                                        . substr($array['id_number'], -4) . '<br>';
-                                }
-                                ?>
-                                <?php echo $array['tel'] ?><br>
-                                <?php echo $array['email'] ?></p>
-                            <hr>
-                            <p class="text-end">Total in <?php echo $array['currency'] ?></p>
-                            <h4 class="text-end">&#8377;<?php echo $array['amount'] ?></h4>
-                            <?php
-                            function amountInWords($amount)
-                            {
-                                $words = [
-                                    0 => 'Zero',
-                                    1 => 'One',
-                                    2 => 'Two',
-                                    3 => 'Three',
-                                    4 => 'Four',
-                                    5 => 'Five',
-                                    6 => 'Six',
-                                    7 => 'Seven',
-                                    8 => 'Eight',
-                                    9 => 'Nine',
-                                    10 => 'Ten',
-                                    11 => 'Eleven',
-                                    12 => 'Twelve',
-                                    13 => 'Thirteen',
-                                    14 => 'Fourteen',
-                                    15 => 'Fifteen',
-                                    16 => 'Sixteen',
-                                    17 => 'Seventeen',
-                                    18 => 'Eighteen',
-                                    19 => 'Nineteen',
-                                    20 => 'Twenty',
-                                    30 => 'Thirty',
-                                    40 => 'Forty',
-                                    50 => 'Fifty',
-                                    60 => 'Sixty',
-                                    70 => 'Seventy',
-                                    80 => 'Eighty',
-                                    90 => 'Ninety'
-                                ];
-
-                                $amount = number_format($amount, 2, '.', '');
-                                [$rupees, $paise] = explode('.', $amount);
-
-                                $rupees = (int)$rupees;
-
-                                if ($rupees === 0) {
-                                    $result = 'Zero Rupees';
-                                } else {
-                                    $result = '';
-
-                                    $levels = [
-                                        10000000 => 'Crore',
-                                        100000   => 'Lakh',
-                                        1000     => 'Thousand',
-                                        100      => 'Hundred'
-                                    ];
-
-                                    foreach ($levels as $value => $label) {
-                                        if ($rupees >= $value) {
-                                            $count = intdiv($rupees, $value);
-                                            $rupees %= $value;
-                                            $result .= numberToWords($count, $words) . " $label ";
-                                        }
-                                    }
-
-                                    if ($rupees > 0) {
-                                        $result .= numberToWords($rupees, $words) . ' ';
-                                    }
-
-                                    $result = trim($result) . ' Rupees';
-                                }
-
-                                if ((int)$paise > 0) {
-                                    $result .= ' and ' . numberToWords((int)$paise, $words) . ' Paise';
-                                }
-
-                                return $result . ' Only';
-                            }
-
-                            function numberToWords($num, $words)
-                            {
-                                if ($num < 21) {
-                                    return $words[$num];
-                                }
-                                if ($num < 100) {
-                                    return $words[intdiv($num, 10) * 10] . ($num % 10 ? ' ' . $words[$num % 10] : '');
-                                }
-                                return '';
-                            }
-                            ?>
-                            <p class="text-end small fst-italic">
-                                (<?= amountInWords($array['amount']); ?>)
-                            </p>
-                            <!-- <hr> -->
-                            <h4>Summary</h4>
-                            <hr>
-                            <table class="table">
-                                <tr>
-                                    <td>Transaction ID</td>
-                                    <td><?php echo $array['transactionid'] ?></td>
-                                </tr>
-                                <tr>
-                                    <td>Mode of Payment</td>
-                                    <td>Online</td>
-                                </tr>
-                            </table>
-                            <!-- <hr> -->
-
-                            <?php if ($array['id_number'] !== null) { ?>
-                                <p class="small">Donations to Rina Shiksha Sahayak Foundation shall be eligible for tax benefits under section 80G(5)(vi) of the Income Tax Act, 1961.</p>
-                            <?php } else { ?>
-                                <p class="small">PAN has not been provided. As per Income Tax rules, the donor is not eligible
-                                    to claim 50% tax exemption under Section 80G of the Income Tax Act, 1961.</p>
-                                <div id="watermark" class="watermark">NOT ELIGIBLE FOR 80G TAX BENEFIT</div>
-                            <?php } ?>
-                        </div>
-                    </div>
-
-                    <!-- Footer to display document generated date and message -->
-                    <div class="report-footer p-2 text-end">
-                        <p class="small mb-0">Document generated on: <?php echo date("d/m/Y g:i a") ?>. This is a computer-generated document. No signature is required. </p>
-                    </div>
+        <?php if ($state !== 'ok'): ?>
+            <div class="msg">
+                <?php if ($state === 'pending'): ?>
+                    <i class="bi bi-hourglass-split" style="color:#c29225"></i>
+                    <h5>Receipt not available yet</h5>
+                    <p class="text-muted mb-0">This donation is still being reviewed, or was not accepted. A receipt is issued once it is approved. For help, write to info@rssi.in.</p>
+                <?php elseif ($state === 'notfound'): ?>
+                    <i class="bi bi-search" style="color:#c3cfe2"></i>
+                    <h5>No donation found</h5>
+                    <p class="text-muted mb-0">We could not find a donation with the reference <b><?php echo $h($searchField); ?></b>. Please check it and try again.</p>
                 <?php else: ?>
-                    <!-- Show the rejected donation modal only -->
-                    <div class="modal fade" id="myModal" tabindex="-1" aria-labelledby="exampleModalLabel" aria-hidden="true">
-                        <div class="modal-dialog modal-dialog-centered">
-                            <div class="modal-content">
-                                <div class="modal-header">
-                                    <h5 class="modal-title">Access Denied</h5>
-                                    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
-                                </div>
-                                <div class="modal-body">
-                                    This donation is either under review or has been rejected and cannot be used to generate an invoice. Please contact support for further assistance.
-                                </div>
-                            </div>
+                    <i class="bi bi-receipt" style="color:#c3cfe2"></i>
+                    <h5>Find your donation receipt</h5>
+                    <p class="text-muted mb-0">Enter the donation reference ID from your confirmation email.</p>
+                <?php endif; ?>
+            </div>
+        <?php else: ?>
+            <article class="sheet" id="sheet">
+                <?php if (!$eligible): ?><div class="watermark" aria-hidden="true">NOT ELIGIBLE FOR 80G</div><?php endif; ?>
+                <header class="hd">
+                    <div>
+                        <div class="logo"><img src="img/logo_bg.png" alt="RSSI"></div>
+                        <div class="org"><b>Rina Shiksha Sahayak Foundation</b><br>1074/801/A Jhapetapur, Backside of Municipality,<br>West Medinipur, West Bengal 721301, India · www.rssi.in</div>
+                    </div>
+                    <div class="ttl">
+                        <div class="k">Donation receipt</div>
+                        <div class="p">No. <?php echo $h($d['donationid']); ?></div>
+                        <div class="r"><?php echo date('d M Y, g:i a', $when); ?></div>
+                        <div class="r">Financial year <?php echo $h($fy); ?></div>
+                    </div>
+                    <div class="qr" id="qr" title="Scan to check this receipt" data-url="<?php echo $h($verifyUrl); ?>"></div>
+                </header>
+
+                <div class="grid2">
+                    <div class="box">
+                        <div class="k">Received from</div>
+                        <div class="n"><?php echo $h($d['fullname'] ?: '—'); ?></div>
+                        <div class="l">
+                            <?php if (!empty($d['postaladdress'])): ?><?php echo nl2br($h($d['postaladdress'])); ?><br><?php endif; ?>
+                            <?php if ($maskedId !== ''): ?><?php echo $h(strtoupper($idType)); ?>: <?php echo $h($maskedId); ?><br><?php endif; ?>
+                            <?php echo $h($d['tel']); ?><?php echo !empty($d['email']) ? ' · ' . $h($d['email']) : ''; ?>
                         </div>
                     </div>
-                    <script>
-                        window.onload = function() {
-                            var myModal = new bootstrap.Modal(document.getElementById('myModal'), {
-                                backdrop: 'static',
-                                keyboard: false
-                            });
-                            myModal.show();
-                        };
-                    </script>
-                <?php endif; ?>
-            <?php }
-        } else { ?>
-            <!-- Onboarding not initiated -->
-            <div class="modal fade" id="myModal" tabindex="-1" aria-labelledby="exampleModalLabel" aria-hidden="true">
-                <div class="modal-dialog modal-dialog-centered">
-                    <div class="modal-content">
-                        <div class="modal-header">
-                            <h5 class="modal-title" id="exampleModalLabel">Access Denied</h5>
-                            <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
-                        </div>
-                        <div class="modal-body">
-                            <?php
-                            if (empty($searchField)) {
-                                $error_message = "No donation ID entered.";
-                            } else {
-                                if (pg_num_rows($result) == 0) {
-                                    $error_message = "No record found for the entered donation ID";
-                                }
-                            }
-                            if (isset($error_message)) {
-                                echo $error_message;
-                            } ?>
+                    <div class="box">
+                        <div class="k">Payment</div>
+                        <div class="kv">
+                            <span>Transaction ID</span><span><?php echo $h($d['transactionid'] ?: '—'); ?></span>
+                            <span>Mode of payment</span><span>Online</span>
+                            <?php if (!empty($d['bank_receipt_date'])): ?><span>Received in bank</span><span><?php echo date('d M Y', strtotime($d['bank_receipt_date'])); ?></span><?php endif; ?>
+                            <span>Currency</span><span><?php echo $h($cur); ?></span>
                         </div>
                     </div>
                 </div>
-            </div>
-        <?php } ?>
 
-        <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.2.3/dist/js/bootstrap.bundle.min.js" integrity="sha384-kenU1KFdBIe4zVF0s0G1M5b4hcpxyD9F7jL+jjXkk+Q2h455rYXK/7HAuoJl+0I4" crossorigin="anonymous"></script>
+                <div class="amount">
+                    <div>
+                        <div class="k">Amount donated</div>
+                        <div class="v"><?php echo $h($sym) . number_format($amount, 2); ?></div>
+                        <?php if ($cur === 'INR'): ?><div class="w"><?php echo $h(inv_amount_in_words($amount)); ?></div><?php endif; ?>
+                    </div>
+                    <div class="c">Donation · <?php echo $h($fy); ?></div>
+                </div>
+
+                <?php if ($eligible): ?>
+                    <div class="tax ok"><i class="bi bi-patch-check"></i><div>Donations to Rina Shiksha Sahayak Foundation are eligible for tax benefits under <b>Section 80G(5)(vi)</b> of the Income Tax Act, 1961.</div></div>
+                <?php else: ?>
+                    <div class="tax no"><i class="bi bi-exclamation-circle"></i><div><b>Not eligible for 80G.</b> PAN was not provided, so as per Income Tax rules this donation cannot be used to claim the 50% exemption under Section 80G of the Income Tax Act, 1961.</div></div>
+                <?php endif; ?>
+
+                <div class="thanks">Thank you for supporting our work. Your generosity helps children learn and grow.</div>
+
+                <div class="regs">
+                    <span>CIN <b>U80101WB2020NPL237900</b></span>
+                    <span>PAN <b>AAKCR2540K</b></span>
+                    <span>Section 12A Reg. No. <b>AAKCR2540KE20214</b> dated 31-05-2021</span>
+                    <span>TAN <b>CALR17955A</b></span>
+                    <span>Section 80G Reg. No. <b>AAKCR2540KF20214</b> dated 31-05-2021</span>
+                </div>
+
+                <footer class="ft">
+                    <div>This is a computer-generated receipt and does not require a signature.<br>Scan the QR code to check it on login.rssi.in.</div>
+                    <div class="r">Generated on <?php echo date('d M Y, g:i a'); ?><br>info@rssi.in · www.rssi.in</div>
+                </footer>
+            </article>
+        <?php endif; ?>
+    </div>
+
+    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.2.3/dist/js/bootstrap.bundle.min.js" integrity="sha384-kenU1KFdBIe4zVF0s0G1M5b4hcpxyD9F7jL+jjXkk+Q2h455rYXK/7HAuoJl+0I4" crossorigin="anonymous"></script>
+    <?php if ($state === 'ok'): ?>
+        <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcode-generator/1.4.4/qrcode.min.js"></script>
         <script>
-            window.onload = function() {
-                var myModal = new bootstrap.Modal(document.getElementById('myModal'), {
-                    backdrop: 'static',
-                    keyboard: false
+            (function () {
+                // QR that opens this receipt, for checking it is genuine
+                const box = document.getElementById('qr');
+                if (box && window.qrcode) {
+                    const q = qrcode(0, 'M');
+                    q.addData(box.dataset.url);
+                    q.make();
+                    box.innerHTML = q.createImgTag(4, 0, 'Scan to check this receipt');
+                }
+                // keep the printed receipt on one A4 page
+                const sheet = document.getElementById('sheet');
+                window.addEventListener('beforeprint', () => {
+                    sheet.style.width = '702px';
+                    const z = Math.min(1, (1032 * 0.95) / sheet.offsetHeight);
+                    if (z < 1) { sheet.style.width = (702 / z) + 'px'; sheet.style.zoom = z.toFixed(4); }
                 });
-                myModal.show();
-            };
+                window.addEventListener('afterprint', () => { sheet.style.width = ''; sheet.style.zoom = ''; });
+            })();
         </script>
-
+    <?php endif; ?>
 </body>
 
 </html>
