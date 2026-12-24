@@ -89,14 +89,18 @@ function buildRedirectUrl($params)
 }
 
 // Sanitize inputs
-$studentId = pg_escape_string($con, $_POST['student_id']);
-$month = pg_escape_string($con, $_POST['month']);
-$year = pg_escape_string($con, $_POST['year']);
+// Values go to the database as query parameters, so they are used as typed
+$studentId = (string)($_POST['student_id'] ?? '');
+$month = (string)($_POST['month'] ?? '');
+$year = (string)($_POST['year'] ?? '');
 $paymentDate = !empty($_POST['payment_date']) ? $_POST['payment_date'] : date('Y-m-d');
-$collectedBy = pg_escape_string($con, $_POST['collected_by']);
-$notes = !empty($_POST['notes']) ? pg_escape_string($con, $_POST['notes']) : null;
+$collectedBy = (string)($_POST['collected_by'] ?? '');
+$notes = !empty($_POST['notes']) ? trim((string)$_POST['notes']) : null;
+// Only an Admin may record a payment in someone else's name
+if (($role ?? '') !== 'Admin' || $collectedBy === '') {
+    $collectedBy = (string)$associatenumber;
+}
 
-// Get payment data - now handling multiple methods per category
 $paymentAmounts = $_POST['payment_amounts'] ?? [];
 $paymentMethods = $_POST['payment_methods'] ?? [];
 $referenceNumbers = $_POST['reference_numbers'] ?? [];
@@ -113,6 +117,28 @@ if (!DateTime::createFromFormat('Y-m-d', $paymentDate)) {
 }
 
 // Validate at least one payment amount > 0
+if ($paymentDate > date('Y-m-d')) {
+    http_response_code(400);
+    echo json_encode([
+        'success' => false,
+        'message' => 'Payment date cannot be in the future',
+        'redirect' => buildRedirectUrl($redirectParams)
+    ]);
+    exit;
+}
+
+// The month must be open for collection (no record = locked)
+$lockRow = pg_fetch_assoc(pg_query_params($con, "SELECT is_locked FROM fee_collection_lock WHERE month = $1 AND year = $2", [$month, $year]));
+if (!$lockRow || $lockRow['is_locked'] === 't') {
+    http_response_code(403);
+    echo json_encode([
+        'success' => false,
+        'message' => "Fee collection is locked for $month $year",
+        'redirect' => buildRedirectUrl($redirectParams)
+    ]);
+    exit;
+}
+
 $hasPayment = false;
 foreach ($paymentAmounts as $amount) {
     if ((float)$amount > 0) {

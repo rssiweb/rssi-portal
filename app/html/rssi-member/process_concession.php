@@ -88,28 +88,55 @@ function buildRedirectUrl($params)
     return 'fee_collection.php?' . implode('&', $queryParts);
 }
 
-// Input validation
-$requiredFields = ['student_id', 'concession_category', 'reason', 'effective_from', 'category_ids', 'concession_amounts'];
-foreach ($requiredFields as $field) {
-    if (empty($_POST[$field])) {
-        http_response_code(400);
-        echo json_encode([
-            'success' => false,
-            'message' => "Missing required field: $field",
-            'redirect' => buildRedirectUrl($redirectParams)
-        ]);
-        exit;
-    }
+// One student (student_id) or many (concession_students[]) – each gets its own entries
+$concStudents = [];
+if (!empty($_POST['concession_students']) && is_array($_POST['concession_students'])) {
+    $concStudents = array_values(array_unique(array_filter(array_map('strval', $_POST['concession_students']), fn($v) => $v !== '')));
+} elseif (!empty($_POST['student_id'])) {
+    $concStudents = [(string)$_POST['student_id']];
 }
 
-// Extract and sanitize inputs
-$studentId = pg_escape_string($con, $_POST['student_id']);
-$concession_category = pg_escape_string($con, $_POST['concession_category']);
-$reason = pg_escape_string($con, $_POST['reason']);
+// Input validation
+$requiredFields = ['concession_category', 'reason', 'effective_from', 'category_ids', 'concession_amounts'];
+$missing = empty($concStudents) ? 'student' : null;
+foreach ($requiredFields as $field) {
+    if (!$missing && empty($_POST[$field])) $missing = $field;
+}
+if ($missing) {
+    http_response_code(400);
+    echo json_encode([
+        'success' => false,
+        'message' => "Missing required field: $missing",
+        'redirect' => buildRedirectUrl($redirectParams)
+    ]);
+    exit;
+}
+
+// Values go to the database as query parameters, so they are used as typed
+$concession_category = (string)$_POST['concession_category'];
+$reason = trim((string)$_POST['reason']);
 $effectiveFrom = $_POST['effective_from'];
 $effectiveUntil = !empty($_POST['effective_until']) ? $_POST['effective_until'] : null;
-$categoryIds = $_POST['category_ids'];
-$concessionAmounts = $_POST['concession_amounts'];
+$categoryIds = (array)$_POST['category_ids'];
+$concessionAmounts = (array)$_POST['concession_amounts'];
+$studentId = count($concStudents) === 1 ? $concStudents[0] : 'bulk';
+
+// Every student must exist
+$known = pg_fetch_all_columns(pg_query_params(
+    $con,
+    "SELECT student_id FROM rssimyprofile_student WHERE student_id = ANY($1::text[])",
+    ['{' . implode(',', array_map(fn($v) => '"' . str_replace(['\\', '"'], ['\\\\', '\\"'], $v) . '"', $concStudents)) . '}']
+)) ?: [];
+$unknown = array_diff($concStudents, $known);
+if ($unknown) {
+    http_response_code(400);
+    echo json_encode([
+        'success' => false,
+        'message' => 'Unknown student: ' . implode(', ', $unknown),
+        'redirect' => buildRedirectUrl($redirectParams)
+    ]);
+    exit;
+}
 
 // Validate date formats
 if (!DateTime::createFromFormat('Y-m-d', $effectiveFrom)) {
@@ -169,13 +196,13 @@ try {
         throw new Exception("Failed to prepare statement");
     }
 
-    // Process each category concession
-    foreach ($categoryIds as $index => $categoryId) {
+    // Process each category concession, for every student
+    foreach ($concStudents as $oneStudent) foreach ($categoryIds as $index => $categoryId) {
         $amount = (float)($concessionAmounts[$index] ?? 0);
         if ($amount <= 0) continue;
 
         $params = [
-            $studentId,
+            $oneStudent,
             $categoryId,
             $amount,
             $reason,
@@ -188,7 +215,7 @@ try {
 
         $result = pg_execute($con, "insert_concession", $params);
         if (!$result) {
-            throw new Exception("Failed to insert concession for category $categoryId");
+            throw new Exception("Failed to insert concession for $oneStudent, category $categoryId");
         }
         $insertedCount++;
     }
@@ -202,12 +229,15 @@ try {
     }
 
     // Store success message
-    $_SESSION['success_message'] = "Concession added successfully";
+    $_SESSION['success_message'] = count($concStudents) > 1
+        ? "Concession added for " . count($concStudents) . " students"
+        : "Concession added successfully";
 
     // Return success response with redirect URL
     echo json_encode([
         'success' => true,
         'message' => 'Concession processed successfully',
+        'students' => count($concStudents),
         'redirect' => buildRedirectUrl($redirectParams)
     ]);
 } catch (Exception $e) {

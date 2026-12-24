@@ -25,8 +25,8 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
                     exit;
                 }
 
-                // Check if user is Admin
-                if ($role !== 'Admin') {
+                // Check if user is Admin or Offline Manager
+                if ($role !== 'Admin' && $role !== 'Offline Manager') {
                     $_SESSION['error_message'] = "You do not have access privileges to create a poll.";
                     header("Location: polls.php");
                     exit;
@@ -99,7 +99,7 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
 
 // Get current view
 $action = $_GET['action'] ?? '';
-if ($action === 'create' && $role !== 'Admin') {
+if ($action === 'create' && $role !== 'Admin' && $role !== 'Offline Manager') {
     echo "<script>
         alert('You do not have permission to create a poll.');
         window.location.href = 'polls.php';
@@ -118,7 +118,7 @@ $user = get_user_id();
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <?php include 'includes/meta.php' ?>
-    
+
     <!-- Favicons -->
     <link href="../img/favicon.ico" rel="icon">
     <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
@@ -417,7 +417,7 @@ $user = get_user_id();
                                     <!-- Main Polls Listing -->
                                     <div class="d-flex justify-content-between align-items-center mb-4">
                                         <div></div> <!-- Empty left side to preserve spacing -->
-                                        <?php if ($role == 'Admin'): ?>
+                                        <?php if (in_array($role, ['Admin', 'Offline Manager'], true)): ?>
                                             <a href="polls.php?action=create" class="btn btn-outline-primary">
                                                 <i class="bi bi-plus-circle"></i> Create New Poll
                                             </a>

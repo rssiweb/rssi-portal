@@ -366,5 +366,45 @@ function pt_sources()
                         WHERE hc.teacher_id = $1 AND hc.status <> 'Submitted'",
             'open'  => fn($r) => ['url' => 'holistic_card_edit.php?id=' . (int)$r['id']],
         ],
+
+        /* ---------------- Interviews I have to take: assigned in applicant_profile.php to me, or to my role ----------------
+           signup.tech_interviewer / hr_interviewer hold an associate number or 'role:<Role>' (migrations/interviewer_assignment.sql).
+           Interviews nobody was assigned to go to Admin. The item goes away once the assessment is submitted, or the applicant is marked no-show / cancelled. */
+        'tech_interview' => [
+            'label' => 'Technical interviews to take',
+            'icon'  => 'bi-clipboard-check',
+            'page'  => 'technical_interview.php',
+            'assigned' => true,
+            'sql'   => "SELECT s.application_number AS id, s.applicant_name || ' (' || s.application_number || ')' AS title,
+                            'Technical interview · ' || TO_CHAR(s.tech_interview_schedule::timestamp, 'DD Mon, HH12:MI AM')
+                              || CASE WHEN s.tech_interviewer LIKE 'role:%' THEN ' · for ' || SUBSTRING(s.tech_interviewer FROM 6) WHEN COALESCE(s.tech_interviewer, '') = '' THEN ' · not assigned' ELSE '' END AS subtitle,
+                            s.tech_interview_schedule::timestamp AS created_at
+                        FROM signup s
+                        JOIN rssimyaccount_members me ON me.associatenumber = $1
+                        WHERE s.application_status = 'Technical Interview Scheduled' AND s.tech_interview_schedule IS NOT NULL AND COALESCE(s.is_active, true)
+                          AND (s.tech_interviewer = me.associatenumber OR s.tech_interviewer = 'role:' || me.role
+                               OR (COALESCE(s.tech_interviewer, '') = '' AND me.role = 'Admin'))   -- not assigned: Admin
+                          AND NOT EXISTS (SELECT 1 FROM interview i WHERE i.application_number = s.application_number)",
+            'open'  => fn($r) => ['url' => 'technical_interview.php?applicationNumber_verify=' . rawurlencode($r['id'])],
+        ],
+        'hr_interview' => [
+            'label' => 'HR interviews to take',
+            'icon'  => 'bi-people',
+            'page'  => 'hr_interview.php',
+            'assigned' => true,
+            'sql'   => "SELECT s.application_number AS id, s.applicant_name || ' (' || s.application_number || ')' AS title,
+                            CASE WHEN s.application_status = 'On Hold' THEN 'HR interview · on hold' ELSE 'HR interview · ' || TO_CHAR(s.hr_interview_schedule::timestamp, 'DD Mon, HH12:MI AM') END
+                              || CASE WHEN s.hr_interviewer LIKE 'role:%' THEN ' · for ' || SUBSTRING(s.hr_interviewer FROM 6) WHEN COALESCE(s.hr_interviewer, '') = '' THEN ' · not assigned' ELSE '' END AS subtitle,
+                            s.hr_interview_schedule::timestamp AS created_at
+                        FROM signup s
+                        JOIN rssimyaccount_members me ON me.associatenumber = $1
+                        WHERE s.application_status IN ('HR Interview Scheduled', 'On Hold') AND s.hr_interview_schedule IS NOT NULL
+                          AND COALESCE(s.is_active, true)
+                          AND (s.hr_interviewer = me.associatenumber OR s.hr_interviewer = 'role:' || me.role
+                               OR (COALESCE(s.hr_interviewer, '') = '' AND me.role = 'Admin'))   -- not assigned: Admin
+                          AND NOT EXISTS (SELECT 1 FROM hr_interview h WHERE h.application_number = s.application_number
+                                          AND COALESCE(h.hr_interview_status, '') <> 'On Hold')",
+            'open'  => fn($r) => ['url' => 'hr_interview.php?applicationNumber_verify=' . rawurlencode($r['id'])],
+        ],
     ];
 }
