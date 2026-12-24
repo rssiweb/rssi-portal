@@ -258,6 +258,10 @@ $mask = fn($n) => $n ? '•••• ' . substr(preg_replace('/\s+/', '', $n), -
         .drop { border: 1.5px dashed #c5d0de; border-radius: 12px; background: var(--soft); text-align: center; padding: 18px; cursor: pointer; transition: all .15s; }
         .drop:hover, .drop.drag { border-color: var(--brand); background: var(--brand-soft); }
         .drop i { font-size: 1.6rem; color: var(--brand); }
+        .rb-phone { display: flex; gap: 10px; align-items: center; border: 1px solid var(--line, #e3e8ef); border-radius: 12px; padding: 10px 14px; font-size: .88rem; background: #fff; }
+        .rb-phone > i { font-size: 1.3rem; color: var(--brand); }
+        .rb-phone .pl-btn { margin-left: auto; }
+        .pl-on-phone .rb-phone { display: none !important; }
         .drop b { display: block; margin-top: 4px; }
         .drop span { font-size: .82rem; color: var(--sub); }
         .drop.sm { padding: 10px; text-align: left; display: flex; align-items: center; gap: 10px; }
@@ -365,6 +369,11 @@ $mask = fn($n) => $n ? '•••• ' . substr(preg_replace('/\s+/', '', $n), -
                                     <span>Each file becomes a bill. Photos or PDFs, up to <?php echo (int)$CFG['max_file_mb']; ?> MB each.</span>
                                     <input type="file" id="bulkInput" accept="image/*,application/pdf" multiple hidden>
                                 </div>
+                                <div class="rb-phone mb-3">
+                                    <i class="bi bi-phone"></i>
+                                    <span>Bills on paper? <b>Photograph them with your phone</b> – scan a QR code and each photo appears here as a bill.</span>
+                                    <button type="button" class="btn btn-outline-primary btn-sm pl-btn" data-slot="bill"><i class="bi bi-qr-code"></i> Use phone</button>
+                                </div>
                                 <div id="bills"></div>
                                 <button type="button" class="add-bill" id="addBill"><i class="bi bi-plus-lg"></i> Add a bill</button>
                             </div>
@@ -459,7 +468,14 @@ $mask = fn($n) => $n ? '•••• ' . substr(preg_replace('/\s+/', '', $n), -
             'today' => date('Y-m-d'), 'hasBank' => (bool)$bank,
         ]); ?>;
     </script>
-    <script src="reimbursement.js?v=1.0.0"></script>
+    <script src="reimbursement.js?v=1.1.0"></script>
+    <script src="../assets_new/js/phone-link.js?v=1.0.0"></script>
+    <script>
+        PhoneLink.init({
+            purpose: 'reimbursement',
+            slots: { bill: { label: 'Bill', multi: true, button: false, intro: 'Take one photo per bill on the phone. Each one is added here as a new bill and read automatically.', onFile: (file) => window.RBAddFiles && window.RBAddFiles([file]) } },
+        });
+    </script>
 </body>
 
 </html>

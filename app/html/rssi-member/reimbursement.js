@@ -155,7 +155,7 @@
             const r = await fetch('reimbursement_ocr.php', { method: 'POST', body: fd });
             const j = await r.json().catch(() => ({}));
             if (!bills.includes(b)) return;
-            if (!j.success) { status(b, 'warn', `<i class="bi bi-info-circle"></i> ${esc(j.message || 'Could not read the bill.')} Please type the details.`); return; }
+            if (!j.success) { const m = j.message || 'Could not read the bill.'; status(b, 'warn', `<i class="bi bi-info-circle"></i> ${esc(m)}${/type the details/i.test(m) ? '' : ' Please type the details.'}`); return; }
             const x = j.fields;
             b.ocr = { amount: x.amount || null, bill_no: x.bill_no || '', bill_date: x.bill_date || '', vendor: x.vendor || '' };
             if (!x.is_bill) { status(b, 'warn', '<i class="bi bi-exclamation-triangle"></i> This file doesn\'t look like a bill or receipt. Please check that you attached the right file.'); return; }
@@ -335,6 +335,8 @@
     ['dragleave', 'drop'].forEach((ev) => bulk.addEventListener(ev, () => bulk.classList.remove('drag')));
     bulk.addEventListener('drop', (e) => { e.preventDefault(); bulkAdd(e.dataTransfer.files); });
     $('addBill').addEventListener('click', () => addBill([], true));
+    // bills photographed on the phone (QR code, see phone-link.js) arrive here one by one: each becomes a bill
+    window.RBAddFiles = (files) => { if (!$('claimForm').querySelector('fieldset').disabled) bulkAdd(files); };
     window.addEventListener('beforeunload', (e) => { if (!submitted && bills.some((b) => b.files.length || field(b, 'amount').value)) { e.preventDefault(); e.returnValue = ''; } });
 
     if (!$('claimForm').querySelector('fieldset').disabled) addBill([]);
