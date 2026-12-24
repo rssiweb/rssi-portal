@@ -1,9 +1,7 @@
 <?php
 require_once __DIR__ . "/../../bootstrap.php";
-
 include("../../util/login_util.php");
 include("../../util/drive.php");
-
 
 if (!isLoggedIn("aid")) {
     $_SESSION["login_redirect"] = $_SERVER["PHP_SELF"];
@@ -11,574 +9,243 @@ if (!isLoggedIn("aid")) {
     header("Location: index.php");
     exit;
 }
-
 validation();
-
 date_default_timezone_set('Asia/Kolkata');
 
-// Get current date for academic year calculation
-$current_date = date('Y-m-d');
-$current_year = date('Y');
-$current_month = date('m');
+$h = fn($v) => htmlspecialchars((string)($v ?? ''), ENT_QUOTES, 'UTF-8');
+$plain = fn($v) => html_entity_decode((string)($v ?? ''), ENT_QUOTES, 'UTF-8');
+$canAdd = ($role == 'Admin' || $role == 'Offline Manager');
+$canEdit = ($role == 'Admin');
+$CATEGORIES = ['Internal', 'Public', 'News & Press Releases'];
+$NOTICE_FOLDER = '1LPHtex89XQK_HPmMsbthQyQXlLmyQuJ0';
 
-// Calculate academic year
-if ($current_month >= 4) {
-    // April or later - current academic year is current year to next year
-    $current_academic_year_start = $current_year;
-    $current_academic_year_end = $current_year + 1;
-    $current_academic_year = $current_academic_year_start . '-' . $current_academic_year_end;
-} else {
-    // January-March - current academic year is previous year to current year
-    $current_academic_year_start = $current_year - 1;
-    $current_academic_year_end = $current_year;
-    $current_academic_year = $current_academic_year_start . '-' . $current_academic_year_end;
-}
-
-// Generate academic year options for filter (current + last 3)
+$curStart = (int)date('Y') - ((int)date('n') < 4 ? 1 : 0);
+$current_academic_year = $curStart . '-' . ($curStart + 1);
 $academic_year_options = [];
-for ($i = 0; $i < 4; $i++) {
-    $year = $current_academic_year_start - $i;
-    $academic_year_options[] = $year . '-' . ($year + 1);
-}
+for ($i = 0; $i < 4; $i++) $academic_year_options[] = ($curStart - $i) . '-' . ($curStart - $i + 1);
 
-// Handle form submission for Admin
-if ($role == 'Admin' || $role == 'Offline Manager') {
-    if ($_POST) {
-
-        $refnumber = $_POST['refnumber'];
-        $category = $_POST['category'];
-        $noticesub = $_POST['noticesub'];
-        $noticebody = htmlspecialchars($_POST['noticebody'], ENT_QUOTES, 'UTF-8');
-        $now = date('Y-m-d H:i:s');
-
-        // Insert notice first to generate auto-increment noticeid
-        $insert_query = "INSERT INTO notice
-                         (refnumber, date, subject, issuedby, category, noticebody)
-                         VALUES ($1, $2, $3, $4, $5, $6)
-                         RETURNING noticeid";
-
-        $result = pg_query_params($con, $insert_query, [
-            $refnumber,
-            $now,
-            $noticesub,
-            $associatenumber,
-            $category,
-            $noticebody
-        ]);
-
-        if ($result && pg_num_rows($result) > 0) {
-
-            // Get the auto-generated notice ID
-            $noticeid = pg_fetch_result($result, 0, 'noticeid');
-
-            // Check if using URL instead of file upload
-            $doclink = null;
-
-            if (isset($_POST['use_url']) && !empty($_POST['notice_url'])) {
-
-                // Use URL provided
-                $doclink = $_POST['notice_url'];
-            } elseif (!empty($_FILES['notice']['name']) && $_FILES['notice']['error'] === UPLOAD_ERR_OK) {
-
-                // Upload file using generated notice ID
-                $notice = $_FILES['notice'];
-                $filename = $noticeid . "_notice_" . time();
-
-                $parent = '1LPHtex89XQK_HPmMsbthQyQXlLmyQuJ0';
-                $doclink = uploadeToDrive($notice, $parent, $filename);
-            }
-
-            // Update document URL if available
-            if ($doclink !== null) {
-
-                $update_query = "UPDATE notice SET url = $1 WHERE noticeid = $2";
-
-                $update_result = pg_query_params($con, $update_query, [
-                    $doclink,
-                    $noticeid
-                ]);
-
-                if (!$update_result) {
-                    error_log("Notice document URL update failed for notice ID: " . $noticeid);
-                }
-            }
-
-            $cmdtuples = 1;
-        } else {
-
-            $cmdtuples = 0;
-            error_log("Notice insertion failed: " . pg_last_error($con));
-        }
-    }
-}
-
-// Handle search/filter
-$search_filter = '';
-$academic_year_filter = '';
-
-// Get filter parameters
-$search_term = isset($_GET['search']) ? pg_escape_string($con, $_GET['search']) : '';
-$selected_academic_year = isset($_GET['academic_year']) ? $_GET['academic_year'] : $current_academic_year;
-
-// Build academic year filter
-if ($selected_academic_year) {
-    // Parse academic year (e.g., "2023-2024")
-    $years = explode('-', $selected_academic_year);
-    if (count($years) == 2) {
-        $start_year = $years[0];
-        $end_year = $years[1];
-        // Academic year runs from April 1 to March 31
-        $start_date = $start_year . '-04-01 00:00:00';
-        $end_date = $end_year . '-03-31 23:59:59';
-        $academic_year_filter = "AND date >= '$start_date' AND date <= '$end_date'";
-    }
-}
-
-// Build search filter
-if ($search_term) {
-    $search_filter = "AND (
-        noticeid ILIKE '%$search_term%' 
-        OR refnumber ILIKE '%$search_term%' 
-        OR category ILIKE '%$search_term%'
-        OR subject ILIKE '%$search_term%'
-        OR noticebody ILIKE '%$search_term%'
-    )";
-}
-
-// Build the query
-$query = "SELECT notice.*, rssimyaccount_members.fullname AS issuedby_name
-          FROM notice
-          LEFT JOIN rssimyaccount_members
-          ON notice.issuedby = rssimyaccount_members.associatenumber
-          WHERE 1=1 $academic_year_filter $search_filter
-          ORDER BY notice.date DESC";
-$result = pg_query($con, $query);
-
-if (!$result) {
-    echo "An error occurred.\n";
+function ams_back($msg, $ok = true)
+{
+    $_SESSION['ams_flash'] = [$ok, $msg];
+    $qs = $_SERVER['QUERY_STRING'] ?? '';
+    header('Location: ams.php' . ($qs ? '?' . $qs : ''));
     exit;
 }
 
-$resultArr = pg_fetch_all($result);
-?>
+/* ------------------------------------------------------------ actions */
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    $p = fn($k) => trim((string)($_POST[$k] ?? ''));
 
+    if (($_POST['form-type'] ?? '') === 'noticebodyedit') {
+        if (!$canEdit) ams_back('Only an Admin can edit notices.', false);
+        $r = pg_query_params($con, "UPDATE notice SET noticebody = $1 WHERE noticeid::text = $2", [htmlspecialchars($p('noticebody'), ENT_QUOTES, 'UTF-8'), $p('noticeid')]);
+        ams_back($r && pg_affected_rows($r) ? 'Notice ' . $p('noticeid') . ' updated.' : 'Could not update the notice.', $r && pg_affected_rows($r));
+    }
+
+    if (($_POST['form-type'] ?? '') === 'addnotice') {
+        if (!$canAdd) ams_back('Only Admins and Offline Managers can add notices.', false);
+        if ($p('refnumber') === '' || $p('noticesub') === '' || !in_array($p('category'), $CATEGORIES, true)) ams_back('Reference number, category and subject are required.', false);
+        $useUrl = !empty($_POST['use_url']);
+        $url = $p('notice_url');
+        if ($useUrl && !preg_match('#^https?://#i', $url)) ams_back('Please give a full link starting with https://', false);
+        if (!$useUrl && (empty($_FILES['notice']['name']) || $_FILES['notice']['error'] !== UPLOAD_ERR_OK)) ams_back('Please attach the notice file, or switch to a link.', false);
+
+        $r = pg_query_params($con, "INSERT INTO notice (refnumber, date, subject, issuedby, category, noticebody) VALUES ($1, $2, $3, $4, $5, $6) RETURNING noticeid",
+            [$p('refnumber'), date('Y-m-d H:i:s'), $p('noticesub'), $associatenumber, $p('category'), htmlspecialchars($p('noticebody'), ENT_QUOTES, 'UTF-8')]);
+        if (!$r || !pg_num_rows($r)) { error_log('Notice insertion failed: ' . pg_last_error($con)); ams_back('Could not save the notice.', false); }
+        $id = pg_fetch_result($r, 0, 0);
+        $link = $useUrl ? $url : uploadeToDrive($_FILES['notice'], $NOTICE_FOLDER, $id . '_notice_' . time());
+        if ($link) pg_query_params($con, "UPDATE notice SET url = $1 WHERE noticeid = $2", [$link, $id]);
+        else error_log("Notice document upload failed for notice ID: $id");
+        ams_back("Notice $id published" . ($link ? '.' : ', but the document could not be attached.'), (bool)$link);
+    }
+    ams_back('Nothing to do.', false);
+}
+$flash = $_SESSION['ams_flash'] ?? null;
+unset($_SESSION['ams_flash']);
+
+/* ------------------------------------------------------------ list */
+$search = trim((string)($_GET['search'] ?? ''));
+$fcat = in_array($_GET['category'] ?? '', $CATEGORIES, true) ? $_GET['category'] : '';
+$selected_academic_year = in_array($_GET['academic_year'] ?? '', $academic_year_options, true) ? $_GET['academic_year'] : $current_academic_year;
+[$ys, $ye] = explode('-', $selected_academic_year);
+$params = ["$ys-04-01 00:00:00", "$ye-03-31 23:59:59"];
+$where = 'n.date >= $1 AND n.date <= $2';
+if ($fcat !== '') { $params[] = $fcat; $where .= ' AND n.category = $' . count($params); }
+if ($search !== '') {
+    $params[] = '%' . $search . '%';
+    $k = '$' . count($params);
+    $where .= " AND (n.noticeid::text ILIKE $k OR n.refnumber ILIKE $k OR n.category ILIKE $k OR n.subject ILIKE $k OR n.noticebody ILIKE $k)";
+}
+$r = pg_query_params($con, "SELECT n.*, m.fullname AS issuedby_name FROM notice n LEFT JOIN rssimyaccount_members m ON n.issuedby = m.associatenumber WHERE $where ORDER BY n.date DESC", $params);
+$rows = $r ? (pg_fetch_all($r) ?: []) : [];
+$byCat = array_count_values(array_column($rows, 'category'));
+?>
 <!doctype html>
 <html lang="en">
 
 <head>
-    <!-- Google tag (gtag.js) -->
-    <script async src="https://www.googletagmanager.com/gtag/js?id=AW-11316670180"></script>
-    <script>
-        window.dataLayer = window.dataLayer || [];
-
-        function gtag() {
-            dataLayer.push(arguments);
-        }
-        gtag('js', new Date());
-
-        gtag('config', 'AW-11316670180');
-    </script>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <?php include 'includes/meta.php' ?>
-
-
-
-    <!-- Favicons -->
     <link href="../img/favicon.ico" rel="icon">
-    <!-- Vendor CSS Files -->
     <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.2.3/dist/css/bootstrap.min.css" rel="stylesheet" integrity="sha384-rbsA2VBKQhggwzxH7pPCaAqO46MgnOM80zW1RWuH61DGLwZJEdK2Kadq2F9CUG65" crossorigin="anonymous">
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css">
-
-    <!-- Template Main CSS File -->
     <link href="../assets_new/css/style.css?v=1.1.0" rel="stylesheet">
-
     <script src="https://cdn.jsdelivr.net/gh/manucaralmo/GlowCookies@3.0.1/src/glowCookies.min.js"></script>
-    <!-- Glow Cookies v3.0.1 -->
     <script>
-        glowCookies.start('en', {
-            analytics: 'G-S25QWTFJ2S',
-            //facebookPixel: '',
-            policyLink: 'https://www.rssi.in/disclaimer'
-        });
+        glowCookies.start('en', { analytics: 'G-S25QWTFJ2S', policyLink: 'https://www.rssi.in/disclaimer' });
     </script>
-
+    <link href="../assets_new/css/rssi-modern.css?v=1.0.0" rel="stylesheet">
     <style>
-        .x-btn:focus,
-        .button:focus,
-        [type="submit"]:focus {
-            outline: none;
-        }
-
-        #passwordHelpBlock {
-            display: block;
-        }
-
-        .input-help {
-            vertical-align: top;
-            display: inline-block;
-        }
-
-        .file-url-container {
-            position: relative;
-            display: inline-block;
-        }
-
-        .file-field,
-        .url-field {
-            position: relative;
-            width: 100%;
-        }
-
-        .url-field {
-            display: none;
-        }
-
-        .filter-form {
-            margin-bottom: 20px;
-            padding: 15px;
-            background-color: #f8f9fa;
-            border-radius: 5px;
-        }
-
-        .filter-row {
-            display: flex;
-            flex-wrap: wrap;
-            gap: 10px;
-            align-items: center;
-        }
-
-        .filter-group {
-            flex: 1;
-            min-width: 200px;
-        }
+        .am-bar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 12px; }
+        .am-bar .form-select, .am-bar .form-control { width: auto; }
+        .am-list { display: flex; flex-direction: column; gap: 10px; }
+        .am-item { background: #fff; border: 1px solid var(--rm-line); border-radius: var(--rm-radius); padding: 14px 18px; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px 16px; }
+        .am-item h3 { font-size: 1rem; font-weight: 650; margin: 0; }
+        .am-body { color: #374151; font-size: .9rem; white-space: pre-line; grid-column: 1 / -1; }
+        .am-body.clip { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+        .am-more { font-size: .78rem; border: 0; background: none; padding: 0; color: var(--rm-brand); justify-self: start; grid-column: 1 / -1; }
+        .am-side { display: flex; gap: 6px; align-items: flex-start; }
+        .am-icon { width: 32px; height: 31px; border: 1px solid var(--rm-line); border-radius: 8px; background: #fff; color: #5f6368; display: inline-flex; align-items: center; justify-content: center; text-decoration: none; }
+        .am-icon:hover { color: var(--rm-brand); background: var(--rm-brand-soft); }
+        .am-modal .form-label { font-size: .82rem; font-weight: 600; }
+        .am-src { display: inline-flex; background: var(--rm-soft); border-radius: 9px; padding: 3px; }
+        .am-src label { padding: 4px 12px; border-radius: 7px; font-size: .84rem; font-weight: 600; color: #5f6368; cursor: pointer; margin: 0; }
+        .am-src label:has(input:checked) { background: #fff; color: var(--rm-brand); box-shadow: 0 1px 2px rgba(15, 23, 42, .08); }
+        .am-src input { display: none; }
     </style>
-    <!-- CSS Library Files -->
-    <link rel="stylesheet" href="https://cdn.datatables.net/2.1.4/css/dataTables.bootstrap5.css">
-    <!-- JavaScript Library Files -->
-    <script src="https://code.jquery.com/jquery-3.7.1.min.js"></script>
-    <script src="https://cdn.datatables.net/2.1.4/js/dataTables.js"></script>
-    <script src="https://cdn.datatables.net/2.1.4/js/dataTables.bootstrap5.js"></script>
-
 </head>
 
-<body>
+<body class="rm">
     <?php include 'includes/header.php'; ?>
     <?php include 'inactive_session_expire_check.php'; ?>
 
     <main id="main" class="main">
-
         <div class="pagetitle">
             <h1><?php echo getPageTitle(); ?></h1>
             <?php echo generateDynamicBreadcrumb(); ?>
-        </div><!-- End Page Title -->
+        </div>
 
-        <section class="section dashboard">
-            <div class="row">
+        <section class="section">
+            <?php if ($flash): ?><div class="alert alert-<?= $flash[0] ? 'success' : 'danger' ?> alert-dismissible fade show"><i class="bi <?= $flash[0] ? 'bi-check2-circle' : 'bi-exclamation-triangle' ?>"></i> <?= $h($flash[1]) ?><button type="button" class="btn-close" data-bs-dismiss="alert"></button></div><?php endif; ?>
 
-                <!-- Reports -->
-                <div class="col-12">
-                    <div class="card">
+            <form method="GET" class="am-bar">
+                <select name="academic_year" class="form-select form-select-sm" onchange="this.form.submit()" aria-label="Academic year">
+                    <?php foreach ($academic_year_options as $y): ?><option value="<?= $y ?>" <?= $y === $selected_academic_year ? 'selected' : '' ?>><?= $y ?></option><?php endforeach; ?>
+                </select>
+                <select name="category" class="form-select form-select-sm" onchange="this.form.submit()" aria-label="Category">
+                    <option value="">All categories</option>
+                    <?php foreach ($CATEGORIES as $c): ?><option value="<?= $h($c) ?>" <?= $fcat === $c ? 'selected' : '' ?>><?= $h($c) ?></option><?php endforeach; ?>
+                </select>
+                <input type="search" name="search" class="form-control form-control-sm" style="min-width:240px" placeholder="Subject, ref. number, notice ID…" value="<?= $h($search) ?>">
+                <button class="btn btn-light btn-sm"><i class="bi bi-search"></i> Search</button>
+                <?php if ($search !== '' || $fcat !== '' || $selected_academic_year !== $current_academic_year): ?><a href="ams.php" class="btn btn-link btn-sm">Clear</a><?php endif; ?>
+                <span class="rm-meta ms-2"><?= count($rows) ?> notice<?= count($rows) === 1 ? '' : 's' ?><?php foreach ($byCat as $c => $n) echo ' · ' . $h($c) . ' ' . $n; ?></span>
+                <?php if ($canAdd): ?><button type="button" class="btn btn-primary btn-sm ms-auto" data-bs-toggle="modal" data-bs-target="#addModal"><i class="bi bi-plus-lg"></i> New notice</button><?php endif; ?>
+            </form>
 
-                        <div class="card-body">
-                            <br>
-                            <?php if (isset($noticeid) && isset($cmdtuples) && $cmdtuples == 0) { ?>
-                                <div class="alert alert-danger alert-dismissible fade show" role="alert" style="text-align: -webkit-center;">
-                                    <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button>
-                                    <i class="bi bi-exclamation-triangle"></i>
-                                    <span>ERROR: Oops, something wasn't right.</span>
+            <?php if (!$rows): ?>
+                <div class="rm-stat rm-empty"><i class="bi bi-megaphone"></i>No notices for these filters.</div>
+            <?php else: ?>
+                <div class="am-list">
+                    <?php foreach ($rows as $n):
+                        $body = trim($plain($n['noticebody'])); ?>
+                        <div class="am-item">
+                            <div>
+                                <div class="d-flex gap-2 align-items-center flex-wrap mb-1">
+                                    <span class="rm-pill <?= $n['category'] === 'Public' ? 'info' : ($n['category'] === 'Internal' ? 'muted' : 'ok') ?>"><?= $h($n['category']) ?></span>
+                                    <span class="rm-meta">#<?= $h($n['noticeid']) ?> · Ref. <?= $h($n['refnumber']) ?></span>
                                 </div>
-                            <?php } else if (isset($cmdtuples) && $cmdtuples == 1) { ?>
-                                <div class="alert alert-success alert-dismissible fade show" role="alert" style="text-align: -webkit-center;">
-                                    <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button>
-                                    <i class="bi bi-check2-circle"></i>
-                                    <span>Database has been updated successfully for notice id <?php echo @$noticeid ?>.</span>
-                                </div>
-                                <script>
-                                    if (window.history.replaceState) {
-                                        window.history.replaceState(null, null, window.location.href);
-                                    }
-                                </script>
-                            <?php } ?>
-                            <?php if ($role == 'Admin' || $role == 'Offline Manager') { ?>
-                                <form autocomplete="off" name="ams" id="ams" action="ams.php" method="POST" enctype="multipart/form-data">
-                                    <div class="form-group" style="display: inline-block;">
-                                        <div class="col2" style="display: inline-block;">
-
-                                            <span class="input-help">
-                                                <input type="text" name="refnumber" class="form-control" style="width:max-content; display:inline-block" placeholder="Ref. Number" required>
-                                                <small id="passwordHelpBlock" class="form-text text-muted">Ref. Number</small>
-                                            </span>
-
-                                            <span class="input-help">
-                                                <select name="category" class="form-select" style="width:max-content; display:inline-block" required>
-                                                    <option value="" selected hidden>Category</option>
-                                                    <option>Internal</option>
-                                                    <option>Public</option>
-                                                    <option>News & Press Releases</option>
-                                                </select>
-                                                <small id="passwordHelpBlock" class="form-text text-muted">Category</small>
-                                            </span>
-
-                                            <span class="input-help">
-                                                <input type="text" name="noticesub" class="form-control" style="width:max-content; display:inline-block" placeholder="Notice Subject" required></input>
-                                                <small id="passwordHelpBlock" class="form-text text-muted">Subject</small>
-                                            </span>
-
-                                            <span class="input-help">
-                                                <textarea type="text" name="noticebody" class="form-control" style="width:max-content; display:inline-block" placeholder="Notice Body"></textarea>
-                                                <small id="passwordHelpBlock" class="form-text text-muted">Details</small>
-                                            </span>
-
-                                            <!-- File/URL Container -->
-                                            <span class="input-help file-url-container" style="display: inline-block; width: max-content;">
-                                                <!-- File Upload Field (initially visible) -->
-                                                <span class="file-field">
-                                                    <input class="form-control" type="file" id="notice" name="notice" style="width: max-content;" required>
-                                                    <div class="form-text">Upload File</div>
-                                                </span>
-
-                                                <!-- URL Field (initially hidden) -->
-                                                <span class="url-field">
-                                                    <input type="url" name="notice_url" class="form-control" style="width: max-content;" placeholder="Enter URL (e.g., https://example.com/file.pdf)">
-                                                    <div class="form-text">Enter URL</div>
-                                                </span>
-                                            </span>
-
-                                        </div>
-                                    </div>
-
-                                    <div class="col2 left" style="display: inline-block;">
-                                        <button type="submit" name="search_by_id" class="btn btn-danger btn-sm" style="outline: none;">
-                                            <i class="bi bi-plus-lg"></i>&nbsp;&nbsp;Add</button>
-                                    </div>
-                                </form>
-                                <!-- Toggle checkbox placed after the Add button but inside the form -->
-                                <div class="form-check mb-3" style="display: inline-block; margin-left: 10px; vertical-align: middle;">
-                                    <input class="form-check-input" type="checkbox" id="useUrlToggle" name="use_url">
-                                    <label class="form-check-label" for="useUrlToggle" style="font-size: 0.9em;">
-                                        Use URL instead of file upload
-                                    </label>
-                                </div>
-
-                                <script>
-                                    document.addEventListener('DOMContentLoaded', function() {
-                                        const useUrlToggle = document.getElementById('useUrlToggle');
-                                        const fileField = document.querySelector('.file-field');
-                                        const urlField = document.querySelector('.url-field');
-                                        const fileInput = document.querySelector('input[name="notice"]');
-                                        const urlInput = document.querySelector('input[name="notice_url"]');
-
-                                        // Set file input as required initially since it's visible by default
-                                        if (fileInput) {
-                                            fileInput.setAttribute('required', 'required');
-                                        }
-                                        // Remove required from URL input initially since it's hidden
-                                        if (urlInput) {
-                                            urlInput.removeAttribute('required');
-                                        }
-
-                                        // Toggle between file upload and URL fields
-                                        if (useUrlToggle) {
-                                            useUrlToggle.addEventListener('change', function() {
-                                                if (this.checked) {
-                                                    fileField.style.display = 'none';
-                                                    urlField.style.display = 'block';
-                                                    // Make URL required, remove required from file
-                                                    if (urlInput) {
-                                                        urlInput.setAttribute('required', 'required');
-                                                    }
-                                                    if (fileInput) {
-                                                        fileInput.removeAttribute('required');
-                                                    }
-                                                } else {
-                                                    fileField.style.display = 'block';
-                                                    urlField.style.display = 'none';
-                                                    // Make file required, remove required from URL
-                                                    if (fileInput) {
-                                                        fileInput.setAttribute('required', 'required');
-                                                    }
-                                                    if (urlInput) {
-                                                        urlInput.removeAttribute('required');
-                                                    }
-                                                }
-                                            });
-                                        }
-
-                                        // Also add a small script to handle form submission to remove required validation
-                                        const form = document.getElementById('ams');
-                                        if (form) {
-                                            form.addEventListener('submit', function() {
-                                                // If URL is being used, clear the file input
-                                                if (useUrlToggle && useUrlToggle.checked) {
-                                                    fileInput.value = '';
-                                                }
-                                                // If file is being used, clear the URL input
-                                                else if (urlInput) {
-                                                    urlInput.value = '';
-                                                }
-                                            });
-                                        }
-                                    });
-                                </script>
-                            <?php } ?>
-
-                            <!-- Filters -->
-                            <form method="GET" action="" class="filter-form">
-                                <div class="filter-row">
-                                    <div class="filter-group">
-                                        <label for="academic_year" class="form-label">Academic Year</label>
-                                        <select name="academic_year" id="academic_year" class="form-select" onchange="this.form.submit()">
-                                            <?php foreach ($academic_year_options as $year_option): ?>
-                                                <option value="<?php echo $year_option; ?>" <?php echo ($selected_academic_year == $year_option) ? 'selected' : ''; ?>>
-                                                    <?php echo $year_option; ?>
-                                                </option>
-                                            <?php endforeach; ?>
-                                        </select>
-                                    </div>
-
-                                    <div class="filter-group">
-                                        <label for="search" class="form-label">Search (Category/Notice ID/Ref No/Subject)</label>
-                                        <div class="input-group">
-                                            <input type="text" name="search" id="search" class="form-control" placeholder="Search..." value="<?php echo htmlspecialchars($search_term); ?>">
-                                            <button type="submit" class="btn btn-primary">
-                                                <i class="bi bi-search"></i>
-                                            </button>
-                                            <?php if ($search_term || $selected_academic_year != $current_academic_year): ?>
-                                                <a href="ams.php" class="btn btn-secondary">
-                                                    <i class="bi bi-x-circle"></i> Clear
-                                                </a>
-                                            <?php endif; ?>
-                                        </div>
-                                    </div>
-                                </div>
-                            </form>
-
-                            <div class="table-responsive">
-                                <table class="table" id="table-id">
-                                    <thead>
-                                        <tr>
-                                            <th>Notice Id</th>
-                                            <th>Ref. Number</th>
-                                            <th>Category</th>
-                                            <th>Subject</th>
-                                            <th>Details</th>
-                                            <th>Document</th>
-                                            <th>Issued On</th>
-                                        </tr>
-                                    </thead>
-                                    <tbody>
-                                        <?php
-                                        if ($resultArr) {
-                                            foreach ($resultArr as $array) {
-                                        ?>
-                                                <tr>
-                                                    <td><?php echo htmlspecialchars($array['noticeid']); ?></td>
-                                                    <td><?php echo htmlspecialchars($array['refnumber']); ?></td>
-                                                    <td><?php echo htmlspecialchars($array['category']); ?></td>
-                                                    <td><?php echo htmlspecialchars($array['subject']); ?></td>
-                                                    <td>
-                                                        <form name="noticebody_<?php echo $array['noticeid']; ?>" action="#" method="POST" style="display: -webkit-inline-box;">
-                                                            <input type="hidden" name="form-type" value="noticebodyedit">
-                                                            <input type="hidden" name="noticeid" value="<?php echo $array['noticeid']; ?>">
-                                                            <textarea id="inp_<?php echo $array['noticeid']; ?>" name="noticebody" disabled><?php echo htmlspecialchars($array['noticebody']); ?></textarea>
-
-                                                            <?php if ($role == 'Admin') { ?>
-                                                                &nbsp;
-                                                                <button type="button" id="edit_<?php echo $array['noticeid']; ?>" style="display: -webkit-inline-box; width:fit-content; word-wrap:break-word;outline: none;background: none; padding: 0px; border: none;" title="Edit">
-                                                                    <i class="bi bi-pencil-square"></i>
-                                                                </button>&nbsp;
-                                                                <button type="submit" id="save_<?php echo $array['noticeid']; ?>" style="display: -webkit-inline-box; width:fit-content; word-wrap:break-word;outline: none;background: none; padding: 0px; border: none;" title="Save">
-                                                                    <i class="bi bi-save"></i>
-                                                                </button>
-                                                            <?php } ?>
-                                                        </form>
-                                                    </td>
-                                                    <?php if ($array['url'] == null) { ?>
-                                                        <td></td>
-                                                    <?php } else { ?>
-                                                        <td><a href="<?php echo htmlspecialchars($array['url']); ?>" target="_blank"><i class="bi bi-file-earmark-pdf" style="font-size: 16px; color:#777777" title="<?php echo htmlspecialchars($array['noticeid']); ?>"></i></a></td>
-                                                    <?php } ?>
-                                                    </td>
-                                                    <td>
-                                                        <?php echo date("d/m/Y g:i a", strtotime($array['date'])); ?>
-                                                        <span class="text-muted">by <?php echo htmlspecialchars($array['issuedby_name'] ?? $array['issuedby']); ?></span>
-                                                    </td>
-                                                </tr>
-                                            <?php }
-                                        } else { ?>
-                                            <tr>
-                                                <td colspan="7" class="text-center">No notices found for the selected filters.</td>
-                                            </tr>
-                                        <?php } ?>
-                                    </tbody>
-                                </table>
+                                <h3><?= $h($plain($n['subject'])) ?></h3>
+                                <div class="rm-meta mt-1"><?= $h(date('d M Y, g:i a', strtotime($n['date']))) ?> · <?= $h($n['issuedby_name'] ?: $n['issuedby']) ?></div>
                             </div>
+                            <div class="am-side">
+                                <?php if (!empty($n['url'])): ?><a class="am-icon" href="<?= $h($n['url']) ?>" target="_blank" rel="noopener" title="Open document"><i class="bi bi-file-earmark-text"></i></a><?php endif; ?>
+                                <?php if ($canEdit): ?><button type="button" class="am-icon js-edit" title="Edit details" data-id="<?= $h($n['noticeid']) ?>" data-subject="<?= $h($plain($n['subject'])) ?>" data-body="<?= $h($body) ?>"><i class="bi bi-pencil"></i></button><?php endif; ?>
+                            </div>
+                            <?php if ($body !== ''): ?>
+                                <div class="am-body <?= mb_strlen($body) > 260 || substr_count($body, "\n") > 2 ? 'clip' : '' ?>"><?= $h($body) ?></div>
+                                <?php if (mb_strlen($body) > 260 || substr_count($body, "\n") > 2): ?><button type="button" class="am-more">Show more</button><?php endif; ?>
+                            <?php endif; ?>
+                        </div>
+                    <?php endforeach; ?>
+                </div>
+            <?php endif; ?>
+        </section>
+    </main>
 
-                            <?php if ($resultArr) { ?>
-                                <script>
-                                    var data = <?php echo json_encode($resultArr) ?>;
-
-                                    data.forEach(item => {
-                                        const editButton = document.getElementById('edit_' + item.noticeid);
-                                        if (editButton) {
-                                            editButton.addEventListener('click', function() {
-                                                document.getElementById('inp_' + item.noticeid).disabled = false;
-                                            });
-                                        }
-                                    })
-
-                                    //For form submission - to update Remarks
-                                    const scriptURL = 'payment-api.php'
-
-                                    data.forEach(item => {
-                                        const form = document.forms['noticebody_' + item.noticeid]
-                                        if (form) {
-                                            form.addEventListener('submit', e => {
-                                                e.preventDefault()
-                                                fetch(scriptURL, {
-                                                        method: 'POST',
-                                                        body: new FormData(document.forms['noticebody_' + item.noticeid])
-                                                    })
-                                                    .then(response => alert("Notice body has been updated.") +
-                                                        location.reload())
-                                                    .catch(error => console.error('Error!', error.message))
-                                            })
-                                        }
-                                    })
-                                </script>
-                            <?php } ?>
-
+    <?php if ($canAdd): ?>
+        <div class="modal fade am-modal" id="addModal" tabindex="-1" aria-hidden="true">
+            <div class="modal-dialog modal-lg modal-dialog-centered">
+                <form method="POST" enctype="multipart/form-data" class="modal-content" autocomplete="off">
+                    <div class="modal-header"><h5 class="modal-title">New notice</h5><button type="button" class="btn-close" data-bs-dismiss="modal"></button></div>
+                    <div class="modal-body">
+                        <input type="hidden" name="form-type" value="addnotice">
+                        <div class="row g-3">
+                            <div class="col-md-4"><label class="form-label" for="refnumber">Ref. number *</label><input class="form-control" name="refnumber" id="refnumber" required></div>
+                            <div class="col-md-8"><label class="form-label" for="category">Category *</label>
+                                <select class="form-select" name="category" id="category" required><option value="">Choose…</option><?php foreach ($CATEGORIES as $c): ?><option><?= $h($c) ?></option><?php endforeach; ?></select>
+                                <div class="form-text">"Public" and "News &amp; Press Releases" may show on the website.</div>
+                            </div>
+                            <div class="col-12"><label class="form-label" for="noticesub">Subject *</label><input class="form-control" name="noticesub" id="noticesub" required maxlength="250"></div>
+                            <div class="col-12"><label class="form-label" for="noticebody">Details</label><textarea class="form-control" name="noticebody" id="noticebody" rows="4"></textarea></div>
+                            <div class="col-12">
+                                <div class="d-flex align-items-center gap-3 mb-2"><span class="form-label mb-0">Document *</span>
+                                    <div class="am-src"><label><input type="radio" name="src" value="file" checked>Upload file</label><label><input type="radio" name="src" value="url">Use a link</label></div>
+                                </div>
+                                <input class="form-control" type="file" name="notice" id="noticeFile" required>
+                                <input class="form-control d-none" type="url" name="notice_url" id="noticeUrl" placeholder="https://…">
+                                <input type="hidden" name="use_url" id="useUrl" value="">
+                            </div>
                         </div>
                     </div>
-                </div><!-- End Reports -->
+                    <div class="modal-footer"><button type="button" class="btn btn-light" data-bs-dismiss="modal">Cancel</button><button class="btn btn-primary"><i class="bi bi-send"></i> Publish</button></div>
+                </form>
             </div>
-        </section>
+        </div>
+    <?php endif; ?>
 
-    </main><!-- End #main -->
+    <?php if ($canEdit): ?>
+        <div class="modal fade am-modal" id="editModal" tabindex="-1" aria-hidden="true">
+            <div class="modal-dialog modal-dialog-centered">
+                <form method="POST" class="modal-content">
+                    <div class="modal-header"><h5 class="modal-title">Edit notice <span id="e_id"></span></h5><button type="button" class="btn-close" data-bs-dismiss="modal"></button></div>
+                    <div class="modal-body">
+                        <input type="hidden" name="form-type" value="noticebodyedit">
+                        <input type="hidden" name="noticeid" id="e_noticeid">
+                        <p class="fw-semibold mb-2" id="e_subject"></p>
+                        <label class="form-label" for="e_body">Details</label>
+                        <textarea class="form-control" name="noticebody" id="e_body" rows="6"></textarea>
+                    </div>
+                    <div class="modal-footer"><button type="button" class="btn btn-light" data-bs-dismiss="modal">Cancel</button><button class="btn btn-primary">Save</button></div>
+                </form>
+            </div>
+        </div>
+    <?php endif; ?>
 
     <a href="#" class="back-to-top d-flex align-items-center justify-content-center"><i class="bi bi-arrow-up-short"></i></a>
-
-    <!-- Vendor JS Files -->
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.2.3/dist/js/bootstrap.bundle.min.js" integrity="sha384-kenU1KFdBIe4zVF0s0G1M5b4hcpxyD9F7jL+jjXkk+Q2h455rYXK/7HAuoJl+0I4" crossorigin="anonymous"></script>
-
-    <!-- Template Main JS File -->
     <script src="../assets_new/js/main.js"></script>
-
     <script>
-        $(document).ready(function() {
-            // Check if resultArr is empty
-            <?php if (!empty($resultArr)) : ?>
-                // Initialize DataTables only if resultArr is not empty
-                $('#table-id').DataTable({
-                    // paging: false,
-                    "order": [] // Disable initial sorting
-                    // other options...
-                });
-            <?php endif; ?>
-        });
+        document.querySelectorAll('.am-more').forEach(b => b.addEventListener('click', () => {
+            const open = b.previousElementSibling.classList.toggle('clip'); b.textContent = open ? 'Show more' : 'Show less';
+        }));
+        document.querySelectorAll('[name=src]').forEach(r => r.addEventListener('change', () => {
+            const url = document.querySelector('[name=src]:checked').value === 'url';
+            const f = document.getElementById('noticeFile'), u = document.getElementById('noticeUrl');
+            f.classList.toggle('d-none', url); u.classList.toggle('d-none', !url);
+            f.required = !url; u.required = url; document.getElementById('useUrl').value = url ? '1' : '';
+            if (url) f.value = ''; else u.value = '';
+        }));
+        document.querySelectorAll('.js-edit').forEach(b => b.addEventListener('click', () => {
+            document.getElementById('e_id').textContent = '#' + b.dataset.id;
+            document.getElementById('e_noticeid').value = b.dataset.id;
+            document.getElementById('e_subject').textContent = b.dataset.subject;
+            document.getElementById('e_body').value = b.dataset.body;
+            bootstrap.Modal.getOrCreateInstance('#editModal').show();
+        }));
     </script>
-
 </body>
 
 </html>

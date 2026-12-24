@@ -1,8 +1,7 @@
 <?php
 require_once __DIR__ . "/../../bootstrap.php";
-
 include("../../util/login_util.php");
-
+include("../../util/leave_balance.php");
 
 if (!isLoggedIn("aid")) {
     $_SESSION["login_redirect"] = $_SERVER["PHP_SELF"];
@@ -10,475 +9,267 @@ if (!isLoggedIn("aid")) {
     header("Location: index.php");
     exit;
 }
-
 validation();
-
-include("../../util/email.php");
-
-// Get the current timestamp
-$now = date('Y-m-d H:i:s');
-
-// Check if the user is an Admin
-if ($role == "Admin") {
-
-    // Check if the form type is 'leaveallocation'
-    if (isset($_POST['form-type']) && $_POST['form-type'] == "leaveallocation") {
-
-        // Assign POST variables with proper checks
-        $leaveallocationid = 'RLA' . time();
-        $allo_applicantid = isset($_POST['allo_applicantid']) ? strtoupper($_POST['allo_applicantid']) : null;
-        $allo_daycount = isset($_POST['allo_daycount']) ? $_POST['allo_daycount'] : null;
-        $allo_leavetype = isset($_POST['allo_leavetype']) ? $_POST['allo_leavetype'] : null;
-        $allo_remarks = isset($_POST['allo_remarks']) ? $_POST['allo_remarks'] : null;
-        $allocatedbyid = $associatenumber;
-        $allo_academicyear = isset($_POST['allo_academicyear']) ? $_POST['allo_academicyear'] : null;
-
-        // Check if the leave allocation ID is set
-        if ($leaveallocationid != "") {
-
-            // Insert into the leaveallocation table
-            $leaveallocation = "
-                INSERT INTO leaveallocation (leaveallocationid, allo_applicantid, allo_daycount, allo_leavetype, allo_remarks, allocatedbyid, allo_date, allo_academicyear) 
-                VALUES ('$leaveallocationid', '$allo_applicantid', '$allo_daycount', '$allo_leavetype', '$allo_remarks', '$allocatedbyid', '$now', '$allo_academicyear')
-            ";
-
-            // Execute the query
-            $result = pg_query($con, $leaveallocation);
-            $cmdtuples = pg_affected_rows($result); // Check how many rows were affected
-        }
-    }
-}
-
-// Get and sanitize inputs, if they exist
-$id = isset($_GET['leaveallocationid']) ? $_GET['leaveallocationid'] : null;
-$appid = isset($_GET['allo_applicantid']) ? strtoupper($_GET['allo_applicantid']) : null;
-// Determine the current academic year
-$month = date('m');
-$currentYear = date('Y');
-
-if ($month == 1 || $month == 2 || $month == 3) {
-    $currentYear -= 1; // If it's Jan, Feb, or Mar, use the previous year
-}
-
-$allo_academicyear = isset($_GET['allo_academicyear_search']) ? $_GET['allo_academicyear_search'] : $currentYear . '-' . ($currentYear + 1); // Set default to current academic year
-$is_user = isset($_GET['is_user']) ? $_GET['is_user'] : null;
-
 date_default_timezone_set('Asia/Kolkata');
 
-// Initialize the base query and conditions array
-$baseQuery = "SELECT * FROM leaveallocation 
-              LEFT JOIN (SELECT associatenumber, fullname, email, phone FROM rssimyaccount_members) faculty 
-              ON leaveallocation.allo_applicantid = faculty.associatenumber 
-              LEFT JOIN (SELECT student_id, studentname, emailaddress, contact FROM rssimyprofile_student) student 
-              ON leaveallocation.allo_applicantid = student.student_id";
+$h = fn($v) => htmlspecialchars((string)($v ?? ''), ENT_QUOTES, 'UTF-8');
+$isAdmin = ($role == "Admin" && $filterstatus == 'Active');
+$years = lv_year_options(5);
+$TYPES = ['Sick Leave', 'Casual Leave'];
 
-// Initialize an array to hold the conditions
-$conditions = [];
+/* ---------------------------------------------------------------- allocate (Admin) */
+$errors = [];
+$old = [];
+if ($isAdmin && ($_POST['form-type'] ?? '') === 'leaveallocation') {
+    $p = fn($k) => trim((string)($_POST[$k] ?? ''));
+    $old = $_POST;
+    $who = strtoupper($p('allo_applicantid'));
+    $dayRaw = $p('allo_daycount');
+    $type = $p('allo_leavetype');
+    $year = $p('allo_academicyear');
+    $remarks = $p('allo_remarks');
 
-// For Admin users, allow filtering by applicant ID, academic year, and leave allocation ID
-if ($role == "Admin" && $filterstatus == 'Active') {
-    // Apply filters based on parameters passed
-    if ($appid) {
-        $conditions[] = "allo_applicantid = '$appid'";
+    $person = null;
+    if ($who === '') $errors[] = 'Enter the associate or student ID.';
+    else {
+        $person = pg_fetch_assoc(pg_query_params($con, "SELECT associatenumber AS id, fullname AS name FROM rssimyaccount_members WHERE associatenumber = $1
+            UNION ALL SELECT student_id, studentname FROM rssimyprofile_student WHERE student_id = $1 LIMIT 1", [$who]));
+        if (!$person) $errors[] = "No associate or student found with ID $who.";
     }
-    if ($allo_academicyear) {
-        $conditions[] = "allo_academicyear = '$allo_academicyear'";
+    if (!preg_match('/^-?\d+(\.\d{1,2})?$/', $dayRaw) || (float)$dayRaw == 0) $errors[] = 'Days must be a number such as 1, 0.5 or 12 (use a minus sign to take days back).';
+    if (!in_array($type, $TYPES, true)) $errors[] = 'Choose a leave type.';
+    if (!preg_match('/^\d{4}-\d{4}$/', $year)) $errors[] = 'Choose a leave year.';
+
+    if (!$errors) {
+        $newId = 'RLA' . time();
+        $ok = pg_query_params($con, "INSERT INTO leaveallocation (leaveallocationid, allo_applicantid, allo_daycount, allo_leavetype, allo_remarks, allocatedbyid, allo_date, allo_academicyear)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8)", [$newId, $who, $dayRaw, $type, $remarks !== '' ? $remarks : null, $associatenumber, date('Y-m-d H:i:s'), $year]);
+        if ($ok && pg_affected_rows($ok) === 1) {
+            $_SESSION['lv_flash'] = ['id' => $newId, 'who' => $who, 'name' => $person['name'], 'days' => $dayRaw, 'type' => $type, 'year' => $year];
+            header('Location: leaveallo.php?' . http_build_query(['allo_applicantid' => $who, 'allo_academicyear_search' => $year]));
+            exit;
+        }
+        $errors[] = 'Could not save the allocation. Please try again.';
     }
-    if ($id) {
-        $conditions[] = "leaveallocationid = '$id'";
-    }
+}
+$flash = $_SESSION['lv_flash'] ?? null;
+unset($_SESSION['lv_flash']);
+
+/* ---------------------------------------------------------------- filters + list */
+$idSearch = strtoupper(trim((string)($_GET['leaveallocationid'] ?? '')));
+$appid = $isAdmin ? strtoupper(trim((string)($_GET['allo_applicantid'] ?? ''))) : $associatenumber;
+$fyear = $_GET['allo_academicyear_search'] ?? lv_current_year();
+if (!preg_match('/^\d{4}-\d{4}$/', $fyear)) $fyear = lv_current_year();
+if (!in_array($fyear, $years, true)) $years[] = $fyear;
+
+$where = [];
+$params = [];
+$add = function ($sql, $v) use (&$where, &$params) { $params[] = $v; $where[] = str_replace('?', '$' . count($params), $sql); };
+if ($idSearch !== '') {
+    $add('a.leaveallocationid = ?', $idSearch);           // searching by ID ignores year / person
+    if (!$isAdmin) $add('a.allo_applicantid = ?', $associatenumber);
 } else {
-    // For non-Admin users, only fetch their own data
-    $conditions[] = "allo_applicantid = '$associatenumber'"; // Ensure they see only their data
-
-    // Optionally filter by academic year, if provided
-    if ($allo_academicyear) {
-        $conditions[] = "allo_academicyear = '$allo_academicyear'";
-    }
-    if ($id) {
-        $conditions[] = "leaveallocationid = '$id'";
-    }
+    if ($appid !== '') $add('a.allo_applicantid = ?', $appid);
+    $add('a.allo_academicyear = ?', $fyear);
 }
+$r = pg_query_params($con, "SELECT a.*, COALESCE(m.fullname, s.studentname) AS person_name, b.fullname AS allocated_by_name
+    FROM leaveallocation a
+    LEFT JOIN rssimyaccount_members m ON a.allo_applicantid = m.associatenumber
+    LEFT JOIN rssimyprofile_student s ON a.allo_applicantid = s.student_id
+    LEFT JOIN rssimyaccount_members b ON a.allocatedbyid = b.associatenumber
+    WHERE " . implode(' AND ', $where) . " ORDER BY a.allo_date DESC NULLS LAST", $params);
+$rows = $r ? (pg_fetch_all($r) ?: []) : [];
 
-// Build the final query by adding conditions if any
-$query = $baseQuery;
-
-if (!empty($conditions)) {
-    $query .= " WHERE " . implode(" AND ", $conditions);
+$sum = ['Sick Leave' => 0.0, 'Casual Leave' => 0.0];
+$people = [];
+foreach ($rows as $x) {
+    if (isset($sum[$x['allo_leavetype']])) $sum[$x['allo_leavetype']] += (float)$x['allo_daycount'];
+    $people[$x['allo_applicantid']] = true;
 }
+// One person in view → show their live balance too
+$onePerson = ($idSearch === '' && $appid !== '') ? $appid : (count($people) === 1 ? array_key_first($people) : null);
+$bal = $onePerson ? lv_balance($con, $onePerson, $idSearch === '' ? $fyear : ($rows[0]['allo_academicyear'] ?? $fyear)) : null;
 
-$query .= " ORDER BY allo_date DESC";
-
-// Execute the query
-$result = pg_query($con, $query);
-
-if (!$result) {
-    echo "An error occurred.\n";
-    exit;
+$members = [];
+if ($isAdmin) {
+    $m = pg_query($con, "SELECT associatenumber, fullname FROM rssimyaccount_members WHERE filterstatus = 'Active' ORDER BY fullname");
+    $members = $m ? (pg_fetch_all($m) ?: []) : [];
 }
-
-// Fetch the result
-$resultArr = pg_fetch_all($result);
 ?>
-
-<!DOCTYPE html>
-<html>
-
 <!doctype html>
 <html lang="en">
 
 <head>
-    <!-- Google tag (gtag.js) -->
-    <script async src="https://www.googletagmanager.com/gtag/js?id=AW-11316670180"></script>
-    <script>
-        window.dataLayer = window.dataLayer || [];
-
-        function gtag() {
-            dataLayer.push(arguments);
-        }
-        gtag('js', new Date());
-
-        gtag('config', 'AW-11316670180');
-    </script>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <?php include 'includes/meta.php' ?>
-
-
-
-    <!-- Favicons -->
     <link href="../img/favicon.ico" rel="icon">
-    <!-- Vendor CSS Files -->
     <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.2.3/dist/css/bootstrap.min.css" rel="stylesheet" integrity="sha384-rbsA2VBKQhggwzxH7pPCaAqO46MgnOM80zW1RWuH61DGLwZJEdK2Kadq2F9CUG65" crossorigin="anonymous">
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css">
-
-    <!-- Template Main CSS File -->
     <link href="../assets_new/css/style.css?v=1.1.0" rel="stylesheet">
-
     <script src="https://cdn.jsdelivr.net/gh/manucaralmo/GlowCookies@3.0.1/src/glowCookies.min.js"></script>
-    <!-- Glow Cookies v3.0.1 -->
     <script>
-        glowCookies.start('en', {
-            analytics: 'G-S25QWTFJ2S',
-            //facebookPixel: '',
-            policyLink: 'https://www.rssi.in/disclaimer'
-        });
+        glowCookies.start('en', { analytics: 'G-S25QWTFJ2S', policyLink: 'https://www.rssi.in/disclaimer' });
     </script>
+    <link href="../assets_new/css/rssi-modern.css?v=1.0.0" rel="stylesheet">
     <style>
-        .x-btn:focus,
-        .button:focus,
-        [type="submit"]:focus {
-            outline: none;
-        }
-
-        #passwordHelpBlock {
-            display: block;
-        }
-
-        .input-help {
-            vertical-align: top;
-            display: inline-block;
-        }
+        .la-card { background: #fff; border: 1px solid var(--rm-line); border-radius: var(--rm-radius); padding: 16px 18px; margin-bottom: 16px; }
+        .la-card h2 { font-size: 1rem; font-weight: 650; margin: 0 0 2px; }
+        .la-card .sub { color: var(--rm-sub); font-size: .82rem; margin-bottom: 12px; }
+        .la-form { display: grid; grid-template-columns: 1.6fr .7fr 1fr 1fr 2fr auto; gap: 10px; align-items: end; }
+        @media (max-width: 1199px) { .la-form { grid-template-columns: repeat(2, minmax(0, 1fr)); } .la-form .wide { grid-column: 1 / -1; } }
+        .la-form .form-label { font-size: .78rem; font-weight: 600; color: #374151; margin-bottom: 3px; }
+        .la-filter { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 12px; }
+        .la-filter .form-control, .la-filter .form-select { width: auto; }
+        .la-t { width: 100%; border-collapse: collapse; font-size: .9rem; }
+        .la-t th { color: var(--rm-sub); font-weight: 600; font-size: .72rem; text-transform: uppercase; letter-spacing: .04em; padding: 10px 8px; border-bottom: 1px solid var(--rm-line); white-space: nowrap; }
+        .la-t td { padding: 10px 8px; border-bottom: 1px solid #eef1f5; vertical-align: top; }
+        .la-t tr:last-child td { border-bottom: 0; }
+        .la-days { font-weight: 700; font-variant-numeric: tabular-nums; }
+        .la-days.neg { color: var(--rm-bad); }
+        .la-chips { display: flex; gap: 8px; flex-wrap: wrap; font-size: .84rem; color: var(--rm-sub); }
+        .la-chips b { color: var(--rm-ink); }
     </style>
-    <!------ Include the above in your HEAD tag ---------->
-
-    <script src="https://cdn.jsdelivr.net/gh/manucaralmo/GlowCookies@3.0.1/src/glowCookies.min.js"></script>
-    <!-- Glow Cookies v3.0.1 -->
-    <script>
-        glowCookies.start('en', {
-            analytics: 'G-S25QWTFJ2S',
-            //facebookPixel: '',
-            policyLink: 'https://www.rssi.in/disclaimer'
-        });
-    </script>
-    <!-- CSS Library Files -->
-    <link rel="stylesheet" href="https://cdn.datatables.net/2.1.4/css/dataTables.bootstrap5.css">
-    <!-- JavaScript Library Files -->
-    <script src="https://code.jquery.com/jquery-3.7.1.min.js"></script>
-    <script src="https://cdn.datatables.net/2.1.4/js/dataTables.js"></script>
-    <script src="https://cdn.datatables.net/2.1.4/js/dataTables.bootstrap5.js"></script>
 </head>
 
-<body>
+<body class="rm">
     <?php include 'includes/header.php'; ?>
     <?php include 'inactive_session_expire_check.php'; ?>
 
     <main id="main" class="main">
-
         <div class="pagetitle">
             <h1><?php echo getPageTitle(); ?></h1>
             <?php echo generateDynamicBreadcrumb(); ?>
-        </div><!-- End Page Title -->
+        </div>
 
-        <section class="section dashboard">
-            <div class="row">
-
-                <!-- Reports -->
-                <div class="col-12">
-                    <div class="card">
-
-                        <div class="card-body">
-                            <br>
-                            <!-- <div class="container"> -->
-                            <?php if (@$leaveallocationid != null && @$cmdtuples == 0) { ?>
-                                <div class="alert alert-danger alert-dismissible text-center" role="alert">
-                                    <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button>
-                                    <i class="bi bi-exclamation-triangle"></i>
-                                    <span>ERROR: Oops, something wasn't right.</span>
-                                </div>
-                            <?php } else if (@$cmdtuples == 1) { ?>
-                                <div class="alert alert-success alert-dismissible text-center" role="alert">
-                                    <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button>
-                                    <i class="bi bi-check2-circle"></i>
-                                    <span>Your request has been submitted. Leave allocation id <?php echo $leaveallocationid ?>.</span>
-                                </div>
-                                <script>
-                                    if (window.history.replaceState) {
-                                        window.history.replaceState(null, null, window.location.href);
-                                    }
-                                </script>
-                            <?php } ?>
-
-
-                            <!-- <section style="padding: 2%;"> -->
-                            <?php if ($role == "Admin" && $filterstatus == 'Active') { ?>
-                                <p>Allocate Leave</p>
-
-                                <form autocomplete="off" name="leaveallocation" id="leaveallocation" action="leaveallo.php" method="POST" class="mb-5">
-                                    <div class="form-group" style="display: inline-block;">
-
-                                        <input type="hidden" name="form-type" type="text" value="leaveallocation">
-
-                                        <span class="input-help">
-                                            <input type="text" name="allo_applicantid" class="form-control" style="width:max-content; display:inline-block" placeholder="Applicant ID" value="<?php echo @$_GET['allo_applicantid']; ?>" required>
-                                            <small id="passwordHelpBlock" class="form-text text-muted">Applicant ID*</small>
-                                        </span>
-
-                                        <span class="input-help">
-                                            <input type="number" name="allo_daycount" id='allo_daycount' class="form-control" placeholder="Day count" step="0.01" pattern="^\d+(?:\.\d{1,2})?$" required>
-                                            <small id="passwordHelpBlock_allo_daycount" class="form-text text-muted">Allocated day*</small>
-                                        </span>
-                                        <span class="input-help">
-                                            <select name="allo_leavetype" id="allo_leavetype" class="form-select" style="display: -webkit-inline-box; width:20vh; " required>
-                                                <option value="" disabled selected hidden>Types of Leave</option>
-                                                <option value="Sick Leave">Sick Leave</option>
-                                                <option value="Casual Leave">Casual Leave</option>
-                                            </select>
-                                            <small id="passwordHelpBlock" class="form-text text-muted">Leave Type*</small>
-                                        </span>
-                                        <span class="input-help">
-                                            <select name="allo_academicyear" id="allo_academicyear" class="form-select" style="display: -webkit-inline-box; width:20vh; " required>
-                                                <option value="" disabled selected hidden>Academic Year</option>
-                                            </select>
-                                            <small id="passwordHelpBlock" class="form-text text-muted">Academic Year</small>
-                                        </span>
-
-                                        <span class="input-help">
-                                            <textarea type="text" name="allo_remarks" class="form-control" placeholder="Remarks" value=""></textarea>
-                                            <small id="passwordHelpBlock" class="form-text text-muted">Remarks</small>
-                                        </span>
-                                    </div>
-                                    <div class="col2 left" style="display: inline-block;">
-                                        <button type="Submit" name="search_by_id" class="btn btn-danger btn-sm" style="outline: none;">Add Leave</button>
-
-                                    </div>
-
-                                </form>
-                            <?php } ?>
-                            <form action="" method="GET" class="mb-2">
-                                <div class="form-group" style="display: inline-block;">
-                                    <div class="col2" style="display: inline-block;">
-                                        <input name="leaveallocationid" id="leaveallocationid" class="form-control" style="width:max-content; display:inline-block" placeholder="Leave Allocation ID" value="<?php echo $id ?>">
-                                        <?php if ($role == "Admin" && $filterstatus == 'Active') { ?>
-                                            <input name="allo_applicantid" id="allo_applicantid" class="form-control" style="width:max-content; display:inline-block" placeholder="Applicant ID" value="<?php echo $appid ?>">
-                                        <?php } ?>
-                                        <select name="allo_academicyear_search" id="allo_academicyear_search" class="form-select" style="width:max-content; display:inline-block" placeholder="Appraisal type" required>
-                                            <?php if ($allo_academicyear == null) { ?>
-                                                <option value="" disabled selected hidden>Academic Year</option>
-                                            <?php
-                                            } else { ?>
-                                                <option hidden selected><?php echo $allo_academicyear ?></option>
-                                            <?php }
-                                            ?>
-                                        </select>
-                                    </div>
-                                </div>
-                                <div class="col2 left" style="display: inline-block;">
-                                    <button type="submit" name="search_by_id" class="btn btn-success btn-sm" style="outline: none;">
-                                        <i class="bi bi-search"></i>&nbsp;Search</button>
-                                </div>
-                                <?php if ($role == "Admin" && $filterstatus == 'Active') { ?>
-                                    <div id="filter-checks" class="mt-2">
-                                        <input class="form-check-input" type="checkbox" name="is_user" id="is_user" value="1" <?php if (isset($_GET['is_user'])) echo "checked='checked'"; ?> />
-                                        <label for="is_user" style="font-weight: 400;">Search by Leave Allocation ID</label>
-                                    </div>
-                                <?php } ?>
-                            </form>
-
-                            <div class="table-responsive">
-                                <table class="table" id="table-id">
-                                    <thead>
-                                        <tr>
-                                            <th scope="col">Leave allocation id</th>
-                                            <th scope="col">Applicant ID</th>
-                                            <th scope="col">Allocated on</th>
-                                            <th scope="col">Allocated day(s)</th>
-                                            <th scope="col">Allocated Leave Type</th>
-                                            <th scope="col">Academic year</th>
-                                            <th scope="col">Remarks</th>
-                                            <!-- <?php if ($role == "Admin" && $filterstatus == 'Active'): ?>
-                                                    <th scope="col"></th>
-                                                <?php endif; ?> -->
-                                        </tr>
-                                    </thead>
-                                    <tbody>
-                                        <?php if (sizeof($resultArr) > 0): ?>
-                                            <?php foreach ($resultArr as $array): ?>
-                                                <tr>
-                                                    <td><?php echo $array['leaveallocationid']; ?></td>
-                                                    <td><?php echo $array['allo_applicantid']; ?><br><?php echo $array['fullname'] . $array['studentname']; ?></td>
-                                                    <td><?php echo date("d/m/Y g:i a", strtotime($array['allo_date'])); ?></td>
-                                                    <td><?php echo $array['allo_daycount']; ?></td>
-                                                    <td><?php echo $array['allo_leavetype']; ?></td>
-                                                    <td><?php echo $array['allo_academicyear']; ?></td>
-                                                    <td><?php echo $array['allo_remarks']; ?></td>
-
-                                                    <!-- <?php if ($role == "Admin" && $filterstatus == 'Active'): ?>
-                                                            <td>
-                                                                <form name="leaveallodelete_<?php echo $array['leaveallocationid']; ?>" action="#" method="POST" style="display: inline-block;">
-                                                                    <input type="hidden" name="form-type" value="leaveallodelete">
-                                                                    <input type="hidden" name="leaveallodeleteid" value="<?php echo $array['leaveallocationid']; ?>">
-                                                                    <button type="submit" onclick="validateForm()" style="background: none; border: none; padding: 0; cursor: pointer;" title="Delete <?php echo $array['leaveallocationid']; ?>"><i class="bi bi-x-lg"></i></button>
-                                                                </form>
-                                                            </td>
-                                                        <?php endif; ?> -->
-                                                </tr>
-                                            <?php endforeach; ?>
-                                        <?php elseif ($id == null && $allo_academicyear == null): ?>
-                                            <tr>
-                                                <td colspan="7">Please select Filter value.</td>
-                                            </tr>
-                                        <?php else: ?>
-                                            <tr>
-                                                <td colspan="7">No record was found for the selected filter value.</td>
-                                            </tr>
-                                        <?php endif; ?>
-                                    </tbody>
-                                </table>
-                            </div>
-                            <!-- </div> -->
-                        </div>
-                    </div><!-- End Reports -->
+        <section class="section">
+            <?php if ($flash): ?>
+                <div class="alert alert-success alert-dismissible d-flex gap-2 align-items-start">
+                    <i class="bi bi-check2-circle fs-5"></i>
+                    <div><b><?= $h(lv_num(abs((float)$flash['days']))) ?> day<?= abs((float)$flash['days']) == 1 ? '' : 's' ?> of <?= $h($flash['type']) ?></b> <?= (float)$flash['days'] < 0 ? 'taken back from' : 'given to' ?> <?= $h($flash['name']) ?> (<?= $h($flash['who']) ?>) for <?= $h($flash['year']) ?>. Reference <b><?= $h($flash['id']) ?></b>.</div>
+                    <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button>
                 </div>
-        </section>
+            <?php endif; ?>
+            <?php if ($errors): ?>
+                <div class="alert alert-danger"><div class="fw-semibold mb-1"><i class="bi bi-exclamation-triangle"></i> Not saved:</div><ul class="mb-0 ps-3"><?php foreach ($errors as $e): ?><li><?= $h($e) ?></li><?php endforeach; ?></ul></div>
+            <?php endif; ?>
 
-    </main><!-- End #main -->
+            <?php if ($isAdmin): ?>
+                <div class="la-card">
+                    <h2>Allocate leave</h2>
+                    <div class="sub">Adds days to a person's balance. Use a minus number (e.g. −1) to correct a mistake.</div>
+                    <form method="POST" action="leaveallo.php" class="la-form" autocomplete="off">
+                        <input type="hidden" name="form-type" value="leaveallocation">
+                        <div>
+                            <label class="form-label" for="allo_applicantid">Associate / student ID *</label>
+                            <input class="form-control" name="allo_applicantid" id="allo_applicantid" list="memberList" required placeholder="Type a name or ID" value="<?= $h($old['allo_applicantid'] ?? ($_GET['allo_applicantid'] ?? '')) ?>">
+                            <div class="rm-meta mt-1" id="whoName">&nbsp;</div>
+                        </div>
+                        <div>
+                            <label class="form-label" for="allo_daycount">Days *</label>
+                            <input class="form-control" type="number" step="0.01" name="allo_daycount" id="allo_daycount" required value="<?= $h($old['allo_daycount'] ?? '') ?>">
+                            <div class="rm-meta mt-1">&nbsp;</div>
+                        </div>
+                        <div>
+                            <label class="form-label" for="allo_leavetype">Leave type *</label>
+                            <select class="form-select" name="allo_leavetype" id="allo_leavetype" required>
+                                <option value="">Choose…</option>
+                                <?php foreach ($TYPES as $t): ?><option <?= ($old['allo_leavetype'] ?? '') === $t ? 'selected' : '' ?>><?= $t ?></option><?php endforeach; ?>
+                            </select>
+                            <div class="rm-meta mt-1">&nbsp;</div>
+                        </div>
+                        <div>
+                            <label class="form-label" for="allo_academicyear">Leave year *</label>
+                            <select class="form-select" name="allo_academicyear" id="allo_academicyear" required>
+                                <?php foreach ($years as $y): ?><option <?= ($old['allo_academicyear'] ?? lv_current_year()) === $y ? 'selected' : '' ?>><?= $h($y) ?></option><?php endforeach; ?>
+                            </select>
+                            <div class="rm-meta mt-1">&nbsp;</div>
+                        </div>
+                        <div class="wide">
+                            <label class="form-label" for="allo_remarks">Remarks</label>
+                            <input class="form-control" name="allo_remarks" id="allo_remarks" maxlength="300" placeholder="e.g. Monthly credit for December" value="<?= $h($old['allo_remarks'] ?? '') ?>">
+                            <div class="rm-meta mt-1">&nbsp;</div>
+                        </div>
+                        <div class="wide">
+                            <button type="submit" class="btn btn-primary"><i class="bi bi-plus-lg"></i> Allocate</button>
+                            <div class="rm-meta mt-1">&nbsp;</div>
+                        </div>
+                    </form>
+                    <datalist id="memberList"><?php foreach ($members as $m): ?><option value="<?= $h($m['associatenumber']) ?>"><?= $h($m['fullname']) ?></option><?php endforeach; ?></datalist>
+                </div>
+            <?php endif; ?>
+
+            <?php if ($bal): ?>
+                <div class="rm-stats">
+                    <?php foreach ([['Sick leave left', 'sl', 'bi-thermometer-half'], ['Casual leave left', 'cl', 'bi-sun']] as [$label, $k, $icon]): ?>
+                        <div class="rm-stat"><i class="bi <?= $icon ?>"></i><div class="k"><?= $label ?></div><div class="v"><?= lv_num($bal[$k]) ?></div><div class="n"><?= lv_num($bal[$k . '_used']) ?> used of <?= lv_num($bal[$k . '_credit']) ?> credited</div></div>
+                    <?php endforeach; ?>
+                    <div class="rm-stat"><i class="bi bi-plus-circle"></i><div class="k">Sick allocated</div><div class="v"><?= lv_num($sum['Sick Leave']) ?></div><div class="n">In the entries below</div></div>
+                    <div class="rm-stat"><i class="bi bi-plus-circle"></i><div class="k">Casual allocated</div><div class="v"><?= lv_num($sum['Casual Leave']) ?></div><div class="n">In the entries below</div></div>
+                </div>
+            <?php endif; ?>
+
+            <div class="la-card">
+                <form method="GET" class="la-filter">
+                    <select name="allo_academicyear_search" class="form-select form-select-sm" aria-label="Leave year" <?= $idSearch !== '' ? 'disabled' : '' ?>>
+                        <?php foreach ($years as $y): ?><option value="<?= $h($y) ?>" <?= $y === $fyear ? 'selected' : '' ?>>Leave year <?= $h($y) ?></option><?php endforeach; ?>
+                    </select>
+                    <?php if ($isAdmin): ?>
+                        <input name="allo_applicantid" class="form-control form-control-sm" list="memberList" placeholder="Associate / student ID" value="<?= $h($appid) ?>" <?= $idSearch !== '' ? 'disabled' : '' ?>>
+                    <?php endif; ?>
+                    <span class="rm-meta">or</span>
+                    <input name="leaveallocationid" class="form-control form-control-sm" placeholder="Allocation ID (RLA…)" value="<?= $h($idSearch) ?>">
+                    <button class="btn btn-light btn-sm"><i class="bi bi-search"></i> Search</button>
+                    <?php if ($idSearch !== '' || ($isAdmin && $appid !== '') || $fyear !== lv_current_year()): ?><a href="leaveallo.php" class="btn btn-link btn-sm">Clear</a><?php endif; ?>
+                    <div class="la-chips ms-auto">
+                        <span><b><?= count($rows) ?></b> entr<?= count($rows) === 1 ? 'y' : 'ies' ?></span>
+                        <?php if (!$bal): ?><span>· Sick <b><?= lv_num($sum['Sick Leave']) ?></b></span><span>· Casual <b><?= lv_num($sum['Casual Leave']) ?></b> days</span><?php endif; ?>
+                    </div>
+                </form>
+
+                <?php if (!$rows): ?>
+                    <div class="rm-empty"><i class="bi bi-inbox"></i><?= $idSearch !== '' ? 'No allocation with ID ' . $h($idSearch) . '.' : 'No leave allocated in ' . $h($fyear) . ($isAdmin && $appid !== '' ? ' for ' . $h($appid) : '') . '.' ?></div>
+                <?php else: ?>
+                    <div class="table-responsive">
+                        <table class="la-t">
+                            <thead><tr><?php if ($isAdmin): ?><th>Person</th><?php endif; ?><th>Leave type</th><th class="text-end">Days</th><th>Year</th><th>Remarks</th><th>Allocated</th></tr></thead>
+                            <tbody>
+                                <?php foreach ($rows as $x): $d = (float)$x['allo_daycount']; ?>
+                                    <tr>
+                                        <?php if ($isAdmin): ?>
+                                            <td><a href="?<?= $h(http_build_query(['allo_applicantid' => $x['allo_applicantid'], 'allo_academicyear_search' => $x['allo_academicyear']])) ?>" class="text-decoration-none fw-semibold"><?= $h($x['person_name'] ?: $x['allo_applicantid']) ?></a><div class="rm-meta"><?= $h($x['allo_applicantid']) ?></div></td>
+                                        <?php endif; ?>
+                                        <td><?= $h($x['allo_leavetype']) ?></td>
+                                        <td class="text-end"><span class="la-days <?= $d < 0 ? 'neg' : '' ?>"><?= $d > 0 ? '+' : '' ?><?= lv_num($d) ?></span></td>
+                                        <td><?= $h($x['allo_academicyear']) ?></td>
+                                        <td><?= $x['allo_remarks'] !== null && $x['allo_remarks'] !== '' ? $h($x['allo_remarks']) : '<span class="rm-meta">—</span>' ?></td>
+                                        <td style="white-space:nowrap"><?= $x['allo_date'] ? $h(date('d M Y, g:i a', strtotime($x['allo_date']))) : '' ?>
+                                            <div class="rm-meta"><?= $x['allocatedbyid'] ? 'by ' . $h($x['allocated_by_name'] ?: $x['allocatedbyid']) . ' · ' : '' ?><?= $h($x['leaveallocationid']) ?></div></td>
+                                    </tr>
+                                <?php endforeach; ?>
+                            </tbody>
+                        </table>
+                    </div>
+                <?php endif; ?>
+            </div>
+        </section>
+    </main>
 
     <a href="#" class="back-to-top d-flex align-items-center justify-content-center"><i class="bi bi-arrow-up-short"></i></a>
-
-    <!-- Vendor JS Files -->
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.2.3/dist/js/bootstrap.bundle.min.js" integrity="sha384-kenU1KFdBIe4zVF0s0G1M5b4hcpxyD9F7jL+jjXkk+Q2h455rYXK/7HAuoJl+0I4" crossorigin="anonymous"></script>
-
-    <!-- Template Main JS File -->
     <script src="../assets_new/js/main.js"></script>
-
     <script>
-        var data = <?php echo json_encode($resultArr) ?>;
-        const scriptURL = 'payment-api.php'
-
-        function validateForm() {
-            if (confirm('Are you sure you want to delete this record? Once you click OK the record cannot be reverted.')) {
-
-                data.forEach(item => {
-                    const form = document.forms['leaveallodelete_' + item.leaveallocationid]
-                    form.addEventListener('submit', e => {
-                        e.preventDefault()
-                        fetch(scriptURL, {
-                                method: 'POST',
-                                body: new FormData(document.forms['leaveallodelete_' + item.leaveallocationid])
-                            })
-                            .then(response =>
-                                alert("Record has been deleted.") +
-                                location.reload()
-                            )
-                            .catch(error => console.error('Error!', error.message))
-                    })
-
-                    console.log(item)
-                })
-            } else {
-                alert("Record has NOT been deleted.");
-                return false;
-            }
-        }
-    </script>
-    <script>
-        if ($('#is_user').not(':checked').length > 0) {
-
-            document.getElementById("leaveallocationid").disabled = true;
-            document.getElementById("allo_applicantid").disabled = false;
-            document.getElementById("allo_academicyear_search").disabled = false;
-
-        } else {
-
-            document.getElementById("leaveallocationid").disabled = false;
-            document.getElementById("allo_applicantid").disabled = true;
-            document.getElementById("allo_academicyear_search").disabled = true;
-
-        }
-
-        const checkbox = document.getElementById('is_user');
-
-        checkbox.addEventListener('change', (event) => {
-            if (event.target.checked) {
-                document.getElementById("leaveallocationid").disabled = false;
-                document.getElementById("allo_applicantid").disabled = true;
-                document.getElementById("allo_academicyear_search").disabled = true
-            } else {
-                document.getElementById("leaveallocationid").disabled = true;
-                document.getElementById("allo_applicantid").disabled = false;
-                document.getElementById("allo_academicyear_search").disabled = false;
-            }
-        })
-    </script>
-    <script>
-        // Calculate the current year based on the month
-        <?php
-        $currentYear = date('Y');
-        if (date('m') == 1 || date('m') == 2 || date('m') == 3) {
-            $currentYear -= 1;  // Adjust for academic year starting in previous year
-        }
-        ?>
-        var currentYear = <?php echo $currentYear; ?>;
-
-        // Function to populate year options in a dropdown
-        function populateYearDropdown(dropdownId) {
-            let tempYear = currentYear; // Use a temporary variable to preserve the original year value
-            for (var i = 0; i < 5; i++) {
-                var next = tempYear + 1;
-                var year = tempYear + '-' + next;
-                $(dropdownId).append(new Option(year, year));
-                tempYear--;
-            }
-        }
-
-        // Populate academic year dropdown for both dropdowns
-        populateYearDropdown('#allo_academicyear_search'); // For search dropdown
-        populateYearDropdown('#allo_academicyear'); // For another dropdown
-    </script>
-
-    <script>
-        $(document).ready(function() {
-            // Check if resultArr is empty
-            <?php if (!empty($resultArr)) : ?>
-                // Initialize DataTables only if resultArr is not empty
-                $('#table-id').DataTable({
-                    // paging: false,
-                    "order": [] // Disable initial sorting
-                    // other options...
-                });
-            <?php endif; ?>
-        });
+        (function () {
+            const who = document.getElementById('allo_applicantid');
+            if (!who) return;
+            const names = {};
+            document.querySelectorAll('#memberList option').forEach(o => names[o.value.toUpperCase()] = o.textContent);
+            const show = () => { const n = names[who.value.trim().toUpperCase()]; document.getElementById('whoName').innerHTML = n ? '<i class="bi bi-person-check"></i> ' + n.replace(/[<>&]/g, '') : '&nbsp;'; };
+            who.addEventListener('input', show); show();
+        })();
+        // Typing an allocation ID searches by ID only, like the old checkbox did
+        const idBox = document.querySelector('[name="leaveallocationid"]');
+        idBox.addEventListener('input', () => document.querySelectorAll('.la-filter [name="allo_academicyear_search"], .la-filter [name="allo_applicantid"]').forEach(el => el.disabled = idBox.value.trim() !== ''));
     </script>
 </body>
 

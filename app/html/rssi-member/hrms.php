@@ -541,258 +541,103 @@ echo "<script>
     <!-- Vendor CSS Files -->
     <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.2.3/dist/css/bootstrap.min.css" rel="stylesheet" integrity="sha384-rbsA2VBKQhggwzxH7pPCaAqO46MgnOM80zW1RWuH61DGLwZJEdK2Kadq2F9CUG65" crossorigin="anonymous">
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css">
+    <link href="../assets_new/css/style.css?v=1.1.0" rel="stylesheet">
+    <link href="../assets_new/css/rssi-modern.css?v=1.0.0" rel="stylesheet">
     <style>
-        .header_two {
-            /* background-color: #31536C; */
-            /* color: white; */
-            padding: 20px;
-            display: flex;
-            align-items: center;
-            flex-wrap: wrap;
-            /* Allows wrapping on small screens */
+        /* ---------- HRMS profile – light, calm layout (rm design) ---------- */
+        .hr-look { display: flex; gap: 10px; align-items: center; background: #fff; border: 1px solid var(--rm-line); border-radius: var(--rm-radius); padding: 10px 14px; margin-bottom: 14px; flex-wrap: wrap; }
+        .hr-look .select2-container { width: 340px !important; max-width: 100%; }
+        .hr-hero { background: #fff; border: 1px solid var(--rm-line); border-radius: var(--rm-radius); padding: 20px 22px; margin-bottom: 16px; display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 18px; align-items: start; }
+        @media (max-width: 991px) { .hr-hero { grid-template-columns: auto minmax(0, 1fr); } .hr-hero .hr-contact { grid-column: 1 / -1; } }
+        .profile-img { width: 88px; height: 88px; border-radius: 50%; background: var(--rm-brand-soft); display: flex; align-items: center; justify-content: center; overflow: hidden; border: 3px solid #fff; box-shadow: 0 0 0 1px var(--rm-line); }
+        .profile-img-img { width: 100%; height: 100%; object-fit: cover; }
+        .initials { font-size: 28px; font-weight: 700; color: var(--rm-brand); }
+        .hr-name { font-size: 1.35rem; font-weight: 700; margin: 0; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; color: var(--rm-ink); }
+        .hr-sub { color: var(--rm-sub); font-size: .9rem; margin-top: 2px; }
+        .hr-facts { display: flex; flex-wrap: wrap; gap: 6px 26px; margin-top: 12px; font-size: .88rem; }
+        .hr-facts div span { display: block; font-size: .7rem; text-transform: uppercase; letter-spacing: .04em; color: var(--rm-sub); }
+        .hr-links { display: flex; gap: 8px; margin-top: 14px; flex-wrap: wrap; }
+        .hr-links .dropdown-container { position: relative; }
+        .hr-links .dropdown-container > span { display: inline-flex; align-items: center; gap: 4px; border: 1px solid var(--rm-line); border-radius: 99px; padding: 4px 12px; font-size: .82rem; font-weight: 600; color: #475569; background: #fff; user-select: none; }
+        .hr-links .dropdown-container > span:hover { background: var(--rm-soft); }
+        .hr-links .down-arrow { font-size: 12px !important; margin-left: 2px !important; }
+        .hr-contact { font-size: .88rem; display: flex; flex-direction: column; gap: 6px; min-width: 220px; }
+        .hr-contact div { display: flex; gap: 8px; align-items: center; color: #374151; word-break: break-all; }
+        .hr-contact i { color: #94a3b8; }
+        .hr-pending { display: flex; gap: 10px; align-items: flex-start; background: var(--rm-warn-soft); color: var(--rm-warn); border-radius: 12px; padding: 10px 14px; margin-bottom: 16px; font-size: .88rem; }
+
+        .floating-dropdown { position: absolute; top: calc(100% + 6px); left: 0; background: #fff; border: 1px solid var(--rm-line); border-radius: 12px; box-shadow: 0 10px 30px rgba(15, 23, 42, .12); padding: 8px 10px; min-width: 260px; max-width: 320px; z-index: 1000; overflow-y: auto; max-height: 400px; font-size: .85rem; }
+        .hierarchy-item { display: flex; align-items: center; padding: 6px 0; gap: 8px; }
+        .icon-container img { width: 36px; height: 36px; border-radius: 50%; object-fit: cover; }
+        .hierarchy-item .profile-pic { width: 36px; height: 36px; flex: none; border-radius: 50%; display: flex; justify-content: center; align-items: center; background: #eef1f5; font-size: 13px; font-weight: 700; text-transform: uppercase; color: #475569; margin-right: 0; }
+
+        /* Layout: side menu + content */
+        .hr-layout { display: grid; grid-template-columns: 230px minmax(0, 1fr); gap: 18px; align-items: start; }
+        @media (max-width: 767px) { .hr-layout { grid-template-columns: 1fr; } }
+        .sidebar_two { background: #fff; border: 1px solid var(--rm-line); border-radius: var(--rm-radius); padding: 8px; position: sticky; top: 76px; }
+        #sidebar_two .nav-link, #mobile-menu-items .nav-link { color: #475569; padding: 9px 12px; border-radius: 9px; font-size: .9rem; font-weight: 600; border-left: 0; }
+        #sidebar_two .nav-link:hover { background: var(--rm-soft); color: var(--rm-ink); }
+        #sidebar_two .nav-link.active, #mobile-menu-items .nav-link.active { background: var(--rm-brand-soft); color: var(--rm-brand); }
+        #sidebar_two .nav-link i, #mobile-menu-items .nav-link i { pointer-events: none; } /* taps land on the link, not the icon */
+        #mobileAccordion { margin-bottom: 12px; }
+        #mobileAccordion .accordion-item { border: 1px solid var(--rm-line); border-radius: var(--rm-radius); overflow: hidden; }
+        .content { min-width: 0; padding: 0; background: transparent; }
+
+        .tab-pane { display: none; }
+        .tab-pane.active { display: block; }
+
+        /* Section cards */
+        .content .card { background: #fff; border: 1px solid var(--rm-line); border-radius: var(--rm-radius); box-shadow: none; margin-bottom: 16px; overflow: visible; }
+        .content .card-header { background: #fff; border-bottom: 1px solid #eef1f5; padding: 13px 18px; font-weight: 650; font-size: .98rem; color: var(--rm-ink); display: flex; align-items: center; gap: 10px; border-radius: var(--rm-radius) var(--rm-radius) 0 0; }
+        .content .card.editing { border-color: #b9cdf6; box-shadow: 0 0 0 3px rgba(53, 103, 214, .08); }
+        .content .card.editing .card-header { background: #f7f9ff; }
+        .content .card-body { padding: 6px 18px 10px; }
+        .hr-acts { margin-left: auto; display: flex; gap: 6px; align-items: center; }
+        .hr-hist { margin-left: auto; font-size: .8rem; font-weight: 600; color: var(--rm-sub); text-decoration: none; }
+        .hr-hist:hover { color: var(--rm-brand); }
+        .hr-hist + .hr-acts { margin-left: 8px; }
+        .edit-icon, .save-icon, .hr-cancel { cursor: pointer; font-size: .82rem; font-weight: 600; border-radius: 8px; padding: 4px 12px; line-height: 1.5; user-select: none; }
+        .edit-icon { color: #475569; border: 1px solid var(--rm-line); background: #fff; }
+        .edit-icon:hover { color: var(--rm-brand); border-color: #cfdcf8; background: var(--rm-brand-soft); }
+        .save-icon { color: #fff; background: var(--rm-brand); border: 1px solid var(--rm-brand); }
+        .save-icon:hover { background: var(--rm-brand-hover); }
+        .hr-cancel { display: none; border: 1px solid transparent; background: none; color: var(--rm-sub); }
+        .hr-cancel:hover { color: var(--rm-ink); background: var(--rm-soft); }
+        .card.editing .hr-cancel { display: inline-block; }
+
+        /* Label / value rows */
+        .content .table { margin: 0; }
+        .content .table > tbody > tr > td { padding: 10px 0; border-bottom: 1px solid #f1f4f8; vertical-align: top; background: transparent; }
+        .content .table > tbody > tr:last-child > td { border-bottom: 0; }
+        .content .table > tbody > tr > td:first-child { width: 34%; padding-right: 16px; }
+        .content .table > tbody > tr > td:first-child label { color: var(--rm-sub); font-size: .84rem; font-weight: 500; margin: 0; }
+        .content .table > tbody > tr > td:last-child { color: var(--rm-ink); font-size: .92rem; word-break: break-word; }
+        .content .table td.d-flex { display: table-cell !important; }
+        .content .table .form-control, .content .table .form-select { max-width: 520px; }
+        .content .table .badge.bg-warning { background: var(--rm-warn-soft) !important; color: var(--rm-warn) !important; font-weight: 600; border-radius: 99px; }
+        @media (max-width: 575px) {
+            .content .table > tbody > tr > td { display: block; width: 100% !important; padding: 2px 0; border: 0; }
+            .content .table > tbody > tr > td:first-child { padding-top: 10px; }
+            .content .table > tbody > tr { border-bottom: 1px solid #f1f4f8; display: block; padding-bottom: 8px; }
         }
-
-        .profile-img {
-            width: 80px;
-            height: 80px;
-            border-radius: 50%;
-            background-color: #d9d9d9;
-            margin-right: 20px;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            text-align: center;
-            font-size: 24px;
-            font-weight: bold;
-            color: #fff;
-        }
-
-        .profile-img-img {
-            width: 100%;
-            height: 100%;
-            border-radius: 50%;
-            object-fit: cover;
-        }
-
-        .initials {
-            font-size: 24px;
-            font-weight: bold;
-            color: #fff;
-        }
-
-        .primary-details {
-            flex-grow: 1;
-        }
-
-        .primary-details p {
-            margin: 5px 0;
-        }
-
-        .contact-info {
-            text-align: right;
-        }
-
-        .contact-info p {
-            margin: 0;
-        }
-
-        .sidebar_two {
-            min-width: 250px;
-            background-color: #ffffff;
-            border-right: 1px solid #d9d9d9;
-            padding-top: 20px;
-            height: 100vh;
-        }
-
-        #sidebar_two .nav-link {
-            color: #31536C;
-            /* font-weight: bold; */
-            padding: 10px 20px;
-        }
-
-        #sidebar_two .nav-link:hover,
-        #sidebar_two .nav-link.active {
-            background-color: #e7f1ff;
-            border-left: 4px solid #31536C;
-            color: #31536C;
-        }
-
-        .content {
-            flex-grow: 1;
-            background-color: white;
-            padding: 20px;
-        }
-
-        .card {
-            border-radius: 8px;
-            border: none;
-            box-shadow: 0 2px 4px rgba(0, 0, 0, 0.1);
-            margin-bottom: 20px;
-        }
-
-        .card-header {
-            background-color: #f8f9fa;
-            color: black;
-            font-weight: bold;
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-        }
-
-        .tab-pane {
-            display: none;
-        }
-
-        .tab-pane.active {
-            display: block;
-        }
-
-        .edit-icon,
-        .save-icon {
-            color: #d3d3d3;
-            /* Light flat gray color */
-            cursor: pointer;
-            font-size: 1.2rem;
-            transition: color 0.3s ease;
-        }
-
-        .edit-icon:hover,
-        .save-icon:hover {
-            color: #a0a0a0;
-            /* Darker gray on hover for a subtle effect */
-        }
-
-        /* Media Queries */
-
-        /* Mobile View */
-        @media (max-width: 768px) {
-            .header_two {
-                flex-direction: column;
-                align-items: flex-start;
-            }
-
-            .profile-img {
-                width: 60px;
-                height: 60px;
-                margin-right: 10px;
-            }
-
-            .contact-info {
-                text-align: left;
-            }
-
-            .menu-icon {
-                display: block;
-                font-size: 1.5rem;
-                color: #005b96;
-                cursor: pointer;
-            }
-
-            .content {
-                padding: 15px;
-            }
-
-            .card-header {
-                flex-direction: column;
-                align-items: flex-start;
-            }
-
-            /* Hide sidebar and display menu button on mobile */
-            .sidebar_two {
-                display: none;
-            }
-
-            .btn-link {
-                text-decoration: none;
-                margin: 10px;
-            }
-        }
-
-        .floating-dropdown {
-            position: absolute;
-            background-color: white;
-            border: 1px solid #ccc;
-            border-radius: 5px;
-            box-shadow: 0 2px 10px rgba(0, 0, 0, 0.2);
-            padding: 10px;
-            max-width: 300px;
-            z-index: 1000;
-            overflow-y: auto;
-            max-height: 400px;
-            font-size: 0.85em;
-            /* Slightly smaller than the default system font */
-        }
-
-        .hierarchy-item {
-            display: flex;
-            align-items: center;
-            padding: 5px 0;
-        }
-
-        .icon-container img {
-            width: 40px;
-            height: 40px;
-            border-radius: 50%;
-            /* Ensures the image is circular */
-        }
-
-        .hierarchy-item .profile-pic {
-            width: 65px;
-            height: 40px;
-            border-radius: 50%;
-            /* Circular shape for initials */
-            display: flex;
-            justify-content: center;
-            align-items: center;
-            background-color: #ddd;
-            font-size: 14px;
-            font-weight: bold;
-            text-transform: uppercase;
-            color: #555;
-            margin-right: 10px;
-        }
+        .content .table td > span[id]:empty::after { content: '—'; color: #c3cbd6; }
+        /* History pop-up filters */
+        #employmentHistoryModal [data-filter] { border-radius: 99px; border: 1px solid var(--rm-line); background: #fff; color: #475569; font-weight: 600; padding: 4px 12px; }
+        #employmentHistoryModal [data-filter]:hover { background: var(--rm-soft); color: var(--rm-ink); }
+        #employmentHistoryModal [data-filter].active { background: var(--rm-brand-soft); border-color: #cfdcf8; color: var(--rm-brand); }
+        #photo_card #photoPreviewWrapper { border-color: #cbd5e1 !important; }
     </style>
     <style>
         /* Button initially hidden but layout reserved */
-        #generateButton {
-            visibility: hidden;
-            /* Invisible but layout preserved */
-        }
-
-        /* Button visible */
-        #generateButton.visible {
-            visibility: visible;
-            /* Show button */
-        }
+        #generateButton { visibility: hidden; }
+        #generateButton.visible { visibility: visible; }
     </style>
-    <!-- Template Main CSS File -->
-    <link href="../assets_new/css/style.css?v=1.1.0" rel="stylesheet">
     <!-- Select2 CSS -->
     <link href="https://cdn.jsdelivr.net/npm/select2@4.0.13/dist/css/select2.min.css" rel="stylesheet" />
     <style>
-        /* Custom CSS to make Select2 look like an input field */
-        .select2-container .select2-selection--single {
-            height: 38px;
-            /* Match Bootstrap input height */
-            border: 1px solid #ced4da;
-            /* Match Bootstrap input border */
-            border-radius: 0.25rem;
-            /* Match Bootstrap input border radius */
-            padding: 0.375rem 0.75rem;
-            /* Match Bootstrap input padding */
-        }
-
-        .select2-container--default .select2-selection--single .select2-selection__arrow {
-            height: 36px;
-            /* Align arrow with input height */
-        }
-
-        .select2-container--default .select2-selection--single .select2-selection__rendered {
-            line-height: 36px;
-            /* Align text vertically */
-            padding-left: 0;
-            /* Remove extra padding */
-        }
+        .select2-container .select2-selection--single { height: 34px; border: 1px solid #dee2e6; border-radius: 9px; padding: 2px 8px; }
+        .select2-container--default .select2-selection--single .select2-selection__arrow { height: 32px; }
+        .select2-container--default .select2-selection--single .select2-selection__rendered { line-height: 28px; padding-left: 0; }
     </style>
     <!-- jQuery -->
     <script src="https://code.jquery.com/jquery-3.6.0.min.js"></script>
@@ -831,7 +676,7 @@ echo "<script>
     </script>
 </head>
 
-<body>
+<body class="rm">
     <?php include 'includes/header.php'; ?>
     <?php include 'inactive_session_expire_check.php'; ?>
 
@@ -842,153 +687,116 @@ echo "<script>
             <?php echo generateDynamicBreadcrumb(); ?>
         </div><!-- End Page Title -->
 
-        <section class="section dashboard">
-            <div class="row">
+        <section class="section">
+            <?php require_once __DIR__ . '/hrms_profile_rules.php'; ?>
+            <?php if ($role === 'Admin'): ?>
+                <form method="GET" action="" class="hr-look">
+                    <label for="associatenumber" class="fw-semibold mb-0"><i class="bi bi-search"></i> Associate</label>
+                    <select class="form-control select2" id="associatenumber" name="associatenumber" required>
+                        <option value="">Search by name or number</option>
+                        <?php if ($search_id): ?><option value="<?= hrms_e($search_id) ?>" selected><?= hrms_e($search_id) ?></option><?php endif; ?>
+                    </select>
+                    <button class="btn btn-primary btn-sm" type="submit">Open profile</button>
+                    <?php if ($search_id && !$resultArr): ?><span class="text-danger small">No associate found with number <?= hrms_e($search_id) ?>.</span><?php endif; ?>
+                </form>
+                <?php if (!$search_id): ?>
+                    <div class="rm-stat rm-empty"><i class="bi bi-person-vcard"></i>Search for an associate above to open their profile.</div>
+                <?php endif; ?>
+            <?php endif; ?>
 
-                <!-- Reports -->
-                <div class="col-12">
-                    <div class="card">
+            <?php foreach (($resultArr ?: []) as $array) {
+                $initials = strtoupper(mb_substr((string)$array['fullname'], 0, 1) . mb_substr((string)strrchr((string)$array['fullname'], ' '), 1, 1));
+                $isActive = ($array['filterstatus'] ?? '') === 'Active';
+                $supervisorLabel = !empty($array['supervisor']) ? (!empty($supervisorFullName) ? $supervisorFullName . ' (' . $array['supervisor'] . ')' : $array['supervisor']) : '';
+            ?>
+                <!-- Profile header -->
+                <div class="hr-hero header_two">
+                    <div class="profile-img">
+                        <?php if (!empty($array['photo'])): ?>
+                            <img src="<?= hrms_url($array['photo']) ?>" alt="Profile photo" class="profile-img-img" onerror="this.outerHTML='<span class=&quot;initials&quot;><?= hrms_e($initials) ?></span>'">
+                        <?php else: ?>
+                            <span class="initials"><?= hrms_e($initials) ?></span>
+                        <?php endif; ?>
+                    </div>
 
-                        <div class="card-body">
-                            <br>
-                            <?php
-                            // If no application number is provided, show the input form
-                            if (!$search_id): ?>
-                                <div class="container mt-5">
-                                    <h4 class="mb-3">Enter Associate Number</h4>
-                                    <form method="GET" action="">
-                                        <div class="input-group mb-3">
-                                            <!-- Replace the input with a Select2 dropdown -->
-                                            <select class="form-control select2" id="associatenumber" name="associatenumber" required>
-                                                <option value="">Enter Associate Number</option>
-                                                <?php if ($selectedAssociate): ?>
-                                                    <option value="<?= htmlspecialchars($selectedAssociate) ?>" selected>
-                                                        <?= htmlspecialchars($selectedAssociate) ?>
-                                                    </option>
-                                                <?php endif; ?>
-                                            </select>
-                                            <button class="btn btn-primary" type="submit">Submit</button>
-                                        </div>
-                                    </form>
-                                </div>
-                            <?php endif; ?>
-                            <?php foreach ($resultArr as $array) { ?>
-                                <div class="container-fluid">
+                    <div class="primary-details">
+                        <h2 class="hr-name">
+                            <?= hrms_e($array['fullname']) ?>
+                            <span class="rm-pill <?= $isActive ? 'ok' : 'muted' ?>"><?= hrms_e($array['filterstatus'] ?: '—') ?></span>
+                            <?php if (($array['absconding'] ?? '') === 'Yes'): ?><span class="rm-pill bad">Absconding</span><?php endif; ?>
+                        </h2>
+                        <div class="hr-sub"><?= hrms_e($array['associatenumber']) ?> · <?= hrms_e($array['position'] ?: 'No designation') ?><?= $array['engagement'] ? ' · ' . hrms_e($array['engagement']) : '' ?></div>
+                        <div class="hr-facts">
+                            <div><span>Joined</span><?= !empty($array['doj']) ? hrms_e(date('d M Y', strtotime($array['doj']))) : '—' ?></div>
+                            <div><span>Base branch</span><?= hrms_e(locationName($locationMap, $array['basebranch']) ?: '—') ?></div>
+                            <div><span>Supervisor</span><?= hrms_e($supervisorLabel ?: '—') ?></div>
+                            <div><span>Grade</span><?= hrms_e($array['grade'] ?: '—') ?></div>
+                            <?php if (!empty($array['effectivedate'])): ?><div><span>Last working day</span><?= hrms_e(date('d M Y', strtotime($array['effectivedate']))) ?></div><?php endif; ?>
+                        </div>
+                        <div class="hr-links dropdowns-container">
+                            <div class="dropdown-container" id="viewHierarchyContainer">
+                                <span id="viewHierarchyBtn" data-associate="<?= hrms_e($array['associatenumber']) ?>" style="cursor: pointer;" role="button" tabindex="0">
+                                    Hierarchy
+                                    <span class="down-arrow"><i class="bi bi-chevron-down"></i></span>
+                                </span>
+                                <div id="hierarchyDropdown" class="floating-dropdown" style="display: none;"></div>
+                            </div>
+                            <div class="dropdown-container" id="viewReporteesContainer">
+                                <span id="viewReporteesBtn" data-associate="<?= hrms_e($array['associatenumber']) ?>" style="cursor: pointer;" role="button" tabindex="0">
+                                    Reportees
+                                    <span class="down-arrow"><i class="bi bi-chevron-down"></i></span>
+                                </span>
+                                <div id="reporteesDropdown" class="floating-dropdown" style="display: none;"></div>
+                            </div>
+                        </div>
+                    </div>
 
-                                    <!-- Header -->
-                                    <div class="header_two">
-                                        <div class="profile-img">
-                                            <?php
-                                            if (!empty($array['photo'])) {
-                                                echo '<img src="' . hrms_url($array['photo']) . '" alt="Profile Image" class="profile-img-img">';
-                                            } else {
-                                                $name = $array['fullname'];
-                                                $initials = strtoupper(substr($name, 0, 1) . substr(strrchr($name, ' '), 1, 1)); // Get initials
-                                                echo '<span class="initials">' . hrms_e($initials) . '</span>';
-                                            }
-                                            ?>
-                                        </div>
+                    <div class="contact-info hr-contact">
+                        <div><i class="bi bi-telephone"></i><?= hrms_e($array['phone'] ?: '—') ?></div>
+                        <div><i class="bi bi-envelope"></i><?= hrms_e($array['email'] ?: '—') ?></div>
+                        <div><i class="bi bi-geo-alt"></i><?= hrms_e(locationName($locationMap, $array['depb']) ?: locationName($locationMap, $array['basebranch']) ?: '—') ?></div>
+                    </div>
+                </div>
 
-                                        <div class="primary-details">
-                                            <p style="font-size: large;"><?php echo hrms_e($array['fullname']); ?></p>
-                                            <p><?php echo hrms_e($array['associatenumber']); ?><br><?php echo hrms_e($array['engagement']); ?><br>Designation: <?php echo hrms_e($array['position']); ?></p>
-                                            <!-- Wrapper for both dropdowns -->
-                                            <div class="dropdowns-container d-flex gap-3">
-                                                <!-- View Hierarchy clickable text with down arrow -->
-                                                <div class="dropdown-container" id="viewHierarchyContainer">
-                                                    <span id="viewHierarchyBtn" data-associate="<?php echo hrms_e($array['associatenumber']); ?>" style="cursor: pointer;">
-                                                        View Hierarchy
-                                                        <span class="down-arrow" style="font-size: 16px; margin-left: 5px;">
-                                                            <i class="bi bi-chevron-down"></i>
-                                                        </span> <!-- Down arrow -->
-                                                    </span>
+                <?php if ($pendingFields): ?>
+                    <div class="hr-pending"><i class="bi bi-hourglass-split mt-1"></i>
+                        <div><b>Waiting for approval:</b> <?= hrms_e(implode(', ', array_map(fn($f) => hrms_label($f['fieldname']), $pendingFields))) ?>.
+                            <?= $search_id === $associatenumber ? 'These will change on your profile once an Admin approves them.' : '' ?></div>
+                    </div>
+                <?php endif; ?>
 
-                                                    <div id="hierarchyDropdown" class="floating-dropdown" style="display: none;">
-                                                        <!-- Hierarchy will be dynamically populated here -->
-                                                    </div>
-                                                </div>
+                <!-- Menu for phones -->
+                <div class="d-md-none accordion" id="mobileAccordion">
+                    <div class="accordion-item">
+                        <h2 class="accordion-header" id="headingMenu">
+                            <button class="accordion-button collapsed" type="button" data-bs-toggle="collapse" data-bs-target="#menuCollapse" aria-expanded="false" aria-controls="menuCollapse">Menu</button>
+                        </h2>
+                        <div id="menuCollapse" class="accordion-collapse collapse" aria-labelledby="headingMenu" data-bs-parent="#mobileAccordion">
+                            <div class="accordion-body p-2">
+                                <ul id="mobile-menu-items" class="nav flex-column"></ul>
+                            </div>
+                        </div>
+                    </div>
+                </div>
 
-                                                <!-- View Reportees clickable text with down arrow -->
-                                                <div class="dropdown-container" id="viewReporteesContainer">
-                                                    <span id="viewReporteesBtn" data-associate="<?php echo hrms_e($array['associatenumber']); ?>" style="cursor: pointer;">
-                                                        View Reportees
-                                                        <span class="down-arrow" style="font-size: 16px; margin-left: 5px;">
-                                                            <i class="bi bi-chevron-down"></i>
-                                                        </span> <!-- Down arrow -->
-                                                    </span>
+                <!-- Menu items (written once, copied into the side menu and the phone menu) -->
+                <ul id="menu-items" class="d-none">
+                    <li class="nav-item"><a class="nav-link active" href="#employee-details" data-bs-toggle="tab"><i class="bi bi-person me-2"></i>Employee Details</a></li>
+                    <li class="nav-item"><a class="nav-link" href="#work-details" data-bs-toggle="tab"><i class="bi bi-briefcase me-2"></i>Work Details</a></li>
+                    <li class="nav-item"><a class="nav-link" href="#qualifications_experience" data-bs-toggle="tab"><i class="bi bi-mortarboard me-2"></i>Qualifications and Experience</a></li>
+                    <li class="nav-item"><a class="nav-link" href="#status_compensation" data-bs-toggle="tab"><i class="bi bi-wallet2 me-2"></i>Status & Compensation</a></li>
+                    <li class="nav-item"><a class="nav-link" href="#social" data-bs-toggle="tab"><i class="bi bi-linkedin me-2"></i>Social</a></li>
+                    <?php if ($role === 'Admin'): ?>
+                        <li class="nav-item"><a class="nav-link" href="#admin_console" data-bs-toggle="tab"><i class="bi bi-shield-lock me-2"></i>Admin console</a></li>
+                    <?php endif; ?>
+                </ul>
 
-                                                    <div id="reporteesDropdown" class="floating-dropdown" style="display: none;">
-                                                        <!-- Reportees will be dynamically populated here -->
-                                                    </div>
-                                                </div>
-                                            </div>
+                <div class="hr-layout">
+                    <div class="sidebar_two d-none d-md-block" id="sidebar_two">
+                        <ul class="nav flex-column" id="sidebar-menu"></ul>
+                    </div>
 
-
-                                        </div>
-                                        <div class="contact-info">
-                                            <p><?php echo hrms_e($array['phone']); ?></p>
-                                            <p><?php echo htmlspecialchars(locationName($locationMap, $array["basebranch"])); ?></p>
-                                            <p><?php echo hrms_e($array['email']); ?></p>
-                                        </div>
-                                    </div>
-
-                                    <!-- Main Layout -->
-                                    <!-- Accordion for Mobile (Visible Only on Small Screens) -->
-                                    <div class="d-md-none accordion" id="mobileAccordion">
-                                        <div class="accordion-item">
-                                            <h2 class="accordion-header" id="headingMenu">
-                                                <button class="accordion-button collapsed" type="button" data-bs-toggle="collapse" data-bs-target="#menuCollapse" aria-expanded="false" aria-controls="menuCollapse">
-                                                    Menu
-                                                </button>
-                                            </h2>
-                                            <div id="menuCollapse" class="accordion-collapse collapse" aria-labelledby="headingMenu" data-bs-parent="#mobileAccordion">
-                                                <div class="accordion-body">
-                                                    <ul id="mobile-menu-items" class="nav flex-column">
-                                                        <!-- Menu items will be injected here dynamically -->
-                                                    </ul>
-                                                </div>
-                                            </div>
-                                        </div>
-                                    </div>
-                                    <div class="d-flex">
-                                        <!-- sidebar_two -->
-                                        <!-- Container for Menu Items (Written Only Once) -->
-                                        <ul id="menu-items" class="d-none">
-                                            <li class="nav-item">
-                                                <a class="nav-link active" href="#employee-details" data-bs-toggle="tab">Employee Details</a>
-                                            </li>
-                                            <li class="nav-item">
-                                                <a class="nav-link" href="#work-details" data-bs-toggle="tab">Work Details</a>
-                                            </li>
-                                            <li class="nav-item">
-                                                <a class="nav-link" href="#qualifications_experience" data-bs-toggle="tab">Qualifications and Experience</a>
-                                            </li>
-                                            <!-- <li class="nav-item">
-                                                <a class="nav-link" href="#published-documents" data-bs-toggle="tab">Learnings</a>
-                                            </li> -->
-                                            <li class="nav-item">
-                                                <a class="nav-link" href="#status_compensation" data-bs-toggle="tab">Status & Compensation</a>
-                                            </li>
-                                            <li class="nav-item">
-                                                <a class="nav-link" href="#social" data-bs-toggle="tab">Social</a>
-                                            </li>
-                                            <?php if ($role === 'Admin'): ?>
-                                                <li class="nav-item">
-                                                    <a class="nav-link" href="#admin_console" data-bs-toggle="tab">Admin console</a>
-                                                </li>
-                                            <?php endif; ?>
-                                        </ul>
-
-                                        <!-- Sidebar for Desktop (Visible Only on Medium and Larger Screens) -->
-                                        <div class="sidebar_two d-none d-md-block" id="sidebar_two">
-                                            <ul class="nav flex-column" id="sidebar-menu">
-                                                <!-- Menu items will be inserted here by JavaScript -->
-                                            </ul>
-                                        </div>
-
-                                        <!-- Content Area -->
-
-                                        <div class="content tab-content container-fluid">
+                    <div class="content tab-content">
                                             <form name="signup" id="signup" action="#" method="post" enctype="multipart/form-data">
                                                 <fieldset>
                                                     <!-- Employee Details Tab -->
@@ -1056,10 +864,11 @@ echo "<script>
                                                             <div class="card-header">
                                                                 Communication Details
                                                                 <?php if (in_array('address_details', $accessible_cards)) : ?>
-                                                                    <span class="edit-icon" onclick="toggleEdit('address_details')"><i class="bi bi-pencil"></i></span>
-                                                                    <span class="save-icon" id="saveIcon" style="display:none;" onclick="saveChanges()">
-                                                                        <i class="bi bi-save"></i>
-                                                                    </span>
+                                                                    <div class="hr-acts">
+                                                                    <button type="button" class="hr-cancel" onclick="hrmsCancelEdit('address_details')">Cancel</button>
+                                                                    <span class="edit-icon" role="button" tabindex="0" onclick="toggleEdit('address_details')"><i class="bi bi-pencil"></i> Edit</span>
+                                                                    <span class="save-icon" id="saveIcon" role="button" tabindex="0" style="display:none;" onclick="saveChanges()"><i class="bi bi-check2"></i> Save</span>
+                                                                </div>
                                                                 <?php endif; ?>
                                                             </div>
                                                             <div class="card-body">
@@ -1123,12 +932,11 @@ echo "<script>
                                                             <div class="card-header">
                                                                 Personal Details
                                                                 <?php if (in_array('national_identifier', $accessible_cards)) : ?>
-                                                                    <span class="edit-icon" onclick="toggleEdit('national_identifier')">
-                                                                        <i class="bi bi-pencil"></i>
-                                                                    </span>
-                                                                    <span class="save-icon" id="saveIcon" style="display:none;" onclick="saveChanges()">
-                                                                        <i class="bi bi-save"></i>
-                                                                    </span>
+                                                                    <div class="hr-acts">
+                                                                    <button type="button" class="hr-cancel" onclick="hrmsCancelEdit('national_identifier')">Cancel</button>
+                                                                    <span class="edit-icon" role="button" tabindex="0" onclick="toggleEdit('national_identifier')"><i class="bi bi-pencil"></i> Edit</span>
+                                                                    <span class="save-icon" id="saveIcon" role="button" tabindex="0" style="display:none;" onclick="saveChanges()"><i class="bi bi-check2"></i> Save</span>
+                                                                </div>
                                                                 <?php endif; ?>
                                                             </div>
                                                             <div class="card-body">
@@ -1205,12 +1013,11 @@ echo "<script>
                                                             <div class="card-header">
                                                                 Emergency Contact Details
                                                                 <?php if (in_array('emergency_contacts', $accessible_cards)) : ?>
-                                                                    <span class="edit-icon" onclick="toggleEdit('emergency_contacts')">
-                                                                        <i class="bi bi-pencil"></i>
-                                                                    </span>
-                                                                    <span class="save-icon" id="saveIcon" style="display:none;" onclick="saveChanges()">
-                                                                        <i class="bi bi-save"></i>
-                                                                    </span>
+                                                                    <div class="hr-acts">
+                                                                    <button type="button" class="hr-cancel" onclick="hrmsCancelEdit('emergency_contacts')">Cancel</button>
+                                                                    <span class="edit-icon" role="button" tabindex="0" onclick="toggleEdit('emergency_contacts')"><i class="bi bi-pencil"></i> Edit</span>
+                                                                    <span class="save-icon" id="saveIcon" role="button" tabindex="0" style="display:none;" onclick="saveChanges()"><i class="bi bi-check2"></i> Save</span>
+                                                                </div>
                                                                 <?php endif; ?>
                                                             </div>
                                                             <div class="card-body">
@@ -1285,12 +1092,11 @@ echo "<script>
                                                             <div class="card-header">
                                                                 Religion and Caste Details
                                                                 <?php if (in_array('religion-caste', $accessible_cards)) : ?>
-                                                                    <span class="edit-icon" onclick="toggleEdit('religion-caste')">
-                                                                        <i class="bi bi-pencil"></i>
-                                                                    </span>
-                                                                    <span class="save-icon" id="saveIcon" style="display:none;" onclick="saveChanges()">
-                                                                        <i class="bi bi-save"></i>
-                                                                    </span>
+                                                                    <div class="hr-acts">
+                                                                    <button type="button" class="hr-cancel" onclick="hrmsCancelEdit('religion-caste')">Cancel</button>
+                                                                    <span class="edit-icon" role="button" tabindex="0" onclick="toggleEdit('religion-caste')"><i class="bi bi-pencil"></i> Edit</span>
+                                                                    <span class="save-icon" id="saveIcon" role="button" tabindex="0" style="display:none;" onclick="saveChanges()"><i class="bi bi-check2"></i> Save</span>
+                                                                </div>
                                                                 <?php endif; ?>
                                                             </div>
                                                             <div class="card-body">
@@ -1385,12 +1191,11 @@ echo "<script>
                                                             <div class="card-header">
                                                                 Current Location
                                                                 <?php if (in_array('current-location', $accessible_cards)) : ?>
-                                                                    <span class="edit-icon" onclick="toggleEdit('current-location')">
-                                                                        <i class="bi bi-pencil"></i>
-                                                                    </span>
-                                                                    <span class="save-icon" id="saveIcon" style="display:none;" onclick="saveChanges()">
-                                                                        <i class="bi bi-save"></i>
-                                                                    </span>
+                                                                    <div class="hr-acts">
+                                                                    <button type="button" class="hr-cancel" onclick="hrmsCancelEdit('current-location')">Cancel</button>
+                                                                    <span class="edit-icon" role="button" tabindex="0" onclick="toggleEdit('current-location')"><i class="bi bi-pencil"></i> Edit</span>
+                                                                    <span class="save-icon" id="saveIcon" role="button" tabindex="0" style="display:none;" onclick="saveChanges()"><i class="bi bi-check2"></i> Save</span>
+                                                                </div>
                                                                 <?php endif; ?>
                                                             </div>
                                                             <div class="card-body">
@@ -1439,12 +1244,11 @@ echo "<script>
                                                             <div class="card-header">
                                                                 Current Project
                                                                 <?php if (in_array('current_project', $accessible_cards)) : ?>
-                                                                    <span class="edit-icon" onclick="toggleEdit('current_project')">
-                                                                        <i class="bi bi-pencil"></i>
-                                                                    </span>
-                                                                    <span class="save-icon" id="saveIcon" style="display:none;" onclick="saveChanges()">
-                                                                        <i class="bi bi-save"></i>
-                                                                    </span>
+                                                                    <div class="hr-acts">
+                                                                    <button type="button" class="hr-cancel" onclick="hrmsCancelEdit('current_project')">Cancel</button>
+                                                                    <span class="edit-icon" role="button" tabindex="0" onclick="toggleEdit('current_project')"><i class="bi bi-pencil"></i> Edit</span>
+                                                                    <span class="save-icon" id="saveIcon" role="button" tabindex="0" style="display:none;" onclick="saveChanges()"><i class="bi bi-check2"></i> Save</span>
+                                                                </div>
                                                                 <?php endif; ?>
                                                             </div>
                                                             <div class="card-body">
@@ -1578,22 +1382,16 @@ echo "<script>
                                                         <div class="card" id="roles">
                                                             <div class="card-header">
                                                                 Roles
+                                                                <a href="#" class="hr-hist" onclick="showEmploymentHistory('<?php echo hrms_e($search_id); ?>'); return false;"
+                                                                    title="Change history of Type of Association, Job Type, Designation and Grade"><i class="bi bi-clock-history"></i> History</a>
                                                                 <?php if (in_array('current_project', $accessible_cards)) : ?>
-                                                                    <span class="edit-icon" onclick="toggleEdit('roles')">
-                                                                        <i class="bi bi-pencil"></i>
-                                                                    </span>
-                                                                    <span class="save-icon" id="saveIcon" style="display:none;" onclick="saveChanges()">
-                                                                        <i class="bi bi-save"></i>
-                                                                    </span>
+                                                                    <div class="hr-acts">
+                                                                    <button type="button" class="hr-cancel" onclick="hrmsCancelEdit('roles')">Cancel</button>
+                                                                    <span class="edit-icon" role="button" tabindex="0" onclick="toggleEdit('roles')"><i class="bi bi-pencil"></i> Edit</span>
+                                                                    <span class="save-icon" id="saveIcon" role="button" tabindex="0" style="display:none;" onclick="saveChanges()"><i class="bi bi-check2"></i> Save</span>
+                                                                </div>
                                                                 <?php endif; ?>
                                                             </div>
-                                                            <span class="text-end pe-3">
-                                                                <a href="#" class="text-muted"
-                                                                    onclick="showEmploymentHistory('<?php echo $search_id; ?>'); return false;"
-                                                                    title="View change history of Type of Association, Job Type, Designation, Grade">
-                                                                    <i class="bi bi-clock-history"></i> View History
-                                                                </a>
-                                                            </span>
                                                             <div class="card-body">
                                                                 <div class="table-responsive">
                                                                     <table class="table table-borderless">
@@ -1753,12 +1551,11 @@ echo "<script>
                                                             <div class="card-header">
                                                                 Qualification Details
                                                                 <?php if (in_array('qualification', $accessible_cards)) : ?>
-                                                                    <span class="edit-icon" onclick="toggleEdit('qualification')">
-                                                                        <i class="bi bi-pencil"></i>
-                                                                    </span>
-                                                                    <span class="save-icon" id="saveIcon" style="display:none;" onclick="saveChanges()">
-                                                                        <i class="bi bi-save"></i>
-                                                                    </span>
+                                                                    <div class="hr-acts">
+                                                                    <button type="button" class="hr-cancel" onclick="hrmsCancelEdit('qualification')">Cancel</button>
+                                                                    <span class="edit-icon" role="button" tabindex="0" onclick="toggleEdit('qualification')"><i class="bi bi-pencil"></i> Edit</span>
+                                                                    <span class="save-icon" id="saveIcon" role="button" tabindex="0" style="display:none;" onclick="saveChanges()"><i class="bi bi-check2"></i> Save</span>
+                                                                </div>
                                                                 <?php endif; ?>
                                                             </div>
 
@@ -1842,12 +1639,11 @@ echo "<script>
                                                             <div class="card-header">
                                                                 Experience
                                                                 <?php if (in_array('experience', $accessible_cards)) : ?>
-                                                                    <span class="edit-icon" onclick="toggleEdit('experience')">
-                                                                        <i class="bi bi-pencil"></i>
-                                                                    </span>
-                                                                    <span class="save-icon" id="saveIcon" style="display:none;" onclick="saveChanges()">
-                                                                        <i class="bi bi-save"></i>
-                                                                    </span>
+                                                                    <div class="hr-acts">
+                                                                    <button type="button" class="hr-cancel" onclick="hrmsCancelEdit('experience')">Cancel</button>
+                                                                    <span class="edit-icon" role="button" tabindex="0" onclick="toggleEdit('experience')"><i class="bi bi-pencil"></i> Edit</span>
+                                                                    <span class="save-icon" id="saveIcon" role="button" tabindex="0" style="display:none;" onclick="saveChanges()"><i class="bi bi-check2"></i> Save</span>
+                                                                </div>
                                                                 <?php endif; ?>
                                                             </div>
                                                             <div class="card-body">
@@ -1891,12 +1687,11 @@ echo "<script>
                                                             <div class="card-header">
                                                                 Compensation
                                                                 <?php if (in_array('compensation', $accessible_cards)) : ?>
-                                                                    <span class="edit-icon" onclick="toggleEdit('compensation')">
-                                                                        <i class="bi bi-pencil"></i>
-                                                                    </span>
-                                                                    <span class="save-icon" id="saveIcon" style="display:none;" onclick="saveChanges()">
-                                                                        <i class="bi bi-save"></i>
-                                                                    </span>
+                                                                    <div class="hr-acts">
+                                                                    <button type="button" class="hr-cancel" onclick="hrmsCancelEdit('compensation')">Cancel</button>
+                                                                    <span class="edit-icon" role="button" tabindex="0" onclick="toggleEdit('compensation')"><i class="bi bi-pencil"></i> Edit</span>
+                                                                    <span class="save-icon" id="saveIcon" role="button" tabindex="0" style="display:none;" onclick="saveChanges()"><i class="bi bi-check2"></i> Save</span>
+                                                                </div>
                                                                 <?php endif; ?>
                                                             </div>
                                                             <div class="card-body">
@@ -1919,12 +1714,11 @@ echo "<script>
                                                             <div class="card-header">
                                                                 Employee Status
                                                                 <?php if (in_array('employee_status', $accessible_cards)) : ?>
-                                                                    <span class="edit-icon" onclick="toggleEdit('employee_status')">
-                                                                        <i class="bi bi-pencil"></i>
-                                                                    </span>
-                                                                    <span class="save-icon" id="saveIcon" style="display:none;" onclick="saveChanges()">
-                                                                        <i class="bi bi-save"></i>
-                                                                    </span>
+                                                                    <div class="hr-acts">
+                                                                    <button type="button" class="hr-cancel" onclick="hrmsCancelEdit('employee_status')">Cancel</button>
+                                                                    <span class="edit-icon" role="button" tabindex="0" onclick="toggleEdit('employee_status')"><i class="bi bi-pencil"></i> Edit</span>
+                                                                    <span class="save-icon" id="saveIcon" role="button" tabindex="0" style="display:none;" onclick="saveChanges()"><i class="bi bi-check2"></i> Save</span>
+                                                                </div>
                                                                 <?php endif; ?>
                                                             </div>
                                                             <div class="card-body">
@@ -2011,12 +1805,11 @@ echo "<script>
                                                             <div class="card-header">
                                                                 Social
                                                                 <?php if (in_array('social', $accessible_cards)) : ?>
-                                                                    <span class="edit-icon" onclick="toggleEdit('social')">
-                                                                        <i class="bi bi-pencil"></i>
-                                                                    </span>
-                                                                    <span class="save-icon" id="saveIcon" style="display:none;" onclick="saveChanges()">
-                                                                        <i class="bi bi-save"></i>
-                                                                    </span>
+                                                                    <div class="hr-acts">
+                                                                    <button type="button" class="hr-cancel" onclick="hrmsCancelEdit('social')">Cancel</button>
+                                                                    <span class="edit-icon" role="button" tabindex="0" onclick="toggleEdit('social')"><i class="bi bi-pencil"></i> Edit</span>
+                                                                    <span class="save-icon" id="saveIcon" role="button" tabindex="0" style="display:none;" onclick="saveChanges()"><i class="bi bi-check2"></i> Save</span>
+                                                                </div>
                                                                 <?php endif; ?>
                                                             </div>
                                                             <div class="card-body">
@@ -2043,12 +1836,11 @@ echo "<script>
                                                                 <div class="card-header">
                                                                     Photo Approval
                                                                     <?php if (in_array('admin_console', $accessible_cards)) : ?>
-                                                                        <span class="edit-icon" onclick="toggleEdit('admin_console')">
-                                                                            <i class="bi bi-pencil"></i>
-                                                                        </span>
-                                                                        <span class="save-icon" id="saveIcon" style="display:none;" onclick="saveChanges()">
-                                                                            <i class="bi bi-save"></i>
-                                                                        </span>
+                                                                        <div class="hr-acts">
+                                                                    <button type="button" class="hr-cancel" onclick="hrmsCancelEdit('admin_console')">Cancel</button>
+                                                                    <span class="edit-icon" role="button" tabindex="0" onclick="toggleEdit('admin_console')"><i class="bi bi-pencil"></i> Edit</span>
+                                                                    <span class="save-icon" id="saveIcon" role="button" tabindex="0" style="display:none;" onclick="saveChanges()"><i class="bi bi-check2"></i> Save</span>
+                                                                </div>
                                                                     <?php endif; ?>
                                                                 </div>
                                                                 <div class="card-body">
@@ -2077,12 +1869,11 @@ echo "<script>
                                                                 <div class="card-header">
                                                                     Miscellaneous
                                                                     <?php if (in_array('miscellaneous', $accessible_cards)) : ?>
-                                                                        <span class="edit-icon" onclick="toggleEdit('miscellaneous')">
-                                                                            <i class="bi bi-pencil"></i>
-                                                                        </span>
-                                                                        <span class="save-icon" id="saveIcon" style="display:none;" onclick="saveChanges()">
-                                                                            <i class="bi bi-save"></i>
-                                                                        </span>
+                                                                        <div class="hr-acts">
+                                                                    <button type="button" class="hr-cancel" onclick="hrmsCancelEdit('miscellaneous')">Cancel</button>
+                                                                    <span class="edit-icon" role="button" tabindex="0" onclick="toggleEdit('miscellaneous')"><i class="bi bi-pencil"></i> Edit</span>
+                                                                    <span class="save-icon" id="saveIcon" role="button" tabindex="0" style="display:none;" onclick="saveChanges()"><i class="bi bi-check2"></i> Save</span>
+                                                                </div>
                                                                     <?php endif; ?>
                                                                 </div>
                                                                 <div class="card-body">
@@ -2175,14 +1966,9 @@ echo "<script>
                                                 </fieldset>
                                             </form>
 
-                                        </div>
-                                    </div>
-                                </div>
-                            <?php } ?>
-                        </div>
                     </div>
-                </div><!-- End Reports -->
-            </div>
+                </div>
+            <?php } ?>
         </section>
 
     </main><!-- End #main -->
@@ -2382,6 +2168,20 @@ echo "<script>
             if (window.hrmsDocConfirm) window.hrmsDocConfirm.refresh();
         }
 
+        // Cancel: put the card's fields back to what was loaded and leave edit mode
+        function hrmsCancelEdit(sectionId) {
+            const section = document.getElementById(sectionId);
+            if (!section || !section.classList.contains('editing')) return;
+            section.querySelectorAll('input, select, textarea').forEach(el => {
+                if (el.type === 'hidden') return;
+                if (el.type === 'checkbox' || el.type === 'radio') el.checked = el.defaultChecked;
+                else if (el.tagName === 'SELECT') [...el.options].forEach(o => o.selected = o.defaultSelected);
+                else el.value = el.defaultValue;
+                el.dispatchEvent(new Event('change', { bubbles: true }));
+            });
+            toggleEdit(sectionId);
+        }
+
         // Checks the browser can't express with patterns (same rules as the server)
         function hrmsCrossChecks() {
             const v = id => {
@@ -2407,6 +2207,11 @@ echo "<script>
             if (v('emergency_contact1') && v('emergency_contact1') === v('emergency_contact2')) errs.push('The two emergency contact numbers are the same.');
             return errs;
         }
+
+        document.addEventListener('keydown', e => {
+            const t = e.target;
+            if ((e.key === 'Enter' || e.key === ' ') && t.matches && t.matches('.edit-icon, .save-icon, #viewHierarchyBtn, #viewReporteesBtn')) { e.preventDefault(); t.click(); }
+        });
 
         function saveChanges() {
             const form = document.getElementById('signup');
@@ -3429,4 +3234,4 @@ echo "<script>
     </script>
 </body>
 
-</html>
+</html>

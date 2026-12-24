@@ -1029,279 +1029,83 @@ foreach ($card_access_levels as $card => $required_level) {
     <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.2.3/dist/css/bootstrap.min.css" rel="stylesheet" integrity="sha384-rbsA2VBKQhggwzxH7pPCaAqO46MgnOM80zW1RWuH61DGLwZJEdK2Kadq2F9CUG65" crossorigin="anonymous">
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css">
     <link href="https://cdn.jsdelivr.net/npm/select2@4.0.13/dist/css/select2.min.css" rel="stylesheet" />
-    <style>
-        /* Reuse HRMS portal styles */
-        .header_two {
-            padding: 20px;
-            display: flex;
-            align-items: center;
-            flex-wrap: wrap;
-        }
-
-        .profile-img {
-            width: 80px;
-            height: 80px;
-            border-radius: 50%;
-            background-color: #d9d9d9;
-            margin-right: 20px;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            text-align: center;
-            font-size: 24px;
-            font-weight: bold;
-            color: #fff;
-        }
-
-        .profile-img-img {
-            width: 100%;
-            height: 100%;
-            border-radius: 50%;
-            object-fit: cover;
-        }
-
-        .initials {
-            font-size: 24px;
-            font-weight: bold;
-            color: #fff;
-        }
-
-        .primary-details {
-            flex-grow: 1;
-        }
-
-        .primary-details p {
-            margin: 5px 0;
-        }
-
-        .contact-info {
-            text-align: right;
-        }
-
-        .contact-info p {
-            margin: 0;
-        }
-
-        .sidebar_two {
-            min-width: 250px;
-            background-color: #ffffff;
-            border-right: 1px solid #d9d9d9;
-            padding-top: 20px;
-            height: 100vh;
-        }
-
-        #sidebar_two .nav-link {
-            color: #31536C;
-            padding: 10px 20px;
-        }
-
-        #sidebar_two .nav-link:hover,
-        #sidebar_two .nav-link.active {
-            background-color: #e7f1ff;
-            border-left: 4px solid #31536C;
-            color: #31536C;
-        }
-
-        .content {
-            flex-grow: 1;
-            background-color: white;
-            padding: 20px;
-        }
-
-        .card {
-            border-radius: 8px;
-            border: none;
-            box-shadow: 0 2px 4px rgba(0, 0, 0, 0.1);
-            margin-bottom: 20px;
-        }
-
-        .card-header {
-            background-color: #f8f9fa;
-            color: black;
-            font-weight: bold;
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-        }
-
-        .tab-pane {
-            display: none;
-        }
-
-        .tab-pane.active {
-            display: block;
-        }
-
-        .edit-icon,
-        .save-icon {
-            color: #d3d3d3;
-            cursor: pointer;
-            font-size: 1.2rem;
-            transition: color 0.3s ease;
-        }
-
-        .edit-icon:hover,
-        .save-icon:hover {
-            color: #a0a0a0;
-        }
-
-        /* Media Queries */
-        @media (max-width: 768px) {
-            .header_two {
-                flex-direction: column;
-                align-items: flex-start;
-            }
-
-            .profile-img {
-                width: 60px;
-                height: 60px;
-                margin-right: 10px;
-            }
-
-            .contact-info {
-                text-align: left;
-            }
-
-            .sidebar_two {
-                display: none;
-            }
-        }
-
-        .accordion-body {
-            padding: 0;
-        }
-
-        .accordion-button:not(.collapsed) {
-            background-color: #e7f1ff;
-            color: #31536C;
-        }
-
-        .form-check {
-            margin-bottom: 10px;
-        }
-
-        /* Fix for Select2 within input-group */
-        .input-group .select2-container {
-            flex: 1 1 auto;
-            width: 1% !important;
-            /* Override Select2 width */
-        }
-
-        .input-group .select2-container .select2-selection {
-            border-top-right-radius: 0;
-            border-bottom-right-radius: 0;
-            height: calc(2.25rem + 2px);
-            border-color: #ced4da;
-        }
-
-        /* Fix border when focused */
-        .input-group .select2-container--focus .select2-selection {
-            border-color: #86b7fe;
-            box-shadow: 0 0 0 0.25rem rgba(13, 110, 253, 0.25);
-        }
-
-        /* Remove default Bootstrap border radius from the button */
-        .input-group .btn {
-            border-top-left-radius: 0;
-            border-bottom-left-radius: 0;
-        }
-    </style>
-    <style>
-        /* Status Badge next to name */
-
-        /* Status Flag in top-right corner */
-        .status-flag-container {
-            text-align: right;
-        }
-
-        .status-flag {
-            display: inline-flex;
-            align-items: center;
-            padding: 0.35rem 0.75rem;
-            border-radius: 0.5rem;
-            font-weight: 600;
-            font-size: 0.875rem;
-            box-shadow: 0 2px 4px rgba(0, 0, 0, 0.1);
-            transition: all 0.3s ease;
-            cursor: default;
-        }
-
-        .status-flag:hover {
-            transform: translateY(-2px);
-            box-shadow: 0 4px 8px rgba(0, 0, 0, 0.15);
-        }
-
-        .status-flag[data-status="Active"] {
-            background: linear-gradient(135deg, #d1e7dd 0%, #a3cfbb 100%);
-            color: #0a3622;
-            border-left: 4px solid #198754;
-        }
-
-        .status-flag[data-status="Inactive"] {
-            background: linear-gradient(135deg, #f8d7da 0%, #f1aeb5 100%);
-            color: #58151c;
-            border-left: 4px solid #dc3545;
-        }
-
-        .status-flag[data-status="Pending"] {
-            background: linear-gradient(135deg, #fff3cd 0%, #ffe69c 100%);
-            color: #664d03;
-            border-left: 4px solid #ffc107;
-        }
-
-        .flag-icon {
-            margin-right: 0.5rem;
-            font-size: 1rem;
-        }
-
-        .status-flag[data-status="Active"] .flag-icon {
-            color: #198754;
-        }
-
-        .status-flag[data-status="Inactive"] .flag-icon {
-            color: #dc3545;
-        }
-
-        .status-flag[data-status="Pending"] .flag-icon {
-            color: #ffc107;
-        }
-
-        .flag-text {
-            text-transform: uppercase;
-            letter-spacing: 0.5px;
-            font-size: 0.8rem;
-        }
-
-        .effective-date {
-            font-size: 0.75rem;
-            font-style: italic;
-        }
-
-        /* Responsive adjustments */
-        @media (max-width: 768px) {
-            .status-flag-container {
-                text-align: left;
-                margin-bottom: 1rem;
-            }
-
-            .status-flag {
-                display: inline-flex;
-            }
-
-            .contact-info p {
-                text-align: left;
-                margin-bottom: 0.25rem;
-            }
-        }
-    </style>
-    <!-- Template Main CSS File -->
     <link href="../assets_new/css/style.css?v=1.1.0" rel="stylesheet">
+    <link href="../assets_new/css/rssi-modern.css?v=1.0.0" rel="stylesheet">
+    <style>
+        /* ---------- Student profile – light, calm layout (same as HRMS) ---------- */
+        .hr-look { display: flex; gap: 10px; align-items: center; background: #fff; border: 1px solid var(--rm-line); border-radius: var(--rm-radius); padding: 10px 14px; margin-bottom: 14px; flex-wrap: wrap; }
+        .hr-look .select2-container { width: 340px !important; max-width: 100%; }
+        .select2-container .select2-selection--single { height: 34px; border: 1px solid #dee2e6; border-radius: 9px; padding: 2px 8px; }
+        .select2-container--default .select2-selection--single .select2-selection__arrow { height: 32px; }
+        .select2-container--default .select2-selection--single .select2-selection__rendered { line-height: 28px; padding-left: 0; }
+        .hr-hero { background: #fff; border: 1px solid var(--rm-line); border-radius: var(--rm-radius); padding: 20px 22px; margin-bottom: 16px; display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 18px; align-items: start; }
+        @media (max-width: 991px) { .hr-hero { grid-template-columns: auto minmax(0, 1fr); } .hr-hero .hr-contact { grid-column: 1 / -1; } }
+        .profile-img { width: 88px; height: 88px; border-radius: 50%; background: var(--rm-brand-soft); display: flex; align-items: center; justify-content: center; overflow: hidden; border: 3px solid #fff; box-shadow: 0 0 0 1px var(--rm-line); }
+        .profile-img-img { width: 100%; height: 100%; object-fit: cover; }
+        .initials { font-size: 28px; font-weight: 700; color: var(--rm-brand); }
+        .hr-name { font-size: 1.35rem; font-weight: 700; margin: 0; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; color: var(--rm-ink); }
+        .hr-sub { color: var(--rm-sub); font-size: .9rem; margin-top: 2px; }
+        .hr-facts { display: flex; flex-wrap: wrap; gap: 6px 26px; margin-top: 12px; font-size: .88rem; }
+        .hr-facts div span { display: block; font-size: .7rem; text-transform: uppercase; letter-spacing: .04em; color: var(--rm-sub); }
+        .hr-contact { font-size: .88rem; display: flex; flex-direction: column; gap: 6px; min-width: 220px; }
+        .hr-contact div { display: flex; gap: 8px; align-items: center; color: #374151; word-break: break-all; }
+        .hr-contact i { color: #94a3b8; }
+
+        .hr-layout { display: grid; grid-template-columns: 230px minmax(0, 1fr); gap: 18px; align-items: start; }
+        @media (max-width: 767px) { .hr-layout { grid-template-columns: 1fr; } }
+        .sidebar_two { background: #fff; border: 1px solid var(--rm-line); border-radius: var(--rm-radius); padding: 8px; position: sticky; top: 76px; }
+        #sidebar_two .nav-link, #mobile-menu-items .nav-link { color: #475569; padding: 9px 12px; border-radius: 9px; font-size: .9rem; font-weight: 600; border-left: 0; }
+        #sidebar_two .nav-link:hover { background: var(--rm-soft); color: var(--rm-ink); }
+        #sidebar_two .nav-link.active, #mobile-menu-items .nav-link.active { background: var(--rm-brand-soft); color: var(--rm-brand); }
+        #mobileAccordion { margin-bottom: 12px; }
+        #mobileAccordion .accordion-item { border: 1px solid var(--rm-line); border-radius: var(--rm-radius); overflow: hidden; }
+        .accordion-body { padding: 8px; }
+        .content { min-width: 0; padding: 0; background: transparent; }
+        .tab-pane { display: none; }
+        .tab-pane.active { display: block; }
+
+        .content .card { background: #fff; border: 1px solid var(--rm-line); border-radius: var(--rm-radius); box-shadow: none; margin-bottom: 16px; overflow: visible; }
+        .content .card-header { background: #fff; border-bottom: 1px solid #eef1f5; padding: 13px 18px; font-weight: 650; font-size: .98rem; color: var(--rm-ink); display: flex; align-items: center; gap: 10px; border-radius: var(--rm-radius) var(--rm-radius) 0 0; }
+        .content .card.editing { border-color: #b9cdf6; box-shadow: 0 0 0 3px rgba(53, 103, 214, .08); }
+        .content .card.editing .card-header { background: #f7f9ff; }
+        .content .card-body { padding: 6px 18px 10px; }
+        .hr-acts { margin-left: auto; display: flex; gap: 6px; align-items: center; }
+        .edit-icon, .save-icon, .hr-cancel { cursor: pointer; font-size: .82rem; font-weight: 600; border-radius: 8px; padding: 4px 12px; line-height: 1.5; user-select: none; }
+        .edit-icon { color: #475569; border: 1px solid var(--rm-line); background: #fff; }
+        .edit-icon:hover { color: var(--rm-brand); border-color: #cfdcf8; background: var(--rm-brand-soft); }
+        .save-icon { color: #fff; background: var(--rm-brand); border: 1px solid var(--rm-brand); }
+        .save-icon:hover { background: var(--rm-brand-hover); }
+        .hr-cancel { display: none; border: 1px solid transparent; background: none; color: var(--rm-sub); }
+        .hr-cancel:hover { color: var(--rm-ink); background: var(--rm-soft); }
+        .card.editing .hr-cancel { display: inline-block; }
+        .info-icon { cursor: pointer; color: var(--rm-sub); width: 30px; height: 30px; border-radius: 8px; display: inline-flex; align-items: center; justify-content: center; }
+        .info-icon:hover { background: var(--rm-soft); color: var(--rm-brand); }
+
+        .content .table { margin: 0; }
+        .content .table > tbody > tr > td { padding: 10px 0; border-bottom: 1px solid #f1f4f8; vertical-align: top; background: transparent; }
+        .content .table > tbody > tr:last-child > td { border-bottom: 0; }
+        .content .table > tbody > tr > td:first-child { width: 34%; padding-right: 16px; }
+        .content .table > tbody > tr > td:first-child label { color: var(--rm-sub); font-size: .84rem; font-weight: 500; margin: 0; }
+        .content .table > tbody > tr > td:last-child { color: var(--rm-ink); font-size: .92rem; word-break: break-word; }
+        .content .table .form-control, .content .table .form-select { max-width: 520px; }
+        .content .table td > span[id$="Text"]:empty::after { content: '—'; color: #c3cbd6; }
+        .content .table p { margin-bottom: .25rem; }
+        .form-check { margin-bottom: 10px; }
+        .input-group .select2-container { flex: 1 1 auto; width: 1% !important; }
+        @media (max-width: 575px) {
+            .content .table > tbody > tr > td { display: block; width: 100% !important; padding: 2px 0; border: 0; }
+            .content .table > tbody > tr > td:first-child { padding-top: 10px; }
+            .content .table > tbody > tr { border-bottom: 1px solid #f1f4f8; display: block; padding-bottom: 8px; }
+        }
+        .modal-header.bg-primary { background: #fff !important; color: var(--rm-ink) !important; border-bottom: 1px solid var(--rm-line); }
+        .modal-header.bg-primary .btn-close-white { filter: none; }
+    </style>
     <!-- JavaScript Library Files -->
     <script src="https://code.jquery.com/jquery-3.7.1.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/select2@4.0.13/dist/js/select2.min.js"></script>
 </head>
 
-<body>
+<body class="rm">
     <?php include 'includes/header.php'; ?>
     <?php include 'inactive_session_expire_check.php'; ?>
 
@@ -1311,133 +1115,80 @@ foreach ($card_access_levels as $card => $required_level) {
             <?php echo generateDynamicBreadcrumb(); ?>
         </div><!-- End Page Title -->
 
-        <section class="section dashboard">
-            <div class="row">
-                <div class="col-12">
-                    <div class="card">
-                        <div class="card-body">
-                            <br>
-                            <!-- Compact Top Right Search Form -->
-                            <div class="card shadow-sm">
-                                <div class="card-body p-3">
-                                    <form method="GET" action="" class="mb-0">
-                                        <div class="input-group">
-                                            <select class="form-select select2-hidden-accessible"
-                                                id="student_id"
-                                                name="student_id"
-                                                required
-                                                style="width: 100%;">
-                                                <?php if (!empty($_GET['student_id'])): ?>
-                                                    <option value="<?= htmlspecialchars($_GET['student_id']) ?>" selected>
-                                                        <?= htmlspecialchars($_GET['student_id']) ?>
-                                                    </option>
-                                                <?php endif; ?>
-                                            </select>
-                                            <button class="btn btn-primary" type="submit">
-                                                <i class="bi bi-search"></i>
-                                            </button>
-                                        </div>
-                                    </form>
-                                </div>
-                            </div>
+        <section class="section">
+            <form method="GET" action="" class="hr-look">
+                <label for="student_id" class="fw-semibold mb-0"><i class="bi bi-search"></i> Student</label>
+                <select class="form-select" id="student_id" name="student_id" required style="width: 100%;">
+                    <?php if (!empty($_GET['student_id'])): ?>
+                        <option value="<?= htmlspecialchars($_GET['student_id']) ?>" selected><?= htmlspecialchars($_GET['student_id']) ?></option>
+                    <?php endif; ?>
+                </select>
+                <button class="btn btn-primary btn-sm" type="submit">Open profile</button>
+                <a href="student.php" class="btn btn-light btn-sm ms-auto"><i class="bi bi-people"></i> Student list</a>
+            </form>
 
-                            <?php if ($search_id && !$resultArr): ?>
-                                <div class="alert alert-warning">
-                                    No student found with ID: <?php echo htmlspecialchars($search_id); ?>
-                                </div>
+            <?php if ($search_id && !$resultArr): ?>
+                <div class="alert alert-warning">No student found with ID <?= htmlspecialchars($search_id) ?>.</div>
+            <?php elseif (!$search_id): ?>
+                <div class="rm-stat rm-empty"><i class="bi bi-person-vcard"></i>Search for a student above to open their profile.</div>
+            <?php endif; ?>
+
+            <?php foreach ($resultArr as $array):
+                $activePlan = $activePlanByStudent[$array['student_id']] ?? null;
+                $displayClass    = $activePlan['class']         ?? null;
+                $displayCategory = $activePlan['category_type'] ?? null;
+                $displayLocation = $activePlan['location_name'] ?? null;
+                $st = (string)($array['filterstatus'] ?? '');
+                $initials = strtoupper(mb_substr((string)$array['studentname'], 0, 1) . mb_substr((string)strrchr((string)$array['studentname'], ' '), 1, 1));
+            ?>
+                <!-- Profile header -->
+                <div class="hr-hero header_two">
+                    <div class="profile-img">
+                        <?php if (!empty($array['photourl'])): ?>
+                            <img src="<?= htmlspecialchars($array['photourl'], ENT_QUOTES) ?>" alt="Student photo" class="profile-img-img" onerror="this.outerHTML='<span class=&quot;initials&quot;><?= htmlspecialchars($initials, ENT_QUOTES) ?></span>'">
+                        <?php else: ?>
+                            <span class="initials"><?= htmlspecialchars($initials) ?></span>
+                        <?php endif; ?>
+                    </div>
+                    <div class="primary-details">
+                        <h2 class="hr-name">
+                            <?= htmlspecialchars($array['studentname']) ?>
+                            <?php if (in_array('student_status', $accessible_cards)): ?>
+                                <span class="rm-pill <?= $st === 'Active' ? 'ok' : ($st === 'Inactive' ? 'bad' : 'wait') ?>" title="<?= !empty($array['effectivefrom']) ? 'Since ' . htmlspecialchars(date('d M Y', strtotime($array['effectivefrom']))) : '' ?>"><?= htmlspecialchars($st ?: 'Pending') ?><?= !empty($array['effectivefrom']) ? ' · since ' . htmlspecialchars(date('d M Y', strtotime($array['effectivefrom']))) : '' ?></span>
                             <?php endif; ?>
+                        </h2>
+                        <div class="hr-sub"><?= htmlspecialchars($array['student_id']) ?><?= !empty($array['category']) ? ' · ' . htmlspecialchars($array['category']) : '' ?><?= !empty($array['gender']) ? ' · ' . htmlspecialchars($array['gender']) : '' ?><?php if (!empty($array['dateofbirth'])): ?> · <?= (new DateTime($array['dateofbirth']))->diff(new DateTime())->y ?> yrs<?php endif; ?></div>
+                        <div class="hr-facts">
+                            <div><span>Class</span><?= $displayClass !== null ? htmlspecialchars($displayClass) : '<span class="text-muted" style="text-transform:none;letter-spacing:0;font-size:.88rem;display:inline">Class not tagged</span>' ?></div>
+                            <div><span>Plan</span><?= $displayCategory !== null ? htmlspecialchars($displayCategory) : '<span class="text-muted" style="text-transform:none;letter-spacing:0;font-size:.88rem;display:inline">No active plan</span>' ?></div>
+                            <div><span>Admitted</span><?= !empty($array['doa']) ? htmlspecialchars(date('d M Y', strtotime($array['doa']))) : '—' ?></div>
+                            <div><span>Location</span><?= $displayLocation !== null ? htmlspecialchars($displayLocation) : '—' ?></div>
+                        </div>
+                    </div>
+                    <div class="contact-info hr-contact">
+                        <div><i class="bi bi-telephone"></i><?= htmlspecialchars($array['contact'] ?? '') ?: 'No contact' ?></div>
+                        <div><i class="bi bi-envelope"></i><?= htmlspecialchars($array['emailaddress'] ?? '') ?: 'No email' ?></div>
+                        <div><i class="bi bi-geo-alt"></i><?= $displayLocation !== null ? htmlspecialchars($displayLocation) : 'No location found' ?></div>
+                    </div>
+                </div>
 
-                            <?php foreach ($resultArr as $array): ?>
-                                <div class="container-fluid">
+                <!-- Menu for phones -->
+                <div class="d-md-none accordion" id="mobileAccordion">
+                    <div class="accordion-item">
+                        <h2 class="accordion-header" id="headingMenu">
+                            <button class="accordion-button collapsed" type="button" data-bs-toggle="collapse" data-bs-target="#menuCollapse" aria-expanded="false" aria-controls="menuCollapse">Menu</button>
+                        </h2>
+                        <div id="menuCollapse" class="accordion-collapse collapse" aria-labelledby="headingMenu" data-bs-parent="#mobileAccordion">
+                            <div class="accordion-body">
+                                <ul id="mobile-menu-items" class="nav flex-column"></ul>
+                            </div>
+                        </div>
+                    </div>
+                </div>
 
-                                    <!-- Header -->
-                                    <div class="header_two">
-                                        <div class="profile-img">
-                                            <?php
-                                            if (!empty($array['photourl'])) {
-                                                $preview_url = $array['photourl'];
-                                                echo '<img src="' . $preview_url . '" alt="Profile Image" class="profile-img-img">';
-                                            } else {
-                                                $name = $array['studentname'];
-                                                $initials = strtoupper(substr($name, 0, 1) . substr(strrchr($name, ' '), 1, 1));
-                                                echo '<span class="initials">' . $initials . '</span>';
-                                            }
-                                            ?>
-                                        </div>
-
-                                        <?php
-                                        // Resolve display values strictly from the active plan (no master fallback)
-                                        $activePlan = $activePlanByStudent[$array['student_id']] ?? null;
-
-                                        $displayClass    = $activePlan['class']         ?? null;
-                                        $displayCategory = $activePlan['category_type'] ?? null;
-                                        $displayLocation = $activePlan['location_name'] ?? null;
-                                        ?>
-                                        <div class="primary-details">
-                                            <p style="font-size: large;">
-                                                <?php echo htmlspecialchars($array["studentname"]) ?>
-                                            </p>
-                                            <p>
-                                                <?php echo htmlspecialchars($array["student_id"]) ?><br>
-                                                <?php echo htmlspecialchars($array["category"] ?? '') ?><br>
-                                                <?php echo $displayClass !== null ? htmlspecialchars($displayClass) : 'Class not tagged'; ?>
-                                                /
-                                                <?php echo $displayCategory !== null ? htmlspecialchars($displayCategory) : 'No active plan'; ?>
-                                            </p><br>
-                                        </div>
-
-                                        <div class="contact-info">
-                                            <!-- Status flag in top-right corner -->
-                                            <?php if (in_array('student_status', $accessible_cards)): ?>
-                                                <div class="status-flag-container position-relative mb-2">
-                                                    <div class="status-flag" data-status="<?php echo $array['filterstatus']; ?>">
-                                                        <span class="flag-icon">
-                                                            <?php if ($array['filterstatus'] == 'Active'): ?>
-                                                                <i class="bi bi-check-circle-fill"></i>
-                                                            <?php elseif ($array['filterstatus'] == 'Inactive'): ?>
-                                                                <i class="bi bi-x-circle-fill"></i>
-                                                            <?php else: ?>
-                                                                <i class="bi bi-question-circle-fill"></i>
-                                                            <?php endif; ?>
-                                                        </span>
-                                                        <span class="flag-text"><?php echo $array['filterstatus']; ?></span>
-                                                    </div>
-                                                    <?php if (!empty($array['effectivefrom'])): ?>
-                                                        <div class="effective-date small text-muted mt-1">
-                                                            Since: <?php echo date('d/m/Y', strtotime($array['effectivefrom'])); ?>
-                                                        </div>
-                                                    <?php endif; ?>
-                                                </div>
-                                            <?php endif; ?>
-
-                                            <p><?php echo $array["contact"] ?? 'No contact' ?></p>
-                                            <p>
-                                                <?php echo $displayLocation !== null ? htmlspecialchars($displayLocation) : 'No location found'; ?>
-                                            </p>
-                                            <p><?php echo $array["emailaddress"] ?? 'No email' ?></p>
-                                        </div>
-                                    </div>
-
-                                    <!-- Main Layout -->
-                                    <div class="d-md-none accordion" id="mobileAccordion">
-                                        <div class="accordion-item">
-                                            <h2 class="accordion-header" id="headingMenu">
-                                                <button class="accordion-button collapsed" type="button" data-bs-toggle="collapse" data-bs-target="#menuCollapse" aria-expanded="false" aria-controls="menuCollapse">
-                                                    Menu
-                                                </button>
-                                            </h2>
-                                            <div id="menuCollapse" class="accordion-collapse collapse" aria-labelledby="headingMenu" data-bs-parent="#mobileAccordion">
-                                                <div class="accordion-body">
-                                                    <ul id="mobile-menu-items" class="nav flex-column"></ul>
-                                                </div>
-                                            </div>
-                                        </div>
-                                    </div>
-
-                                    <div class="d-flex">
-                                        <!-- Sidebar -->
-                                        <div class="sidebar_two d-none d-md-block" id="sidebar_two">
-                                            <ul class="nav flex-column" id="sidebar-menu">
+                <div class="hr-layout">
+                    <div class="sidebar_two d-none d-md-block" id="sidebar_two">
+<ul class="nav flex-column" id="sidebar-menu">
                                                 <?php if (in_array('basic_details', $accessible_cards)): ?>
                                                     <li class="nav-item">
                                                         <a class="nav-link active" href="#basic_details" data-bs-toggle="tab">Basic Details</a>
@@ -1509,10 +1260,9 @@ foreach ($card_access_levels as $card => $required_level) {
                                                     </li>
                                                 <?php endif; ?>
                                             </ul>
-                                        </div>
+                    </div>
 
-                                        <!-- Content Area -->
-                                        <div class="content tab-content container-fluid">
+                    <div class="content tab-content">
                                             <form name="studentProfileForm" id="studentProfileForm" action="#" method="post" enctype="multipart/form-data">
                                                 <!-- Basic Details Tab -->
                                                 <div id="basic_details" class="tab-pane active" role="tabpanel">
@@ -1520,12 +1270,11 @@ foreach ($card_access_levels as $card => $required_level) {
                                                         <div class="card-header">
                                                             Basic Details
                                                             <?php if (in_array('basic_details', $accessible_cards)): ?>
-                                                                <span class="edit-icon" onclick="toggleEdit('basic_details_card')">
-                                                                    <i class="bi bi-pencil"></i>
-                                                                </span>
-                                                                <span class="save-icon" style="display:none;" onclick="saveChanges('basic_details_card')">
-                                                                    <i class="bi bi-save"></i>
-                                                                </span>
+                                                                <div class="hr-acts">
+                                                                <button type="button" class="hr-cancel" onclick="aaCancelEdit('basic_details_card')">Cancel</button>
+                                                                <span class="edit-icon" role="button" tabindex="0" onclick="toggleEdit('basic_details_card')"><i class="bi bi-pencil"></i> Edit</span>
+                                                                <span class="save-icon" role="button" tabindex="0" style="display:none;" onclick="saveChanges('basic_details_card')"><i class="bi bi-check2"></i> Save</span>
+                                                            </div>
                                                             <?php endif; ?>
                                                         </div>
                                                         <div class="card-body">
@@ -1535,16 +1284,16 @@ foreach ($card_access_levels as $card => $required_level) {
                                                                         <tr>
                                                                             <td><label for="student_id">Student ID:</label></td>
                                                                             <td>
-                                                                                <?php echo $array['student_id']; ?>
+                                                                                <?php echo htmlspecialchars((string)($array['student_id'] ?? ''), ENT_QUOTES); ?>
                                                                             </td>
                                                                         </tr>
                                                                         <tr>
                                                                             <td><label for="studentname">Student Name:</label></td>
                                                                             <td>
-                                                                                <span id="studentnameText"><?php echo $array['studentname']; ?></span>
+                                                                                <span id="studentnameText"><?php echo htmlspecialchars((string)($array['studentname'] ?? ''), ENT_QUOTES); ?></span>
                                                                                 <?php if (in_array('studentname', $user_accessible_fields)): ?>
                                                                                     <input type="text" name="studentname" id="studentname"
-                                                                                        value="<?php echo $array['studentname']; ?>"
+                                                                                        value="<?php echo htmlspecialchars((string)($array['studentname'] ?? ''), ENT_QUOTES); ?>"
                                                                                         class="form-control" disabled style="display:none;">
                                                                                 <?php endif; ?>
                                                                             </td>
@@ -1557,7 +1306,7 @@ foreach ($card_access_levels as $card => $required_level) {
                                                                                 </span>
                                                                                 <?php if (in_array('dateofbirth', $user_accessible_fields)): ?>
                                                                                     <input type="date" name="dateofbirth" id="dateofbirth"
-                                                                                        value="<?php echo $array['dateofbirth']; ?>"
+                                                                                        value="<?php echo htmlspecialchars((string)($array['dateofbirth'] ?? ''), ENT_QUOTES); ?>"
                                                                                         class="form-control" disabled style="display:none;">
                                                                                 <?php endif; ?>
                                                                             </td>
@@ -1580,7 +1329,7 @@ foreach ($card_access_levels as $card => $required_level) {
                                                                         <tr>
                                                                             <td><label for="gender">Gender:</label></td>
                                                                             <td>
-                                                                                <span id="genderText"><?php echo $array['gender']; ?></span>
+                                                                                <span id="genderText"><?php echo htmlspecialchars((string)($array['gender'] ?? ''), ENT_QUOTES); ?></span>
                                                                                 <?php if (in_array('gender', $user_accessible_fields)): ?>
                                                                                     <select name="gender" id="gender" class="form-select" disabled style="display:none;">
                                                                                         <option value="">Select Gender</option>
@@ -1604,12 +1353,11 @@ foreach ($card_access_levels as $card => $required_level) {
                                                         <div class="card-header">
                                                             Identification
                                                             <?php if (in_array('identification', $accessible_cards)): ?>
-                                                                <span class="edit-icon" onclick="toggleEdit('identification_card')">
-                                                                    <i class="bi bi-pencil"></i>
-                                                                </span>
-                                                                <span class="save-icon" style="display:none;" onclick="saveChanges('identification_card')">
-                                                                    <i class="bi bi-save"></i>
-                                                                </span>
+                                                                <div class="hr-acts">
+                                                                <button type="button" class="hr-cancel" onclick="aaCancelEdit('identification_card')">Cancel</button>
+                                                                <span class="edit-icon" role="button" tabindex="0" onclick="toggleEdit('identification_card')"><i class="bi bi-pencil"></i> Edit</span>
+                                                                <span class="save-icon" role="button" tabindex="0" style="display:none;" onclick="saveChanges('identification_card')"><i class="bi bi-check2"></i> Save</span>
+                                                            </div>
                                                             <?php endif; ?>
                                                         </div>
                                                         <div class="card-body">
@@ -1619,7 +1367,7 @@ foreach ($card_access_levels as $card => $required_level) {
                                                                         <tr>
                                                                             <td><label for="aadhar_available">Aadhar Card Available:</label></td>
                                                                             <td>
-                                                                                <span id="aadhar_availableText"><?php echo $array['aadhar_available']; ?></span>
+                                                                                <span id="aadhar_availableText"><?php echo htmlspecialchars((string)($array['aadhar_available'] ?? ''), ENT_QUOTES); ?></span>
                                                                                 <?php if (in_array('aadhar_available', $user_accessible_fields)): ?>
                                                                                     <select name="aadhar_available" id="aadhar_available" class="form-select" disabled style="display:none;">
                                                                                         <option value="">Select</option>
@@ -1632,10 +1380,10 @@ foreach ($card_access_levels as $card => $required_level) {
                                                                         <tr>
                                                                             <td><label for="studentaadhar">Aadhar of Student:</label></td>
                                                                             <td>
-                                                                                <span id="studentaadharText"><?php echo $array['studentaadhar']; ?></span>
+                                                                                <span id="studentaadharText"><?php echo htmlspecialchars((string)($array['studentaadhar'] ?? ''), ENT_QUOTES); ?></span>
                                                                                 <?php if (in_array('studentaadhar', $user_accessible_fields)): ?>
                                                                                     <input type="text" name="studentaadhar" id="studentaadhar"
-                                                                                        value="<?php echo $array['studentaadhar']; ?>"
+                                                                                        value="<?php echo htmlspecialchars((string)($array['studentaadhar'] ?? ''), ENT_QUOTES); ?>"
                                                                                         class="form-control" disabled style="display:none;"
                                                                                         pattern="\d{12}" title="12-digit Aadhar number">
                                                                                 <?php endif; ?>
@@ -1650,7 +1398,7 @@ foreach ($card_access_levels as $card => $required_level) {
                                                                                         accept="image/*" onchange="compressImageBeforeUpload(this)">
                                                                                 <?php endif; ?>
                                                                                 <?php if (!empty($array['student_photo_raw'])): ?>
-                                                                                    <a href="<?php echo $array['student_photo_raw']; ?>" target="_blank">View Current Photo</a><br>
+                                                                                    <a href="<?php echo htmlspecialchars((string)($array['student_photo_raw'] ?? ''), ENT_QUOTES); ?>" target="_blank">View Current Photo</a><br>
                                                                                 <?php endif; ?>
                                                                             </td>
                                                                         </tr>
@@ -1663,7 +1411,7 @@ foreach ($card_access_levels as $card => $required_level) {
                                                                                         accept=".pdf,.jpg,.jpeg,.png" onchange="compressImageBeforeUpload(this)">
                                                                                 <?php endif; ?>
                                                                                 <?php if (!empty($array['upload_aadhar_card'])): ?>
-                                                                                    <a href="<?php echo $array['upload_aadhar_card']; ?>" target="_blank">View Aadhar Card</a><br>
+                                                                                    <a href="<?php echo htmlspecialchars((string)($array['upload_aadhar_card'] ?? ''), ENT_QUOTES); ?>" target="_blank">View Aadhar Card</a><br>
                                                                                 <?php endif; ?>
                                                                             </td>
                                                                         </tr>
@@ -1681,20 +1429,9 @@ foreach ($card_access_levels as $card => $required_level) {
                                                             <div class="card-header d-flex align-items-center gap-2">
                                                                 <span class="me-auto">Plan & Enrollment Information</span>
 
-                                                                <span class="edit-icon" role="button"
-                                                                    onclick="toggleEdit('plan_enrollment_card')"
-                                                                    title="Edit">
-                                                                    <i class="bi bi-pencil"></i>
-                                                                </span>
+                                                                
 
-                                                                <span class="save-icon" role="button"
-                                                                    style="display:none;"
-                                                                    onclick="saveChanges('plan_enrollment_card')"
-                                                                    title="Save">
-                                                                    <i class="bi bi-save"></i>
-                                                                </span>
-
-                                                                <span class="info-icon" role="button"
+                                                                <span class="info-icon" role="button" tabindex="0"
                                                                     data-bs-toggle="modal"
                                                                     data-bs-target="#planUpdateGuideModal"
                                                                     title="View Plan Update Guide">
@@ -1755,6 +1492,9 @@ foreach ($card_access_levels as $card => $required_level) {
                                                                                                 ";
                                                                                                 $futureResult = pg_query($con, $futurePlanQuery);
                                                                                                 $hasFuturePlan = (pg_num_rows($futureResult) > 0);
+                                                                                                // Udaan (government-school students) needs eligibility proof: current or upcoming plan
+                                                                                                $udaanRes = pg_query_params($con, "SELECT 1 FROM student_category_history WHERE student_id = $1 AND is_valid = true AND category_type ILIKE '%udaan%' AND (effective_until IS NULL OR effective_until >= CURRENT_DATE) LIMIT 1", [$array['student_id']]);
+                                                                                                $isUdaan = $udaanRes && pg_num_rows($udaanRes) > 0;
                                                                                             }
                                                                                             ?>
 
@@ -1792,12 +1532,12 @@ foreach ($card_access_levels as $card => $required_level) {
                                                                                                 </p>
                                                                                             <?php endif; ?>
                                                                                         </div>
-                                                                                        <div class="ms-3">
+                                                                                        <div class="ms-3 d-flex flex-wrap gap-2 justify-content-end align-self-start">
                                                                                             <?php if (in_array('plan_enrollment', $accessible_cards)): ?>
-                                                                                                <button type="button" class="btn btn-sm btn-primary" data-bs-toggle="modal" data-bs-target="#updatePlanModal-<?php echo $array['student_id']; ?>">
+                                                                                                <button type="button" class="btn btn-sm btn-primary" data-bs-toggle="modal" data-bs-target="#updatePlanModal-<?php echo htmlspecialchars((string)($array['student_id'] ?? ''), ENT_QUOTES); ?>">
                                                                                                     Update Plan
                                                                                                 </button>
-                                                                                                <button type="button" class="btn btn-sm btn-outline-secondary ms-2" data-bs-toggle="modal" data-bs-target="#planHistoryModal-<?php echo $array['student_id']; ?>">
+                                                                                                <button type="button" class="btn btn-sm btn-light" data-bs-toggle="modal" data-bs-target="#planHistoryModal-<?php echo htmlspecialchars((string)($array['student_id'] ?? ''), ENT_QUOTES); ?>">
                                                                                                     View History
                                                                                                 </button>
                                                                                             <?php endif; ?>
@@ -1805,19 +1545,31 @@ foreach ($card_access_levels as $card => $required_level) {
                                                                                     </div>
                                                                                 </td>
                                                                             </tr>
+                                                                            <?php
+                                                                            $udaanDoc = (string)($array['supporting_doc'] ?? '');
+                                                                            $isUdaan = $isUdaan ?? false;
+                                                                            $canUploadProof = in_array('supporting_doc', $user_accessible_fields);
+                                                                            if ($isUdaan || $udaanDoc !== ''): ?>
                                                                             <tr>
-                                                                                <td><label for="supporting_doc">Supporting Document:</label></td>
+                                                                                <td><label>Udaan eligibility proof:</label><div class="rm-meta">Government school ID or admission slip</div></td>
                                                                                 <td>
-                                                                                    <?php if (in_array('supporting_doc', $user_accessible_fields)): ?>
-                                                                                        <input type="file" name="supporting_doc" id="supporting_doc"
-                                                                                            class="form-control" disabled style="display:none;"
-                                                                                            accept=".pdf,.jpg,.jpeg,.png" onchange="compressImageBeforeUpload(this)">
-                                                                                    <?php endif; ?>
-                                                                                    <?php if (!empty($array['supporting_doc'])): ?>
-                                                                                        <a href="<?php echo $array['supporting_doc']; ?>" target="_blank">View Document</a><br>
-                                                                                    <?php endif; ?>
+                                                                                    <div class="d-flex flex-wrap align-items-center gap-2">
+                                                                                        <?php if ($udaanDoc !== ''): ?>
+                                                                                            <a href="<?= htmlspecialchars($udaanDoc, ENT_QUOTES) ?>" target="_blank" rel="noopener" class="btn btn-light btn-sm"><i class="bi bi-file-earmark-check"></i> View proof</a>
+                                                                                        <?php elseif ($isUdaan): ?>
+                                                                                            <span class="rm-pill wait"><i class="bi bi-exclamation-circle"></i> Proof missing</span>
+                                                                                        <?php endif; ?>
+                                                                                        <?php if ($canUploadProof): ?>
+                                                                                            <button type="button" class="btn btn-light btn-sm" onclick="document.getElementById('udaanProofFile').click()"><i class="bi bi-upload"></i> <?= $udaanDoc !== '' ? 'Replace' : 'Upload proof' ?></button>
+                                                                                            <span class="rm-meta" id="udaanProofName"></span>
+                                                                                            <button type="submit" form="udaanProofForm" class="btn btn-primary btn-sm" id="udaanProofSave" hidden><i class="bi bi-check2"></i> Save proof</button>
+                                                                                        <?php endif; ?>
+                                                                                    </div>
+                                                                                    <?php if (!$isUdaan && $udaanDoc !== ''): ?><div class="rm-meta mt-1">The student is not on a Udaan plan now; this file was uploaded earlier.</div><?php endif; ?>
+                                                                                    <?php if ($canUploadProof && $udaanDoc !== ''): ?><div class="rm-meta mt-1">Replacing it overwrites the saved link.</div><?php endif; ?>
                                                                                 </td>
                                                                             </tr>
+                                                                            <?php endif; ?>
                                                                         </tbody>
                                                                     </table>
                                                                 </div>
@@ -1832,12 +1584,11 @@ foreach ($card_access_levels as $card => $required_level) {
                                                         <div class="card-header">
                                                             Guardian / Parent Information
                                                             <?php if (in_array('guardian_info', $accessible_cards)): ?>
-                                                                <span class="edit-icon" onclick="toggleEdit('guardian_info_card')">
-                                                                    <i class="bi bi-pencil"></i>
-                                                                </span>
-                                                                <span class="save-icon" style="display:none;" onclick="saveChanges('guardian_info_card')">
-                                                                    <i class="bi bi-save"></i>
-                                                                </span>
+                                                                <div class="hr-acts">
+                                                                <button type="button" class="hr-cancel" onclick="aaCancelEdit('guardian_info_card')">Cancel</button>
+                                                                <span class="edit-icon" role="button" tabindex="0" onclick="toggleEdit('guardian_info_card')"><i class="bi bi-pencil"></i> Edit</span>
+                                                                <span class="save-icon" role="button" tabindex="0" style="display:none;" onclick="saveChanges('guardian_info_card')"><i class="bi bi-check2"></i> Save</span>
+                                                            </div>
                                                             <?php endif; ?>
                                                         </div>
                                                         <div class="card-body">
@@ -1847,10 +1598,10 @@ foreach ($card_access_levels as $card => $required_level) {
                                                                         <tr>
                                                                             <td><label for="guardiansname">Guardian's Name:</label></td>
                                                                             <td>
-                                                                                <span id="guardiansnameText"><?php echo $array['guardiansname']; ?></span>
+                                                                                <span id="guardiansnameText"><?php echo htmlspecialchars((string)($array['guardiansname'] ?? ''), ENT_QUOTES); ?></span>
                                                                                 <?php if (in_array('guardiansname', $user_accessible_fields)): ?>
                                                                                     <input type="text" name="guardiansname" id="guardiansname"
-                                                                                        value="<?php echo $array['guardiansname']; ?>"
+                                                                                        value="<?php echo htmlspecialchars((string)($array['guardiansname'] ?? ''), ENT_QUOTES); ?>"
                                                                                         class="form-control" disabled style="display:none;">
                                                                                 <?php endif; ?>
                                                                             </td>
@@ -1858,7 +1609,7 @@ foreach ($card_access_levels as $card => $required_level) {
                                                                         <tr>
                                                                             <td><label for="relationwithstudent">Relation with Student:</label></td>
                                                                             <td>
-                                                                                <span id="relationwithstudentText"><?php echo $array['relationwithstudent']; ?></span>
+                                                                                <span id="relationwithstudentText"><?php echo htmlspecialchars((string)($array['relationwithstudent'] ?? ''), ENT_QUOTES); ?></span>
                                                                                 <?php if (in_array('relationwithstudent', $user_accessible_fields)): ?>
                                                                                     <select name="relationwithstudent" id="relationwithstudent" class="form-select" disabled style="display:none;">
                                                                                         <option value="">Select Relation</option>
@@ -1873,10 +1624,10 @@ foreach ($card_access_levels as $card => $required_level) {
                                                                         <tr>
                                                                             <td><label for="guardianaadhar">Aadhar of Guardian:</label></td>
                                                                             <td>
-                                                                                <span id="guardianaadharText"><?php echo $array['guardianaadhar']; ?></span>
+                                                                                <span id="guardianaadharText"><?php echo htmlspecialchars((string)($array['guardianaadhar'] ?? ''), ENT_QUOTES); ?></span>
                                                                                 <?php if (in_array('guardianaadhar', $user_accessible_fields)): ?>
                                                                                     <input type="text" name="guardianaadhar" id="guardianaadhar"
-                                                                                        value="<?php echo $array['guardianaadhar']; ?>"
+                                                                                        value="<?php echo htmlspecialchars((string)($array['guardianaadhar'] ?? ''), ENT_QUOTES); ?>"
                                                                                         class="form-control" disabled style="display:none;"
                                                                                         pattern="\d{12}" title="12-digit Aadhar number">
                                                                                 <?php endif; ?>
@@ -1885,10 +1636,10 @@ foreach ($card_access_levels as $card => $required_level) {
                                                                         <tr>
                                                                             <td><label for="emergency_contact_name">Emergency Contact Name:</label></td>
                                                                             <td>
-                                                                                <span id="emergency_contact_nameText"><?php echo $array['emergency_contact_name']; ?></span>
+                                                                                <span id="emergency_contact_nameText"><?php echo htmlspecialchars((string)($array['emergency_contact_name'] ?? ''), ENT_QUOTES); ?></span>
                                                                                 <?php if (in_array('emergency_contact_name', $user_accessible_fields)): ?>
                                                                                     <input type="text" name="emergency_contact_name" id="emergency_contact_name"
-                                                                                        value="<?php echo $array['emergency_contact_name']; ?>"
+                                                                                        value="<?php echo htmlspecialchars((string)($array['emergency_contact_name'] ?? ''), ENT_QUOTES); ?>"
                                                                                         class="form-control" disabled style="display:none;">
                                                                                 <?php endif; ?>
                                                                             </td>
@@ -1896,7 +1647,7 @@ foreach ($card_access_levels as $card => $required_level) {
                                                                         <tr>
                                                                             <td><label for="emergency_contact_relation">Relation:</label></td>
                                                                             <td>
-                                                                                <span id="emergency_contact_relationText"><?php echo $array['emergency_contact_relation']; ?></span>
+                                                                                <span id="emergency_contact_relationText"><?php echo htmlspecialchars((string)($array['emergency_contact_relation'] ?? ''), ENT_QUOTES); ?></span>
                                                                                 <?php if (in_array('emergency_contact_relation', $user_accessible_fields)): ?>
                                                                                     <select name="emergency_contact_relation" id="emergency_contact_relation" class="form-select" disabled style="display:none;">
                                                                                         <option value="">Select Relation</option>
@@ -1913,10 +1664,10 @@ foreach ($card_access_levels as $card => $required_level) {
                                                                         <tr>
                                                                             <td><label for="emergency_contact_number">Emergency Contact Number:</label></td>
                                                                             <td>
-                                                                                <span id="emergency_contact_numberText"><?php echo $array['emergency_contact_number']; ?></span>
+                                                                                <span id="emergency_contact_numberText"><?php echo htmlspecialchars((string)($array['emergency_contact_number'] ?? ''), ENT_QUOTES); ?></span>
                                                                                 <?php if (in_array('emergency_contact_number', $user_accessible_fields)): ?>
                                                                                     <input type="tel" name="emergency_contact_number" id="emergency_contact_number"
-                                                                                        value="<?php echo $array['emergency_contact_number']; ?>"
+                                                                                        value="<?php echo htmlspecialchars((string)($array['emergency_contact_number'] ?? ''), ENT_QUOTES); ?>"
                                                                                         class="form-control" disabled style="display:none;"
                                                                                         pattern="\d{10}" maxlength="10">
                                                                                 <?php endif; ?>
@@ -1935,12 +1686,11 @@ foreach ($card_access_levels as $card => $required_level) {
                                                         <div class="card-header">
                                                             Address Details
                                                             <?php if (in_array('address_details', $accessible_cards)): ?>
-                                                                <span class="edit-icon" onclick="toggleEdit('address_details_card')">
-                                                                    <i class="bi bi-pencil"></i>
-                                                                </span>
-                                                                <span class="save-icon" style="display:none;" onclick="saveChanges('address_details_card')">
-                                                                    <i class="bi bi-save"></i>
-                                                                </span>
+                                                                <div class="hr-acts">
+                                                                <button type="button" class="hr-cancel" onclick="aaCancelEdit('address_details_card')">Cancel</button>
+                                                                <span class="edit-icon" role="button" tabindex="0" onclick="toggleEdit('address_details_card')"><i class="bi bi-pencil"></i> Edit</span>
+                                                                <span class="save-icon" role="button" tabindex="0" style="display:none;" onclick="saveChanges('address_details_card')"><i class="bi bi-check2"></i> Save</span>
+                                                            </div>
                                                             <?php endif; ?>
                                                         </div>
                                                         <div class="card-body">
@@ -1950,7 +1700,7 @@ foreach ($card_access_levels as $card => $required_level) {
                                                                         <tr>
                                                                             <td><label for="stateofdomicile">State of Domicile:</label></td>
                                                                             <td>
-                                                                                <span id="stateofdomicileText"><?php echo $array['stateofdomicile']; ?></span>
+                                                                                <span id="stateofdomicileText"><?php echo htmlspecialchars((string)($array['stateofdomicile'] ?? ''), ENT_QUOTES); ?></span>
                                                                                 <?php if (in_array('stateofdomicile', $user_accessible_fields)): ?>
                                                                                     <select name="stateofdomicile" id="stateofdomicile" class="form-select" disabled style="display:none;">
                                                                                         <option value="">Select State</option>
@@ -1964,20 +1714,20 @@ foreach ($card_access_levels as $card => $required_level) {
                                                                         <tr>
                                                                             <td><label for="postaladdress">Current Address:</label></td>
                                                                             <td>
-                                                                                <span id="postaladdressText"><?php echo $array['postaladdress']; ?></span>
+                                                                                <span id="postaladdressText"><?php echo htmlspecialchars((string)($array['postaladdress'] ?? ''), ENT_QUOTES); ?></span>
                                                                                 <?php if (in_array('postaladdress', $user_accessible_fields)): ?>
                                                                                     <textarea name="postaladdress" id="postaladdress" class="form-control"
-                                                                                        rows="3" disabled style="display:none;"><?php echo $array['postaladdress']; ?></textarea>
+                                                                                        rows="3" disabled style="display:none;"><?php echo htmlspecialchars((string)($array['postaladdress'] ?? ''), ENT_QUOTES); ?></textarea>
                                                                                 <?php endif; ?>
                                                                             </td>
                                                                         </tr>
                                                                         <tr>
                                                                             <td><label for="permanentaddress">Permanent Address:</label></td>
                                                                             <td>
-                                                                                <span id="permanentaddressText"><?php echo $array['permanentaddress']; ?></span>
+                                                                                <span id="permanentaddressText"><?php echo htmlspecialchars((string)($array['permanentaddress'] ?? ''), ENT_QUOTES); ?></span>
                                                                                 <?php if (in_array('permanentaddress', $user_accessible_fields)): ?>
                                                                                     <textarea name="permanentaddress" id="permanentaddress" class="form-control"
-                                                                                        rows="3" disabled style="display:none;"><?php echo $array['permanentaddress']; ?></textarea>
+                                                                                        rows="3" disabled style="display:none;"><?php echo htmlspecialchars((string)($array['permanentaddress'] ?? ''), ENT_QUOTES); ?></textarea>
                                                                                 <?php endif; ?>
                                                                             </td>
                                                                         </tr>
@@ -2007,12 +1757,11 @@ foreach ($card_access_levels as $card => $required_level) {
                                                         <div class="card-header">
                                                             Contact Information
                                                             <?php if (in_array('contact_info', $accessible_cards)): ?>
-                                                                <span class="edit-icon" onclick="toggleEdit('contact_info_card')">
-                                                                    <i class="bi bi-pencil"></i>
-                                                                </span>
-                                                                <span class="save-icon" style="display:none;" onclick="saveChanges('contact_info_card')">
-                                                                    <i class="bi bi-save"></i>
-                                                                </span>
+                                                                <div class="hr-acts">
+                                                                <button type="button" class="hr-cancel" onclick="aaCancelEdit('contact_info_card')">Cancel</button>
+                                                                <span class="edit-icon" role="button" tabindex="0" onclick="toggleEdit('contact_info_card')"><i class="bi bi-pencil"></i> Edit</span>
+                                                                <span class="save-icon" role="button" tabindex="0" style="display:none;" onclick="saveChanges('contact_info_card')"><i class="bi bi-check2"></i> Save</span>
+                                                            </div>
                                                             <?php endif; ?>
                                                         </div>
                                                         <div class="card-body">
@@ -2022,10 +1771,10 @@ foreach ($card_access_levels as $card => $required_level) {
                                                                         <tr>
                                                                             <td><label for="contact">Telephone Number:</label></td>
                                                                             <td>
-                                                                                <span id="contactText"><?php echo $array['contact']; ?></span>
+                                                                                <span id="contactText"><?php echo htmlspecialchars((string)($array['contact'] ?? ''), ENT_QUOTES); ?></span>
                                                                                 <?php if (in_array('contact', $user_accessible_fields)): ?>
                                                                                     <input type="tel" name="contact" id="contact"
-                                                                                        value="<?php echo $array['contact']; ?>"
+                                                                                        value="<?php echo htmlspecialchars((string)($array['contact'] ?? ''), ENT_QUOTES); ?>"
                                                                                         class="form-control" disabled style="display:none;"
                                                                                         pattern="\d{10}" maxlength="10">
                                                                                 <?php endif; ?>
@@ -2034,10 +1783,10 @@ foreach ($card_access_levels as $card => $required_level) {
                                                                         <tr>
                                                                             <td><label for="alternate_number">Alternate Number:</label></td>
                                                                             <td>
-                                                                                <span id="alternate_numberText"><?php echo $array['alternate_number']; ?></span>
+                                                                                <span id="alternate_numberText"><?php echo htmlspecialchars((string)($array['alternate_number'] ?? ''), ENT_QUOTES); ?></span>
                                                                                 <?php if (in_array('alternate_number', $user_accessible_fields)): ?>
                                                                                     <input type="tel" name="alternate_number" id="alternate_number"
-                                                                                        value="<?php echo $array['alternate_number']; ?>"
+                                                                                        value="<?php echo htmlspecialchars((string)($array['alternate_number'] ?? ''), ENT_QUOTES); ?>"
                                                                                         class="form-control" disabled style="display:none;"
                                                                                         pattern="\d{10}" maxlength="10">
                                                                                 <?php endif; ?>
@@ -2046,10 +1795,10 @@ foreach ($card_access_levels as $card => $required_level) {
                                                                         <tr>
                                                                             <td><label for="emailaddress">Email Address:</label></td>
                                                                             <td>
-                                                                                <span id="emailaddressText"><?php echo $array['emailaddress']; ?></span>
+                                                                                <span id="emailaddressText"><?php echo htmlspecialchars((string)($array['emailaddress'] ?? ''), ENT_QUOTES); ?></span>
                                                                                 <?php if (in_array('emailaddress', $user_accessible_fields)): ?>
                                                                                     <input type="email" name="emailaddress" id="emailaddress"
-                                                                                        value="<?php echo $array['emailaddress']; ?>"
+                                                                                        value="<?php echo htmlspecialchars((string)($array['emailaddress'] ?? ''), ENT_QUOTES); ?>"
                                                                                         class="form-control" disabled style="display:none;">
                                                                                 <?php endif; ?>
                                                                             </td>
@@ -2067,12 +1816,11 @@ foreach ($card_access_levels as $card => $required_level) {
                                                         <div class="card-header">
                                                             Social & Caste Information
                                                             <?php if (in_array('social_caste', $accessible_cards)): ?>
-                                                                <span class="edit-icon" onclick="toggleEdit('social_caste_card')">
-                                                                    <i class="bi bi-pencil"></i>
-                                                                </span>
-                                                                <span class="save-icon" style="display:none;" onclick="saveChanges('social_caste_card')">
-                                                                    <i class="bi bi-save"></i>
-                                                                </span>
+                                                                <div class="hr-acts">
+                                                                <button type="button" class="hr-cancel" onclick="aaCancelEdit('social_caste_card')">Cancel</button>
+                                                                <span class="edit-icon" role="button" tabindex="0" onclick="toggleEdit('social_caste_card')"><i class="bi bi-pencil"></i> Edit</span>
+                                                                <span class="save-icon" role="button" tabindex="0" style="display:none;" onclick="saveChanges('social_caste_card')"><i class="bi bi-check2"></i> Save</span>
+                                                            </div>
                                                             <?php endif; ?>
                                                         </div>
                                                         <div class="card-body">
@@ -2082,7 +1830,7 @@ foreach ($card_access_levels as $card => $required_level) {
                                                                         <tr>
                                                                             <td><label for="caste">Caste:</label></td>
                                                                             <td>
-                                                                                <span id="casteText"><?php echo $array['caste']; ?></span>
+                                                                                <span id="casteText"><?php echo htmlspecialchars((string)($array['caste'] ?? ''), ENT_QUOTES); ?></span>
                                                                                 <?php if (in_array('caste', $user_accessible_fields)): ?>
                                                                                     <select name="caste" id="caste" class="form-select" disabled style="display:none;">
                                                                                         <option value="">Select Caste</option>
@@ -2104,7 +1852,7 @@ foreach ($card_access_levels as $card => $required_level) {
                                                                                         accept=".pdf,.jpg,.jpeg,.png" onchange="compressImageBeforeUpload(this)">
                                                                                 <?php endif; ?>
                                                                                 <?php if (!empty($array['caste_document'])): ?>
-                                                                                    <a href="<?php echo $array['caste_document']; ?>" target="_blank">View Certificate</a><br>
+                                                                                    <a href="<?php echo htmlspecialchars((string)($array['caste_document'] ?? ''), ENT_QUOTES); ?>" target="_blank">View Certificate</a><br>
                                                                                 <?php endif; ?>
                                                                             </td>
                                                                         </tr>
@@ -2121,12 +1869,11 @@ foreach ($card_access_levels as $card => $required_level) {
                                                         <div class="card-header">
                                                             Education Information
                                                             <?php if (in_array('education_info', $accessible_cards)): ?>
-                                                                <span class="edit-icon" onclick="toggleEdit('education_info_card')">
-                                                                    <i class="bi bi-pencil"></i>
-                                                                </span>
-                                                                <span class="save-icon" style="display:none;" onclick="saveChanges('education_info_card')">
-                                                                    <i class="bi bi-save"></i>
-                                                                </span>
+                                                                <div class="hr-acts">
+                                                                <button type="button" class="hr-cancel" onclick="aaCancelEdit('education_info_card')">Cancel</button>
+                                                                <span class="edit-icon" role="button" tabindex="0" onclick="toggleEdit('education_info_card')"><i class="bi bi-pencil"></i> Edit</span>
+                                                                <span class="save-icon" role="button" tabindex="0" style="display:none;" onclick="saveChanges('education_info_card')"><i class="bi bi-check2"></i> Save</span>
+                                                            </div>
                                                             <?php endif; ?>
                                                         </div>
                                                         <div class="card-body">
@@ -2136,7 +1883,7 @@ foreach ($card_access_levels as $card => $required_level) {
                                                                         <tr>
                                                                             <td><label for="schooladmissionrequired">School Admission Required:</label></td>
                                                                             <td>
-                                                                                <span id="schooladmissionrequiredText"><?php echo $array['schooladmissionrequired']; ?></span>
+                                                                                <span id="schooladmissionrequiredText"><?php echo htmlspecialchars((string)($array['schooladmissionrequired'] ?? ''), ENT_QUOTES); ?></span>
                                                                                 <?php if (in_array('schooladmissionrequired', $user_accessible_fields)): ?>
                                                                                     <select name="schooladmissionrequired" id="schooladmissionrequired" class="form-select" disabled style="display:none;">
                                                                                         <option value="">Select</option>
@@ -2149,10 +1896,10 @@ foreach ($card_access_levels as $card => $required_level) {
                                                                         <tr>
                                                                             <td><label for="nameoftheschool">Name of the School:</label></td>
                                                                             <td>
-                                                                                <span id="nameoftheschoolText"><?php echo $array['nameoftheschool']; ?></span>
+                                                                                <span id="nameoftheschoolText"><?php echo htmlspecialchars((string)($array['nameoftheschool'] ?? ''), ENT_QUOTES); ?></span>
                                                                                 <?php if (in_array('nameoftheschool', $user_accessible_fields)): ?>
                                                                                     <input type="text" name="nameoftheschool" id="nameoftheschool"
-                                                                                        value="<?php echo $array['nameoftheschool']; ?>"
+                                                                                        value="<?php echo htmlspecialchars((string)($array['nameoftheschool'] ?? ''), ENT_QUOTES); ?>"
                                                                                         class="form-control" disabled style="display:none;">
                                                                                 <?php endif; ?>
                                                                             </td>
@@ -2160,7 +1907,7 @@ foreach ($card_access_levels as $card => $required_level) {
                                                                         <tr>
                                                                             <td><label for="nameoftheboard">Name of the Board:</label></td>
                                                                             <td>
-                                                                                <span id="nameoftheboardText"><?php echo $array['nameoftheboard']; ?></span>
+                                                                                <span id="nameoftheboardText"><?php echo htmlspecialchars((string)($array['nameoftheboard'] ?? ''), ENT_QUOTES); ?></span>
                                                                                 <?php if (in_array('nameoftheboard', $user_accessible_fields)): ?>
                                                                                     <select name="nameoftheboard" id="nameoftheboard" class="form-select" disabled style="display:none;">
                                                                                         <option value="">Select Board</option>
@@ -2174,7 +1921,7 @@ foreach ($card_access_levels as $card => $required_level) {
                                                                         <tr>
                                                                             <td><label for="medium">Medium:</label></td>
                                                                             <td>
-                                                                                <span id="mediumText"><?php echo $array['medium']; ?></span>
+                                                                                <span id="mediumText"><?php echo htmlspecialchars((string)($array['medium'] ?? ''), ENT_QUOTES); ?></span>
                                                                                 <?php if (in_array('medium', $user_accessible_fields)): ?>
                                                                                     <select name="medium" id="medium" class="form-select" disabled style="display:none;">
                                                                                         <option value="">Select Medium</option>
@@ -2188,7 +1935,7 @@ foreach ($card_access_levels as $card => $required_level) {
                                                                         <!-- <tr>
                                                                             <td><label for="preferredbranch">Preferred Branch:</label></td>
                                                                             <td>
-                                                                                <span id="preferredbranchText"><?php echo $array['preferredbranch']; ?></span>
+                                                                                <span id="preferredbranchText"><?php echo htmlspecialchars((string)($array['preferredbranch'] ?? ''), ENT_QUOTES); ?></span>
                                                                                 <?php if (in_array('preferredbranch', $user_accessible_fields)): ?>
                                                                                     <select name="preferredbranch" id="preferredbranch" class="form-select" disabled style="display:none;">
                                                                                         <option value="">Select Branch</option>
@@ -2202,7 +1949,7 @@ foreach ($card_access_levels as $card => $required_level) {
                                                                         <tr>
                                                                             <td><label for="nameofthesubjects">Select Subjects:</label></td>
                                                                             <td>
-                                                                                <span id="nameofthesubjectsText"><?php echo $array['nameofthesubjects']; ?></span>
+                                                                                <span id="nameofthesubjectsText"><?php echo htmlspecialchars((string)($array['nameofthesubjects'] ?? ''), ENT_QUOTES); ?></span>
                                                                                 <?php if (in_array('nameofthesubjects', $user_accessible_fields)): ?>
                                                                                     <select name="nameofthesubjects" id="nameofthesubjects" class="form-select" disabled style="display:none;">
                                                                                         <option value="">Select Subject</option>
@@ -2226,12 +1973,11 @@ foreach ($card_access_levels as $card => $required_level) {
                                                         <div class="card-header">
                                                             Family Information
                                                             <?php if (in_array('family_info', $accessible_cards)): ?>
-                                                                <span class="edit-icon" onclick="toggleEdit('family_info_card')">
-                                                                    <i class="bi bi-pencil"></i>
-                                                                </span>
-                                                                <span class="save-icon" style="display:none;" onclick="saveChanges('family_info_card')">
-                                                                    <i class="bi bi-save"></i>
-                                                                </span>
+                                                                <div class="hr-acts">
+                                                                <button type="button" class="hr-cancel" onclick="aaCancelEdit('family_info_card')">Cancel</button>
+                                                                <span class="edit-icon" role="button" tabindex="0" onclick="toggleEdit('family_info_card')"><i class="bi bi-pencil"></i> Edit</span>
+                                                                <span class="save-icon" role="button" tabindex="0" style="display:none;" onclick="saveChanges('family_info_card')"><i class="bi bi-check2"></i> Save</span>
+                                                            </div>
                                                             <?php endif; ?>
                                                         </div>
                                                         <div class="card-body">
@@ -2241,10 +1987,10 @@ foreach ($card_access_levels as $card => $required_level) {
                                                                         <tr>
                                                                             <td><label for="familymonthlyincome">Family Monthly Income:</label></td>
                                                                             <td>
-                                                                                <span id="familymonthlyincomeText"><?php echo $array['familymonthlyincome']; ?></span>
+                                                                                <span id="familymonthlyincomeText"><?php echo htmlspecialchars((string)($array['familymonthlyincome'] ?? ''), ENT_QUOTES); ?></span>
                                                                                 <?php if (in_array('familymonthlyincome', $user_accessible_fields)): ?>
                                                                                     <input type="number" name="familymonthlyincome" id="familymonthlyincome"
-                                                                                        value="<?php echo $array['familymonthlyincome']; ?>"
+                                                                                        value="<?php echo htmlspecialchars((string)($array['familymonthlyincome'] ?? ''), ENT_QUOTES); ?>"
                                                                                         class="form-control" disabled style="display:none;">
                                                                                 <?php endif; ?>
                                                                             </td>
@@ -2252,10 +1998,10 @@ foreach ($card_access_levels as $card => $required_level) {
                                                                         <tr>
                                                                             <td><label for="totalnumberoffamilymembers">Total Family Members:</label></td>
                                                                             <td>
-                                                                                <span id="totalnumberoffamilymembersText"><?php echo $array['totalnumberoffamilymembers']; ?></span>
+                                                                                <span id="totalnumberoffamilymembersText"><?php echo htmlspecialchars((string)($array['totalnumberoffamilymembers'] ?? ''), ENT_QUOTES); ?></span>
                                                                                 <?php if (in_array('totalnumberoffamilymembers', $user_accessible_fields)): ?>
                                                                                     <input type="number" name="totalnumberoffamilymembers" id="totalnumberoffamilymembers"
-                                                                                        value="<?php echo $array['totalnumberoffamilymembers']; ?>"
+                                                                                        value="<?php echo htmlspecialchars((string)($array['totalnumberoffamilymembers'] ?? ''), ENT_QUOTES); ?>"
                                                                                         class="form-control" disabled style="display:none;">
                                                                                 <?php endif; ?>
                                                                             </td>
@@ -2273,12 +2019,11 @@ foreach ($card_access_levels as $card => $required_level) {
                                                         <div class="card" id="student_status_card">
                                                             <div class="card-header">
                                                                 Student Status
-                                                                <span class="edit-icon" onclick="toggleEdit('student_status_card')">
-                                                                    <i class="bi bi-pencil"></i>
-                                                                </span>
-                                                                <span class="save-icon" style="display:none;" onclick="saveChanges('student_status_card')">
-                                                                    <i class="bi bi-save"></i>
-                                                                </span>
+                                                                <div class="hr-acts">
+                                                                <button type="button" class="hr-cancel" onclick="aaCancelEdit('student_status_card')">Cancel</button>
+                                                                <span class="edit-icon" role="button" tabindex="0" onclick="toggleEdit('student_status_card')"><i class="bi bi-pencil"></i> Edit</span>
+                                                                <span class="save-icon" role="button" tabindex="0" style="display:none;" onclick="saveChanges('student_status_card')"><i class="bi bi-check2"></i> Save</span>
+                                                            </div>
                                                             </div>
                                                             <div class="card-body">
                                                                 <div class="table-responsive">
@@ -2287,7 +2032,7 @@ foreach ($card_access_levels as $card => $required_level) {
                                                                             <tr>
                                                                                 <td><label for="module">Module:</label></td>
                                                                                 <td>
-                                                                                    <span id="moduleText"><?php echo $array['module']; ?></span>
+                                                                                    <span id="moduleText"><?php echo htmlspecialchars((string)($array['module'] ?? ''), ENT_QUOTES); ?></span>
                                                                                     <?php if (in_array('module', $user_accessible_fields)): ?>
                                                                                         <select name="module" id="module" class="form-select" disabled style="display:none;">
                                                                                             <option value="">Select Module</option>
@@ -2300,7 +2045,7 @@ foreach ($card_access_levels as $card => $required_level) {
                                                                             <tr>
                                                                                 <td><label for="category">Category:</label></td>
                                                                                 <td>
-                                                                                    <span id="categoryText"><?php echo $array['category']; ?></span>
+                                                                                    <span id="categoryText"><?php echo htmlspecialchars((string)($array['category'] ?? ''), ENT_QUOTES); ?></span>
                                                                                     <?php if (in_array('category', $user_accessible_fields)): ?>
                                                                                         <select name="category" id="category" class="form-select" disabled style="display:none;">
                                                                                             <option value="">Select Category</option>
@@ -2318,7 +2063,7 @@ foreach ($card_access_levels as $card => $required_level) {
                                                                             <tr>
                                                                                 <td><label for="payment_type">Payment Type:</label></td>
                                                                                 <td>
-                                                                                    <span id="payment_typeText"><?php echo $array['payment_type']; ?></span>
+                                                                                    <span id="payment_typeText"><?php echo htmlspecialchars((string)($array['payment_type'] ?? ''), ENT_QUOTES); ?></span>
                                                                                     <?php if (in_array('payment_type', $user_accessible_fields)): ?>
                                                                                         <select name="payment_type" id="payment_type" class="form-select" disabled style="display:none;">
                                                                                             <option value="">Select Type</option>
@@ -2338,7 +2083,7 @@ foreach ($card_access_levels as $card => $required_level) {
                                                                                 <td><label for="filterstatus">Status:</label></td>
                                                                                 <td>
                                                                                     <span id="filterstatusText">
-                                                                                        <?php echo $array['filterstatus']; ?>
+                                                                                        <?php echo htmlspecialchars((string)($array['filterstatus'] ?? ''), ENT_QUOTES); ?>
                                                                                     </span>
                                                                                     <?php if (in_array('filterstatus', $user_accessible_fields)): ?>
                                                                                         <select name="filterstatus" id="filterstatus" class="form-select" disabled style="display:none;"
@@ -2358,7 +2103,7 @@ foreach ($card_access_levels as $card => $required_level) {
                                                                                     </span>
                                                                                     <?php if (in_array('effectivefrom', $user_accessible_fields)): ?>
                                                                                         <input type="date" name="effectivefrom" id="effectivefrom"
-                                                                                            value="<?php echo $array['effectivefrom']; ?>"
+                                                                                            value="<?php echo htmlspecialchars((string)($array['effectivefrom'] ?? ''), ENT_QUOTES); ?>"
                                                                                             class="form-control" disabled style="display:none;">
                                                                                     <?php endif; ?>
                                                                                 </td>
@@ -2366,10 +2111,10 @@ foreach ($card_access_levels as $card => $required_level) {
                                                                             <tr>
                                                                                 <td><label for="remarks">Remarks:</label></td>
                                                                                 <td>
-                                                                                    <span id="remarksText"><?php echo $array['remarks']; ?></span>
+                                                                                    <span id="remarksText"><?php echo htmlspecialchars((string)($array['remarks'] ?? ''), ENT_QUOTES); ?></span>
                                                                                     <?php if (in_array('remarks', $user_accessible_fields)): ?>
                                                                                         <textarea name="remarks" id="remarks" class="form-control"
-                                                                                            rows="3" disabled style="display:none;"><?php echo $array['remarks']; ?></textarea>
+                                                                                            rows="3" disabled style="display:none;"><?php echo htmlspecialchars((string)($array['remarks'] ?? ''), ENT_QUOTES); ?></textarea>
                                                                                     <?php endif; ?>
                                                                                 </td>
                                                                             </tr>
@@ -2387,12 +2132,11 @@ foreach ($card_access_levels as $card => $required_level) {
                                                         <div class="card" id="misc_card">
                                                             <div class="card-header">
                                                                 Miscellaneous Information
-                                                                <span class="edit-icon" onclick="toggleEdit('misc_card')">
-                                                                    <i class="bi bi-pencil"></i>
-                                                                </span>
-                                                                <span class="save-icon" style="display:none;" onclick="saveChanges('misc_card')">
-                                                                    <i class="bi bi-save"></i>
-                                                                </span>
+                                                                <div class="hr-acts">
+                                                                <button type="button" class="hr-cancel" onclick="aaCancelEdit('misc_card')">Cancel</button>
+                                                                <span class="edit-icon" role="button" tabindex="0" onclick="toggleEdit('misc_card')"><i class="bi bi-pencil"></i> Edit</span>
+                                                                <span class="save-icon" role="button" tabindex="0" style="display:none;" onclick="saveChanges('misc_card')"><i class="bi bi-check2"></i> Save</span>
+                                                            </div>
                                                             </div>
                                                             <div class="card-body">
                                                                 <div class="table-responsive">
@@ -2403,12 +2147,12 @@ foreach ($card_access_levels as $card => $required_level) {
                                                                                     <h6>Document Links:</h6>
                                                                                     <ul>
                                                                                         <li>
-                                                                                            <a href="admission_form.php?get_id=<?php echo $array['student_id']; ?>" target="_blank">
+                                                                                            <a href="admission_form.php?get_id=<?php echo htmlspecialchars((string)($array['student_id'] ?? ''), ENT_QUOTES); ?>" target="_blank">
                                                                                                 Admission Form
                                                                                             </a>
                                                                                         </li>
                                                                                         <li>
-                                                                                            <a href="pdf_application.php?student_id=<?php echo $array['student_id']; ?>" target="_blank">
+                                                                                            <a href="pdf_application.php?student_id=<?php echo htmlspecialchars((string)($array['student_id'] ?? ''), ENT_QUOTES); ?>" target="_blank">
                                                                                                 Retention Form
                                                                                             </a>
                                                                                         </li>
@@ -2429,12 +2173,11 @@ foreach ($card_access_levels as $card => $required_level) {
                                                         <div class="card" id="admin_console_card">
                                                             <div class="card-header">
                                                                 Admin console
-                                                                <span class="edit-icon" onclick="toggleEdit('admin_console_card')">
-                                                                    <i class="bi bi-pencil"></i>
-                                                                </span>
-                                                                <span class="save-icon" style="display:none;" onclick="saveChanges('admin_console_card')">
-                                                                    <i class="bi bi-save"></i>
-                                                                </span>
+                                                                <div class="hr-acts">
+                                                                <button type="button" class="hr-cancel" onclick="aaCancelEdit('admin_console_card')">Cancel</button>
+                                                                <span class="edit-icon" role="button" tabindex="0" onclick="toggleEdit('admin_console_card')"><i class="bi bi-pencil"></i> Edit</span>
+                                                                <span class="save-icon" role="button" tabindex="0" style="display:none;" onclick="saveChanges('admin_console_card')"><i class="bi bi-check2"></i> Save</span>
+                                                            </div>
                                                             </div>
                                                             <div class="card-body">
                                                                 <div class="table-responsive">
@@ -2445,13 +2188,13 @@ foreach ($card_access_levels as $card => $required_level) {
                                                                                 <td>
                                                                                     <?php if (in_array('photourl', $user_accessible_fields)): ?>
                                                                                         <input type="url" name="photourl" id="photourl"
-                                                                                            value="<?php echo $array['photourl']; ?>"
+                                                                                            value="<?php echo htmlspecialchars((string)($array['photourl'] ?? ''), ENT_QUOTES); ?>"
                                                                                             class="form-control" disabled style="display:none;"
                                                                                             placeholder="Enter photo URL">
                                                                                     <?php endif; ?>
                                                                                     <span id="photourlText">
                                                                                         <?php if (!empty($array['photourl'])): ?>
-                                                                                            <a href="<?php echo $array['photourl']; ?>" target="_blank">View Photo</a>
+                                                                                            <a href="<?php echo htmlspecialchars((string)($array['photourl'] ?? ''), ENT_QUOTES); ?>" target="_blank">View Photo</a>
                                                                                         <?php else: ?>
                                                                                             No photo URL
                                                                                         <?php endif; ?>
@@ -2489,7 +2232,7 @@ foreach ($card_access_levels as $card => $required_level) {
                                                                             <tr>
                                                                                 <td><label for="updated_by">Updated By:</label></td>
                                                                                 <td>
-                                                                                    <?php echo $array['updated_by']; ?> on <?php echo $array['updated_on']; ?>
+                                                                                    <?php echo htmlspecialchars((string)($array['updated_by'] ?? ''), ENT_QUOTES); ?> on <?php echo htmlspecialchars((string)($array['updated_on'] ?? ''), ENT_QUOTES); ?>
                                                                                 </td>
                                                                             </tr>
                                                                         </tbody>
@@ -2500,14 +2243,16 @@ foreach ($card_access_levels as $card => $required_level) {
                                                     </div>
                                                 <?php endif; ?>
                                             </form>
-                                        </div>
-                                    </div>
-                                </div>
-                            <?php endforeach; ?>
-                        </div>
+                                            <?php if (in_array('supporting_doc', $user_accessible_fields)): ?>
+                                                <!-- Udaan proof: sent on its own, so no other card's edits go with it -->
+                                                <form id="udaanProofForm" method="post" enctype="multipart/form-data" action="?<?= htmlspecialchars(http_build_query(['student_id' => $array['student_id'], 'tab' => 'plan_enrollment'])) ?>" class="d-none">
+                                                    <input type="file" name="supporting_doc" id="udaanProofFile" accept=".pdf,.jpg,.jpeg,.png"
+                                                        onchange="if (typeof compressImageBeforeUpload === 'function') compressImageBeforeUpload(this); var f=this.files[0]; document.getElementById('udaanProofName').textContent = f ? f.name : ''; var b=document.getElementById('udaanProofSave'); if (b) b.hidden = !f;">
+                                                </form>
+                                            <?php endif; ?>
                     </div>
                 </div>
-            </div>
+            <?php endforeach; ?>
         </section>
 
         <!-- Bootstrap Modal: Plan Update Guide -->
@@ -2846,6 +2591,24 @@ foreach ($card_access_levels as $card => $required_level) {
             }
         }
 
+        // Cancel: put the card's fields back to what was loaded and leave edit mode
+        function aaCancelEdit(cardId) {
+            const card = document.getElementById(cardId);
+            if (!card || !card.classList.contains('editing')) return;
+            card.querySelectorAll('input, select, textarea').forEach(el => {
+                if (el.type === 'hidden') return;
+                if (el.type === 'checkbox' || el.type === 'radio') el.checked = el.defaultChecked;
+                else if (el.type === 'file') el.value = '';
+                else if (el.tagName === 'SELECT') [...el.options].forEach(o => o.selected = o.defaultSelected);
+                else el.value = el.defaultValue;
+            });
+            toggleEdit(cardId);
+        }
+        document.addEventListener('keydown', e => {
+            const t = e.target;
+            if ((e.key === 'Enter' || e.key === ' ') && t.matches && t.matches('.edit-icon, .save-icon, .info-icon')) { e.preventDefault(); t.click(); }
+        });
+
         // Use the PHP array
         const requiredFields = <?php echo json_encode($required_fields_with_names); ?>;
 
@@ -2949,8 +2712,8 @@ foreach ($card_access_levels as $card => $required_level) {
             const isEditMode = selectElement.style.display !== 'none';
 
             if (!isEditMode) {
-                alert('Please click the edit pencil icon first to enable editing before changing status.');
-                selectElement.value = selectElement.getAttribute('data-original-value') || '<?php echo $array["filterstatus"]; ?>';
+                alert('Please click Edit first to change the status.');
+                selectElement.value = selectElement.getAttribute('data-original-value') || '<?php echo htmlspecialchars((string)($array['filterstatus'] ?? ''), ENT_QUOTES); ?>';
                 return;
             }
 
@@ -2990,7 +2753,7 @@ foreach ($card_access_levels as $card => $required_level) {
     </script>
 
     <!-- Update Plan Modal -->
-    <div class="modal fade" id="updatePlanModal-<?php echo $array['student_id']; ?>" data-bs-backdrop="static" data-bs-keyboard="false" tabindex="-1" aria-labelledby="updatePlanModalLabel" aria-hidden="true">
+    <div class="modal fade" id="updatePlanModal-<?php echo htmlspecialchars((string)($array['student_id'] ?? ''), ENT_QUOTES); ?>" data-bs-backdrop="static" data-bs-keyboard="false" tabindex="-1" aria-labelledby="updatePlanModalLabel" aria-hidden="true">
         <div class="modal-dialog modal-lg">
             <div class="modal-content">
                 <div class="modal-header">
@@ -2998,10 +2761,10 @@ foreach ($card_access_levels as $card => $required_level) {
                     <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
                 </div>
                 <div class="modal-body">
-                    <form id="planUpdateForm-<?php echo $array['student_id']; ?>">
+                    <form id="planUpdateForm-<?php echo htmlspecialchars((string)($array['student_id'] ?? ''), ENT_QUOTES); ?>">
                         <div class="mb-3">
-                            <label for="modal-division-select-<?php echo $array['student_id']; ?>" class="form-label">Division:</label>
-                            <select class="form-select" id="modal-division-select-<?php echo $array['student_id']; ?>" name="plan_update_division" required>
+                            <label for="modal-division-select-<?php echo htmlspecialchars((string)($array['student_id'] ?? ''), ENT_QUOTES); ?>" class="form-label">Division:</label>
+                            <select class="form-select" id="modal-division-select-<?php echo htmlspecialchars((string)($array['student_id'] ?? ''), ENT_QUOTES); ?>" name="plan_update_division" required>
                                 <option value="">--Select Division--</option>
                                 <option value="kalpana" <?php echo (!empty($array['division']) && $array['division'] == 'kalpana') ? 'selected' : '' ?>>Kalpana Buds School</option>
                                 <option value="rssi" <?php echo (!empty($array['division']) && $array['division'] == 'rssi') ? 'selected' : '' ?>>RSSI NGO</option>
@@ -3012,22 +2775,22 @@ foreach ($card_access_levels as $card => $required_level) {
 
                         <!-- Class Dropdown -->
                         <div class="mb-3">
-                            <label for="modal-class-select-<?php echo $array['student_id']; ?>" class="form-label">Class:</label>
-                            <select class="form-select" id="modal-class-select-<?php echo $array['student_id']; ?>" name="plan_update_class" required>
+                            <label for="modal-class-select-<?php echo htmlspecialchars((string)($array['student_id'] ?? ''), ENT_QUOTES); ?>" class="form-label">Class:</label>
+                            <select class="form-select" id="modal-class-select-<?php echo htmlspecialchars((string)($array['student_id'] ?? ''), ENT_QUOTES); ?>" name="plan_update_class" required>
                                 <?php if (empty($array['class'])) { ?>
                                     <option value="" selected>--Select Class--</option>
                                 <?php } else { ?>
                                     <option value="">--Select Class--</option>
-                                    <option value="<?php echo $array['class']; ?>" selected><?php echo $array['class']; ?></option>
+                                    <option value="<?php echo htmlspecialchars((string)($array['class'] ?? ''), ENT_QUOTES); ?>" selected><?php echo htmlspecialchars((string)($array['class'] ?? ''), ENT_QUOTES); ?></option>
                                 <?php } ?>
                             </select>
-                            <small class="form-text text-muted" id="modal-class-help-<?php echo $array['student_id']; ?>">Please select the class the student wants to join.</small>
+                            <small class="form-text text-muted" id="modal-class-help-<?php echo htmlspecialchars((string)($array['student_id'] ?? ''), ENT_QUOTES); ?>">Please select the class the student wants to join.</small>
                         </div>
 
                         <!-- Location Dropdown -->
                         <div class="mb-3">
-                            <label for="modal-location-select-<?php echo $array['student_id']; ?>" class="form-label">Location:</label>
-                            <select class="form-select" id="modal-location-select-<?php echo $array['student_id']; ?>" required>
+                            <label for="modal-location-select-<?php echo htmlspecialchars((string)($array['student_id'] ?? ''), ENT_QUOTES); ?>" class="form-label">Location:</label>
+                            <select class="form-select" id="modal-location-select-<?php echo htmlspecialchars((string)($array['student_id'] ?? ''), ENT_QUOTES); ?>" required>
                                 <option value="">--Select Location--</option>
                                 <?php foreach ($locationsList as $loc): ?>
                                     <option value="<?= (int)$loc['id'] ?>"
@@ -3040,34 +2803,34 @@ foreach ($card_access_levels as $card => $required_level) {
                         </div>
 
                         <div class="mb-3">
-                            <label for="modal-type-of-admission-<?php echo $array['student_id']; ?>" class="form-label">Access Category:</label>
-                            <select class="form-select" id="modal-type-of-admission-<?php echo $array['student_id']; ?>" name="plan_update_type_of_admission" required>
+                            <label for="modal-type-of-admission-<?php echo htmlspecialchars((string)($array['student_id'] ?? ''), ENT_QUOTES); ?>" class="form-label">Access Category:</label>
+                            <select class="form-select" id="modal-type-of-admission-<?php echo htmlspecialchars((string)($array['student_id'] ?? ''), ENT_QUOTES); ?>" name="plan_update_type_of_admission" required>
                                 <?php if (empty($array['type_of_admission'])) { ?>
                                     <option value="" selected>--Select Access Category--</option>
                                 <?php } else { ?>
                                     <option value="">--Select Access Category--</option>
-                                    <option value="<?php echo $array['type_of_admission']; ?>" selected><?php echo $array['type_of_admission']; ?></option>
+                                    <option value="<?php echo htmlspecialchars((string)($array['type_of_admission'] ?? ''), ENT_QUOTES); ?>" selected><?php echo htmlspecialchars((string)($array['type_of_admission'] ?? ''), ENT_QUOTES); ?></option>
                                 <?php } ?>
                             </select>
-                            <small id="modal-type-of-admission-help-<?php echo $array['student_id']; ?>" class="form-text text-muted">
+                            <small id="modal-type-of-admission-help-<?php echo htmlspecialchars((string)($array['student_id'] ?? ''), ENT_QUOTES); ?>" class="form-text text-muted">
                                 Please select the type of access you are applying for.
                             </small>
                         </div>
 
                         <div class="mb-3">
-                            <label for="modal-effective-from-date-<?php echo $array['student_id']; ?>" class="form-label">Effective From Month:</label>
-                            <input type="month" class="form-control" id="modal-effective-from-date-<?php echo $array['student_id']; ?>" name="plan_update_effective_from_date" required>
+                            <label for="modal-effective-from-date-<?php echo htmlspecialchars((string)($array['student_id'] ?? ''), ENT_QUOTES); ?>" class="form-label">Effective From Month:</label>
+                            <input type="month" class="form-control" id="modal-effective-from-date-<?php echo htmlspecialchars((string)($array['student_id'] ?? ''), ENT_QUOTES); ?>" name="plan_update_effective_from_date" required>
                             <small class="form-text text-muted">
                                 The selected plan will be applied to the feesheet starting from the first day of the selected month.
                             </small>
                         </div>
                         <div class="mb-3">
-                            <label for="modal-remarks-<?php echo $array['student_id']; ?>" class="form-label">
+                            <label for="modal-remarks-<?php echo htmlspecialchars((string)($array['student_id'] ?? ''), ENT_QUOTES); ?>" class="form-label">
                                 Remarks:
                             </label>
                             <textarea
                                 class="form-control"
-                                id="modal-remarks-<?php echo $array['student_id']; ?>"
+                                id="modal-remarks-<?php echo htmlspecialchars((string)($array['student_id'] ?? ''), ENT_QUOTES); ?>"
                                 name="plan_update_remarks"
                                 rows="3"
                                 required
@@ -3078,14 +2841,14 @@ foreach ($card_access_levels as $card => $required_level) {
                 </div>
                 <div class="modal-footer">
                     <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
-                    <button type="button" class="btn btn-primary" id="save-plan-changes-<?php echo $array['student_id']; ?>">Update Plan</button>
+                    <button type="button" class="btn btn-primary" id="save-plan-changes-<?php echo htmlspecialchars((string)($array['student_id'] ?? ''), ENT_QUOTES); ?>">Update Plan</button>
                 </div>
             </div>
         </div>
     </div>
 
     <!-- Plan History Modal -->
-    <div class="modal fade" id="planHistoryModal-<?php echo $array['student_id']; ?>" data-bs-backdrop="static" data-bs-keyboard="false" tabindex="-1" aria-labelledby="planHistoryModalLabel" aria-hidden="true">
+    <div class="modal fade" id="planHistoryModal-<?php echo htmlspecialchars((string)($array['student_id'] ?? ''), ENT_QUOTES); ?>" data-bs-backdrop="static" data-bs-keyboard="false" tabindex="-1" aria-labelledby="planHistoryModalLabel" aria-hidden="true">
         <div class="modal-dialog modal-xl">
             <div class="modal-content">
                 <div class="modal-header">
@@ -3093,13 +2856,13 @@ foreach ($card_access_levels as $card => $required_level) {
                     <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
                 </div>
                 <div class="modal-body">
-                    <div id="planHistoryLoading-<?php echo $array['student_id']; ?>" class="text-center py-4">
+                    <div id="planHistoryLoading-<?php echo htmlspecialchars((string)($array['student_id'] ?? ''), ENT_QUOTES); ?>" class="text-center py-4">
                         <div class="spinner-border text-primary" role="status">
                             <span class="visually-hidden">Loading history...</span>
                         </div>
                         <p class="mt-2">Loading plan history...</p>
                     </div>
-                    <div id="planHistoryContent-<?php echo $array['student_id']; ?>" class="table-responsive" style="display: none;">
+                    <div id="planHistoryContent-<?php echo htmlspecialchars((string)($array['student_id'] ?? ''), ENT_QUOTES); ?>" class="table-responsive" style="display: none;">
                         <table class="table table-hover">
                             <thead>
                                 <tr>
@@ -3114,15 +2877,15 @@ foreach ($card_access_levels as $card => $required_level) {
                                     <th>Actions</th>
                                 </tr>
                             </thead>
-                            <tbody id="planHistoryBody-<?php echo $array['student_id']; ?>">
+                            <tbody id="planHistoryBody-<?php echo htmlspecialchars((string)($array['student_id'] ?? ''), ENT_QUOTES); ?>">
                                 <!-- History data will be loaded here via AJAX -->
                             </tbody>
                         </table>
                     </div>
-                    <div id="planHistoryEmpty-<?php echo $array['student_id']; ?>" class="text-center py-4" style="display: none;">
+                    <div id="planHistoryEmpty-<?php echo htmlspecialchars((string)($array['student_id'] ?? ''), ENT_QUOTES); ?>" class="text-center py-4" style="display: none;">
                         <p class="text-muted">No plan history found</p>
                     </div>
-                    <div id="planHistoryError-<?php echo $array['student_id']; ?>" class="text-center py-4" style="display: none;">
+                    <div id="planHistoryError-<?php echo htmlspecialchars((string)($array['student_id'] ?? ''), ENT_QUOTES); ?>" class="text-center py-4" style="display: none;">
                         <p class="text-danger">Failed to load plan history</p>
                     </div>
                 </div>
@@ -3136,8 +2899,8 @@ foreach ($card_access_levels as $card => $required_level) {
     <script>
         $(document).ready(function() {
             // When update modal opens, populate fields with current values
-            $('#updatePlanModal-<?php echo $array["student_id"]; ?>').on('show.bs.modal', function() {
-                const studentId = '<?php echo $array["student_id"]; ?>';
+            $('#updatePlanModal-<?php echo htmlspecialchars((string)($array['student_id'] ?? ''), ENT_QUOTES); ?>').on('show.bs.modal', function() {
+                const studentId = '<?php echo htmlspecialchars((string)($array['student_id'] ?? ''), ENT_QUOTES); ?>';
 
                 $('#modal-division-select-' + studentId).val('<?php echo $array["division"] ?? ""; ?>');
                 $('#modal-class-select-' + studentId).val('<?php echo $array["class"] ?? ""; ?>');
@@ -3864,4 +3627,4 @@ foreach ($card_access_levels as $card => $required_level) {
     </script>
 </body>
 
-</html>
+</html>

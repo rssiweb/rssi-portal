@@ -159,7 +159,7 @@ foreach ($components as $component) {
                                                             <?php foreach ($category_components as $component): ?>
                                                                 <tr class="component-row">
                                                                     <td><?= htmlspecialchars($component['component_name']) ?></td>
-                                                                    <td><?= $component['monthly_amount'] ? number_format($component['monthly_amount'], 2) : '-' ?></td>
+                                                                    <td><?= $component['monthly_amount'] !== null ? number_format($component['monthly_amount'], 2) : '<span class="text-muted small" title="Part of CTC only – not paid in the monthly payslip">Yearly only</span>' ?></td>
                                                                     <td><?= number_format($component['annual_amount'], 2) ?></td>
                                                                 </tr>
                                                             <?php endforeach; ?>
@@ -170,13 +170,21 @@ foreach ($components as $component) {
                                         <?php endforeach; ?>
 
                                         <div class="total-row p-3 text-end">
+                                            <?php
+                                            $mEarn = 0; $mDed = 0;
+                                            foreach ($components as $c) {
+                                                if ($c['monthly_amount'] === null) continue;
+                                                if ($c['is_deduction'] === 't') $mDed += (float)$c['monthly_amount']; else $mEarn += (float)$c['monthly_amount'];
+                                            }
+                                            ?>
+                                            <div class="text-muted mb-1">Paid in payslip ₹ <?= number_format($mEarn, 2) ?><?= $mDed > 0 ? ' − deductions ₹ ' . number_format($mDed, 2) : '' ?> = <b>in hand ₹ <?= number_format($mEarn - $mDed, 2) ?> a month</b></div>
                                             <h4 class="mb-0">Total Cost to Company (CTC): ₹ <?= number_format($structure['ctc_amount'], 2) ?></h4>
                                         </div>
                                     </div>
                                 </div>
 
                                 <div class="d-grid gap-2 d-md-flex justify-content-md-end mt-4">
-                                    <a href="salary_structure.php?associate_number=<?= $structure['associate_number'] ?>" class="btn btn-primary">
+                                    <a href="salary_structure.php?associate_number=<?= urlencode($structure['associate_number']) ?>" class="btn btn-primary">
                                         <i class="bi bi-arrow-left me-1"></i> Back to List
                                     </a>
                                 </div>
@@ -196,4 +204,4 @@ foreach ($components as $component) {
   
 </body>
 
-</html>
+</html>

@@ -58,6 +58,7 @@
 .rm .btn-primary:hover, .rm .btn-primary:focus { background: var(--rm-brand-hover); border-color: var(--rm-brand-hover); }
 .rm .btn-outline-primary { color: var(--rm-brand); border-color: var(--rm-brand); }
 .rm .btn-outline-primary:hover { background: var(--rm-brand); color: #fff; }
+.rm .btn-outline-primary.active, .rm .btn-outline-primary:active, .rm .btn-check:checked + .btn-outline-primary { background: var(--rm-brand); border-color: var(--rm-brand); color: #fff; }
 .rm .btn-success { background: #2f855a; border-color: #2f855a; }
 .rm .btn-success:hover { background: #276749; border-color: #276749; }
 .rm .btn-danger { background: #c53030; border-color: #c53030; }
