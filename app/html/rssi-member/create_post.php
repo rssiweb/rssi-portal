@@ -61,8 +61,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     if (!empty($_POST['event_date']) && strtotime($_POST['event_date'])) $event_date = date('Y-m-d', strtotime($_POST['event_date']));
 
     // ---- 2. Text (rich text, cleaned) ----
-    $config    = HTMLPurifier_Config::createDefault();
-    $purifier  = new HTMLPurifier($config);
+    $cfg = HTMLPurifier_Config::createDefault();
+    // keep HTMLPurifier's cache out of vendor/ (not writable on the server), same as blog-api/_lib.php
+    $cacheDir = sys_get_temp_dir() . '/rssi-htmlpurifier';
+    if (is_dir($cacheDir) || @mkdir($cacheDir, 0700, true)) $cfg->set('Cache.SerializerPath', $cacheDir);
+    else $cfg->set('Cache.DefinitionImpl', null);
+    $purifier = new HTMLPurifier($cfg);
     $event_description = $purifier->purify((string)($_POST['event_description'] ?? ''));
     $plain = trim(html_entity_decode(strip_tags($event_description), ENT_QUOTES, 'UTF-8'));
     $media = pm_clean_media(json_decode((string)($_POST['media'] ?? ''), true));
