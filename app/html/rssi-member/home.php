@@ -298,12 +298,23 @@ $isSunday = date('w') === '0';
     .pg button:hover img { transform: scale(1.02); }
     .pg.n1 { display: block; }
     .pg.n1 img { height: auto; max-height: 560px; object-fit: contain; }
-    .pg.n2 { grid-template-columns: 1fr 1fr; grid-auto-rows: 280px; }
-    .pg.n3 { grid-template-columns: 2fr 1fr; grid-template-rows: 190px 190px; }
+    /* Photo collage: shape follows the first photo, like Facebook. Portrait or square first photo (default): big on the left, the rest stacked on the right.
+       First photo landscape (.land, set by script once it loads): big on top, the rest in a row below. The whole collage keeps a fixed shape, so it scales on any screen. */
+    .pg.n2, .pg.n3, .pg.n4 { width: 100%; max-height: 680px; }
+    .pg.n2 img, .pg.n3 img, .pg.n4 img { position: absolute; inset: 0; object-position: center 30%; }
+    .pg.n2 { aspect-ratio: 4 / 3; grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: minmax(0, 1fr); }
+    .pg.n3 { aspect-ratio: 1 / 1; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); grid-template-rows: repeat(2, minmax(0, 1fr)); }
     .pg.n3 button:first-child { grid-row: 1 / 3; }
-    .pg.n4 { grid-template-columns: 1fr 1fr; grid-auto-rows: 200px; }
+    .pg.n4 { aspect-ratio: 1 / 1; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); grid-template-rows: repeat(3, minmax(0, 1fr)); }
+    .pg.n4 button:first-child { grid-row: 1 / 4; }
+    .pg.n2.land { aspect-ratio: 4 / 5; grid-template-columns: minmax(0, 1fr); grid-template-rows: repeat(2, minmax(0, 1fr)); }
+    .pg.n3.land { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: minmax(0, 2fr) minmax(0, 1fr); }
+    .pg.n3.land button:first-child { grid-row: auto; grid-column: 1 / 3; }
+    .pg.n4.land { grid-template-columns: repeat(3, minmax(0, 1fr)); grid-template-rows: minmax(0, 2fr) minmax(0, 1fr); }
+    .pg.n4.land button:first-child { grid-row: auto; grid-column: 1 / 4; }
     .pg .more { position: absolute; inset: 0; background: rgba(15, 23, 42, .5); color: #fff; font-size: 28px; font-weight: 600; display: flex; align-items: center; justify-content: center; }
-    @media (max-width: 575px) { .pg.n2 { grid-auto-rows: 170px; } .pg.n3 { grid-template-rows: 130px 130px; } .pg.n4 { grid-auto-rows: 140px; } }
+    /* on wide screens the feed stays at a comfortable reading width, centred in its column */
+    @media (min-width: 1200px) { .hm-feedcol > * { max-width: 680px; margin-left: auto; margin-right: auto; } }
     /* photo viewer */
     .pv .modal-content { background: transparent; border: 0; }
     /* two layers: the photo from the post shows at once, clear; a sharper copy swaps in over it when it arrives */
@@ -594,7 +605,7 @@ $isSunday = date('w') === '0';
 
       <div class="row">
         <!-- Feed -->
-        <div class="col-lg-8">
+        <div class="col-lg-8 hm-feedcol">
           <!-- Composer -->
           <div class="hm-card cp" id="cp">
             <div class="cp-closed">
@@ -1443,7 +1454,12 @@ $isSunday = date('w') === '0';
         </article>`;
       }
       // photos in posts: a shimmer until each one has loaded, then it fades in
-      const markLoaded = (img) => { img.classList.add('ok'); img.parentElement && img.parentElement.classList.add('ok'); };
+      const markLoaded = (img) => {
+        img.classList.add('ok'); img.parentElement && img.parentElement.classList.add('ok');
+        // the first photo's shape picks the collage layout: landscape = big on top, otherwise big on the left
+        const g = img.closest('.pg');
+        if (g && img.naturalWidth && img.parentElement === g.firstElementChild) g.classList.toggle('land', img.naturalWidth > img.naturalHeight * 1.15);
+      };
       document.addEventListener('load', (e) => { if (e.target.tagName === 'IMG' && e.target.closest('.pg')) markLoaded(e.target); }, true);
       document.addEventListener('error', (e) => { if (e.target.tagName === 'IMG' && e.target.closest('.pg')) markLoaded(e.target); }, true);
       function clampLong(el) {
