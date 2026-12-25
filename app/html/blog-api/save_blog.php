@@ -95,9 +95,50 @@ $id = together(function () use ($old, $id, $values, $user, $tags, $status) {
     return $id;
 });
 
+// Sent for review just now (not a re-save of a post that was already waiting): email every blog admin.
+// The emails go out after the answer has been sent, so the writer does not wait for them.
+if ($status === 'pending' && (!$old || $old['status'] !== 'pending')) {
+    $postId = $id;
+    register_shutdown_function(function () use ($postId, $user, $title, $excerpt, $category, $content) {
+        if (function_exists('fastcgi_finish_request')) fastcgi_finish_request();
+        try {
+            notify_admins_pending($postId, $user, $title, $excerpt, $category, $content);
+        } catch (Throwable $e) {
+            error_log('blog-api: review email failed: ' . $e->getMessage());
+        }
+    });
+}
+
 ok([
     'message' => ['draft' => 'Draft saved.', 'pending' => 'Sent for review. An admin will check it soon.', 'published' => 'Published.'][$status],
     'post_id' => $id,
     'slug' => $slug,
     'status' => $status,
 ]);
+
+/** Emails each blog admin (except the writer) that a post is waiting for review. */
+function notify_admins_pending(int $postId, array $user, string $title, string $excerpt, string $category, string $content): void
+{
+    $admins = rows("SELECT DISTINCT LOWER(TRIM(email)) AS email FROM blog_users
+                    WHERE is_admin = true AND COALESCE(TRIM(email), '') <> '' AND id::text <> $1", [(string)$user['id']]);
+    if (!$admins) return;
+    require_once __DIR__ . '/../../util/email.php';
+    $cat = row('SELECT name FROM blog_categories WHERE slug = $1 OR name = $1 LIMIT 1', [$category]);
+    $e = fn($v) => htmlspecialchars((string)$v, ENT_QUOTES, 'UTF-8');
+    $oneLine = fn($v) => trim(preg_replace('/\s+/u', ' ', (string)$v));
+    $summary = $excerpt !== '' ? $excerpt : shorten(plain($content), 220);
+    $data = [
+        'title' => $e($title),
+        'title_plain' => $oneLine($title),
+        'author' => $e($user['name'] ?? 'A writer'),
+        'author_plain' => $oneLine($user['name'] ?? 'A writer'),
+        'author_email' => $e($user['email'] ?? ''),
+        'category' => $e($cat['name'] ?? $category),
+        'excerpt' => $e($summary),
+        'sent_on' => date('d M Y, g:i A'),
+        'link' => 'https://www.rssi.in/blog/user-portal.html#review',
+        'post_id' => $postId,
+    ];
+    // one email per admin, so admins do not see each other's addresses
+    foreach ($admins as $a) sendEmail('blog_post_pending', $data, $a['email'], false);
+}

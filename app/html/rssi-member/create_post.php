@@ -113,9 +113,17 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     ]);
 
     if ($result) {
+        // the email shows names, not ids: the event's name, and the author's name with their associate number
+        $who = pg_fetch_assoc(pg_query_params($con, "SELECT fullname FROM rssimyaccount_members WHERE associatenumber = \$1", [(string)$created_by])) ?: [];
+        $title = 'General update';
+        if ($event_id !== null) {
+            $ev = pg_fetch_assoc(pg_query_params($con, "SELECT event_name FROM internal_events WHERE id = \$1", [$event_id])) ?: [];
+            $title = trim((string)($ev['event_name'] ?? '')) ?: 'Event #' . $event_id;
+        }
+        $authorName = trim((string)($who['fullname'] ?? ''));
         sendEmail("new_post", [
-            "posttitle" => $event_id !== null ? (string)$event_id : 'General update',
-            "author"    => $created_by,
+            "posttitle" => htmlspecialchars($title, ENT_QUOTES, 'UTF-8'),
+            "author"    => htmlspecialchars($authorName !== '' ? "$authorName ($created_by)" : (string)$created_by, ENT_QUOTES, 'UTF-8'),
             "now"       => date("d/m/Y g:i a"),
         ], 'info@rssi.in');
         $reply(true, 'Post sent for review. It will appear on the home page once an admin approves it.');

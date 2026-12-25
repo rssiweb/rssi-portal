@@ -1,0 +1,26 @@
+New blog post waiting for review - {{title_plain}}
+{{author_plain}} sent the blog post "{{title_plain}}" for review. Review it here: {{link}}
+<!DOCTYPE html>
+<html>
+
+<head>
+    <title>Blog post waiting for review</title>
+</head>
+
+<body style="font-family: Arial, Helvetica, sans-serif; color: #222; line-height: 1.5;">
+    <p>Hello,</p>
+    <p>A blog post has been sent for review and is waiting for an admin to approve it:</p>
+    <table style="border-collapse: collapse; margin: 6px 0 10px;">
+        <tr><td style="padding:3px 16px 3px 0;color:#555;">Title:</td><td><b>{{title}}</b></td></tr>
+        <tr><td style="padding:3px 16px 3px 0;color:#555;">Author:</td><td>{{author}} ({{author_email}})</td></tr>
+        <tr><td style="padding:3px 16px 3px 0;color:#555;">Category:</td><td>{{category}}</td></tr>
+        <tr><td style="padding:3px 16px 3px 0;color:#555;">Sent on:</td><td>{{sent_on}}</td></tr>
+        <tr><td style="padding:3px 16px 3px 0;color:#555;vertical-align:top;">Summary:</td><td>{{excerpt}}</td></tr>
+    </table>
+    <p><a href="{{link}}" style="display:inline-block;background:#3567d6;color:#fff;text-decoration:none;padding:9px 18px;border-radius:6px;">Review the post</a></p>
+    <p style="color:#555;">Sign in to the blog with your admin account. You can publish the post or ask the author for changes.</p>
+    <p>Regards,<br>RSSI Blog</p>
+    <p style="color:#777;font-size:12px;">This is a system generated email. You get it because you are a blog admin.</p>
+</body>
+
+</html>
