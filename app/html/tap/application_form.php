@@ -3,6 +3,7 @@ require_once __DIR__ . "/../../bootstrap.php";
 include("../../util/login_util_tap.php");
 include("../../util/email.php");
 include("../../util/drive.php");
+require_once __DIR__ . "/../../util/tap_journey.php";
 
 if (!isLoggedIn("tid")) {
     $_SESSION["login_redirect"] = $_SERVER["PHP_SELF"];
@@ -11,29 +12,18 @@ if (!isLoggedIn("tid")) {
 }
 
 validation();
-?>
-<?php
-// SQL query to fetch current data (with branch name resolved)
-$sql = "SELECT s.*, ol.name AS branch_name
-        FROM signup s
-        LEFT JOIN office_locations ol ON ol.id = s.branch
-        WHERE s.application_number = '$application_number'";
-$result = pg_query($con, $sql);
-$resultArr = pg_fetch_all($result);
 
-// Check if there are any results
-if ($resultArr && count($resultArr) > 0) {
-    // Accessing specific column values from the first result (assuming there is only one row)
-    $applicant_email = $resultArr[0]['email'];
-    $applicant_name = $resultArr[0]['applicant_name'];
-    $application_number = $resultArr[0]['application_number'];
-    $photo_verification_status = $resultArr[0]['photo_verification']; // Add photo verification status
-}
-
-if (!$result) {
+// Current data (with branch name resolved)
+$a = tj_load($con, (string)$application_number);
+if (!$a) {
     echo "An error occurred.\n";
     exit;
 }
+$resultArr = [$a];
+$applicant_email = $a['email'];
+$applicant_name = $a['applicant_name'];
+$application_number = $a['application_number'];
+$photo_verification_status = $a['photo_verification'];
 
 /* ---------------------------------------------------------------- Interview preferences
  * Mode (interns: in-person / online with a college ID) and 3 preferred interview times.
@@ -74,170 +64,109 @@ if ($iReady && $_SERVER["REQUEST_METHOD"] == "POST" && ($_POST["form-type"] ?? '
 }
 $iPrefs = $iReady ? isl_get_prefs($con, $application_number) : [];
 
-// Handle form submission
-if ($_SERVER["REQUEST_METHOD"] == "POST" && isset($_POST["form-type"]) && $_POST["form-type"] == "signup") {
-    // Initialize variables
-    $telephone = isset($_POST['telephone']) ? pg_escape_string($con, $_POST['telephone']) : null;
-    $postal_address = isset($_POST['postal_address']) ? pg_escape_string($con, $_POST['postal_address']) : null;
-    $permanent_address = isset($_POST['permanent_address']) ? pg_escape_string($con, $_POST['permanent_address']) : null;
-    $education_qualification = isset($_POST['education_qualification']) ? pg_escape_string($con, $_POST['education_qualification']) : null;
-    $college_name = isset($_POST['college_name']) ? pg_escape_string($con, $_POST['college_name']) : null;
-    $enrollment_number = isset($_POST['enrollment_number']) ? pg_escape_string($con, $_POST['enrollment_number']) : null;
-    $specialization = isset($_POST['specialization']) ? pg_escape_string($con, $_POST['specialization']) : null;
-    $work_experience = isset($_POST['work_experience']) ? pg_escape_string($con, $_POST['work_experience']) : null;
-    $caste = isset($_POST['caste']) ? pg_escape_string($con, $_POST['caste']) : null;
-    $uploadedFile_caste = isset($_FILES['caste_document']) ? $_FILES['caste_document'] : null;
-    $uploadedFile_photo = isset($_FILES['applicant_photo']) ? $_FILES['applicant_photo'] : null;
-    $uploadedFile_resume = isset($_FILES['resume_upload']) ? $_FILES['resume_upload'] : null;
+// ---------------------------------------------------------------- Save the application form
+$afLabels = [
+    'telephone' => 'Phone number', 'postal_address' => 'Current address', 'permanent_address' => 'Permanent address',
+    'education_qualification' => 'Educational qualification', 'college_name' => 'College/University', 'enrollment_number' => 'Enrolment number',
+    'specialization' => 'Area of specialisation', 'work_experience' => 'Work experience', 'caste' => 'Caste',
+    'caste_document' => 'Caste certificate', 'applicant_photo' => 'Photo', 'resume_upload' => 'Resume',
+];
+$afFlash = $_SESSION['af_flash'] ?? null;
+unset($_SESSION['af_flash']);
+$afLocked = !empty($a['tech_interview_schedule']);
 
-    // Initialize file links to null
-    $doclink_caste_document = null;
-    $doclink_applicant_photo = null;
-    $doclink_resume = null;
+if ($_SERVER["REQUEST_METHOD"] == "POST" && ($_POST["form-type"] ?? '') === "signup") {
+    $back = function ($tone, $title, $text) {
+        $_SESSION['af_flash'] = ['icon' => $tone, 'title' => $title, 'text' => $text];
+        header('Location: application_form.php');
+        exit;
+    };
+    if ($afLocked) $back('info', 'Form locked', 'Your interview has been scheduled, so the application form can no longer be changed. Please contact us if something is wrong.');
 
-    // Handle caste document upload
-    if (!empty($uploadedFile_caste['name'])) {
-        $filename_caste_document = "caste_" . "$application_number" . "_" . time();
-        $parent_caste_document = '1SGPfr_1b85s4KAuvt8n098VXIrvkBGY9';
-        $doclink_caste_document = uploadeToDrive($uploadedFile_caste, $parent_caste_document, $filename_caste_document);
+    $set = [];      // column => new value
+    $tel = preg_replace('/\D/', '', (string)($_POST['telephone'] ?? ''));
+    if (strlen($tel) === 12 && strncmp($tel, '91', 2) === 0) $tel = substr($tel, 2);
+    if (strlen($tel) === 11 && $tel[0] === '0') $tel = substr($tel, 1);
+    if ($tel !== '' && $tel !== (string)$a['telephone']) {
+        if (!preg_match('/^\d{10}$/', $tel)) $back('warning', 'Not saved', 'Please enter a 10-digit phone number.');
+        $set['telephone'] = $tel;
+    }
+    foreach (['postal_address', 'permanent_address', 'education_qualification', 'college_name', 'enrollment_number', 'specialization', 'work_experience', 'caste'] as $f) {
+        $v = isset($_POST[$f]) ? trim((string)$_POST[$f]) : '';
+        if ($v !== '' && $v !== trim((string)($a[$f] ?? ''))) $set[$f] = $v;
     }
 
-    // Server-side validation for the applicant photo (only if the photo is being resubmitted)
-    if (!empty($uploadedFile_photo['name'])) {
-        // Check if the photo verification is approved, if so, prevent resubmission
-        if ($photo_verification_status === "Approved") {
-            echo '<script>
-                    alert("Your photo has already been approved and cannot be resubmitted.");
-                    if (window.history.replaceState) {
-                        // Update the URL without causing a page reload or resubmission
-                        window.history.replaceState(null, null, window.location.href);
-                    }
-                    window.location.reload(); // Trigger a page reload to reflect changes
-                </script>';
-            exit;
-        }
-
-        // Check file type and size
-        $photo_file = $uploadedFile_photo;
-        $allowed_types = ['image/jpeg', 'image/png'];
-        if (!in_array($photo_file['type'], $allowed_types)) {
-            echo '<script>alert("Invalid file type for applicant photo. Only JPEG and PNG are allowed.");</script>';
-            exit;
-        }
-        if ($photo_file['size'] > 300000) { // 300KB limit (300000 bytes)
-            echo '<script>alert("Applicant photo is too large. Maximum allowed size is 300KB.");</script>';
-            exit;
-        }
-
-        // Upload the photo
-        $filename_applicant_photo = "photo_" . "$application_number" . "_" . time();
-        $parent_applicant_photo = '1gv6JnDX5QTzlcZV-CekoherLdKeriH-A';
-        $doclink_applicant_photo = uploadeToDrive($photo_file, $parent_applicant_photo, $filename_applicant_photo);
+    // files
+    $file = fn($k) => (!empty($_FILES[$k]['name']) && ($_FILES[$k]['error'] ?? 1) === UPLOAD_ERR_OK) ? $_FILES[$k] : null;
+    $mime = function ($f) {
+        $fi = function_exists('finfo_open') ? finfo_open(FILEINFO_MIME_TYPE) : null;
+        return $fi ? (string)finfo_file($fi, $f['tmp_name']) : (string)$f['type'];
+    };
+    if ($f = $file('applicant_photo')) {
+        if ($a['photo_verification'] === 'Approved') $back('info', 'Photo already accepted', 'Your photo has already been accepted and cannot be changed.');
+        if (!in_array($mime($f), ['image/jpeg', 'image/png'], true)) $back('warning', 'Not saved', 'The photo must be a JPG or PNG image.');
+        if ($f['size'] > 300000) $back('warning', 'Not saved', 'The photo is too large. Please upload one under 300 KB.');
     }
+    if (($f = $file('caste_document')) && !in_array($mime($f), ['application/pdf', 'image/jpeg', 'image/png'], true)) $back('warning', 'Not saved', 'The caste certificate must be a PDF, JPG or PNG file.');
+    if (($f = $file('resume_upload')) && $f['size'] > 5 * 1024 * 1024) $back('warning', 'Not saved', 'The resume is too large. Please upload one under 5 MB.');
 
-    // Handle resume upload
-    if (!empty($uploadedFile_resume['name'])) {
-        $filename_resume = "resume_" . "$application_number" . "_" . time();
-        $parent_resume = '1wxt6Q2lIvgWyP0fzMx8cjY5iVImmoxVA';
-        $doclink_resume = uploadeToDrive($uploadedFile_resume, $parent_resume, $filename_resume);
+    if ($f = $file('caste_document')) $set['caste_document'] = uploadeToDrive($f, '1SGPfr_1b85s4KAuvt8n098VXIrvkBGY9', "caste_{$application_number}_" . time());
+    if ($f = $file('applicant_photo')) $set['applicant_photo'] = uploadeToDrive($f, '1gv6JnDX5QTzlcZV-CekoherLdKeriH-A', "photo_{$application_number}_" . time());
+    if ($f = $file('resume_upload')) $set['resume_upload'] = uploadeToDrive($f, '1wxt6Q2lIvgWyP0fzMx8cjY5iVImmoxVA', "resume_{$application_number}_" . time());
+    $set = array_filter($set, fn($v) => $v !== null && $v !== false && $v !== '');
+
+    if (!$set) $back('info', 'No changes', 'Nothing was changed.');
+
+    $changed = array_map(fn($k) => $afLabels[$k] ?? $k, array_keys($set));
+    // Early on, changes go back for review. Later, the status stays as it is, so the application does not move backwards.
+    if (in_array($a['application_status'], ['Application Submitted', 'Application Re-Submitted', 'Photo Verification Failed'], true) || isset($set['applicant_photo'])) {
+        $set['application_status'] = 'Application Re-Submitted';
     }
-
-    // Define the list of fields to compare
-    $fields_to_compare = [
-        'postal_address',
-        'permanent_address',
-        'education_qualification',
-        'college_name',
-        'enrollment_number',
-        'specialization',
-        'work_experience',
-        'caste'
-        // Add more fields here as needed
-    ];
-
-    // Initialize arrays for the updated fields and changed fields
-    $update_fields = [];
-    $changed_fields = [];
-
-    // Loop through the fields to compare
-    foreach ($fields_to_compare as $field) {
-        // Get the current and submitted values for the field, sanitizing them with trim only
-        $current_value = isset($resultArr[0][$field]) ? trim($resultArr[0][$field]) : null;
-        $submitted_value = isset($_POST[$field]) ? trim($_POST[$field]) : null;
-
-        // Only proceed if the submitted value is not null, not disabled, and different from the current value
-        if ($submitted_value !== null && $submitted_value !== "" && $submitted_value !== $current_value) {
-            // Add the field to the update query and changed fields list
-            $update_fields[] = "$field = '" . pg_escape_string($con, $submitted_value) . "'";
-            $changed_fields[] = $field;
-        }
+    $cols = [];
+    $params = [];
+    foreach ($set as $k => $v) {
+        $params[] = $v;
+        $cols[] = "$k = $" . count($params);
     }
-    // Add file fields to the update query if the file was uploaded
-    if ($doclink_caste_document) {
-        $update_fields[] = "caste_document = '$doclink_caste_document'";
-        $changed_fields[] = 'caste_document';
-    }
+    $params[] = $application_number;
+    $res = pg_query_params($con, "UPDATE signup SET " . implode(', ', $cols) . " WHERE application_number = $" . count($params), $params);
+    if (!$res || pg_affected_rows($res) !== 1) $back('error', 'Not saved', 'We could not save your changes. Please try again.');
 
-    if ($doclink_applicant_photo) {
-        $update_fields[] = "applicant_photo = '$doclink_applicant_photo'";
-        $changed_fields[] = 'applicant_photo';
-    }
-
-    if ($doclink_resume) {
-        $update_fields[] = "resume_upload = '$doclink_resume'";
-        $changed_fields[] = 'resume_upload';
-    }
-
-    // If there are any fields to update, proceed with the update query
-    if (count($update_fields) > 0) {
-        // Automatically set application_status to 'Application Re-Submitted'
-        $update_fields['application_status'] = "application_status = 'Application Re-Submitted'";
-
-        // Build and execute the update query dynamically
-        $update_query = "UPDATE signup SET " . implode(", ", $update_fields) . " WHERE application_number = '$application_number'";
-        $result = pg_query($con, $update_query);
-        $cmdtuples = pg_affected_rows($result);
-    }
-
-    // Send email with only the changed fields
-    if (isset($cmdtuples) && $cmdtuples == 1 && count($changed_fields) > 0) {
-        sendEmail("tap_application_resubmitted", array(
-            "application_number" => $application_number,
-            "applicant_name" => $applicant_name,
-            "changed_fields" => implode(", ", $changed_fields) // Send only changed fields in the email
-        ), 'info@rssi.in');
-    }
-}
-
-// If the form is submitted
-if ($_SERVER["REQUEST_METHOD"] == "POST") {
-    // Check if update was successful
-    if (isset($cmdtuples) && $cmdtuples == 1) {
-        // If any fields were changed
-        if (count($changed_fields) > 0) {
-            echo '<script>
-                    alert("The following fields were updated: ' . implode(', ', $changed_fields) . '");
-                    if (window.history.replaceState) {
-                        // Update the URL without causing a page reload or resubmission
-                        window.history.replaceState(null, null, window.location.href);
-                    }
-                    window.location.reload(); // Trigger a page reload to reflect changes
-                  </script>';
-        } else {
-            // No changes made
-            echo '<script>
-                    alert("Error: We encountered an error while updating the record. Please try again.");
-                  </script>';
-        }
-    } else {
-        // Failure: Error occurred
-        echo '<script>
-                alert("No changes were made to your profile.");
-              </script>';
-    }
+    sendEmail("tap_application_resubmitted", [
+        "application_number" => $application_number,
+        "applicant_name" => $applicant_name,
+        "changed_fields" => implode(", ", $changed),
+    ], 'info@rssi.in');
+    $back('success', 'Saved', 'Updated: ' . implode(', ', $changed) . '.');
 }
 ?>
-
+<?php
+$x = tj_extras($con, $a);
+$check = tj_checklist($a, $x);
+$doneCount = count(array_filter($check, fn($c) => $c['done']));
+$pct = (int)round($doneCount * 100 / max(1, count($check)));
+$dis = $afLocked ? 'disabled' : '';
+$photoOk = $a['photo_verification'] === 'Approved';
+$v = fn($k) => tj_e($a[$k] ?? '');
+$fileLink = function ($url, $label = 'View uploaded file') {
+    return $url ? '<a href="' . tj_e($url) . '" target="_blank" rel="noopener"><i class="bi bi-file-earmark-check"></i> ' . $label . '</a>' : '<span class="text-muted">Not uploaded yet</span>';
+};
+$photoPill = $photoOk ? ['ok', 'Accepted'] : ($a['photo_verification'] === 'Rejected' ? ['bad', 'Not accepted'] : (!empty($a['applicant_photo']) ? ['info', 'Being checked'] : ['warn', 'Missing']));
+$ro = [
+    'Preferred branch' => $a['branch_name'] ?: ($a['branch'] ?? ''),
+    'Type of association' => $a['association'] ?? '',
+    'Post applied for' => $a['post_select'] ?? '',
+    'Job code' => $a['job_select'] ?? '',
+    'Subject preferences' => implode(', ', array_filter([$a['subject1'] ?? '', $a['subject2'] ?? '', $a['subject3'] ?? ''])),
+    'Medium of instruction' => $a['medium'] ?? '',
+    'Availability' => $a['availability'] ?? '',
+    'Duration' => $a['duration'] ?? '',
+    'Work you are most interested in' => $a['interests'] ?? '',
+    'Purpose of volunteering' => $a['purpose'] ?? '',
+    'Purpose of membership' => $a['membership_purpose'] ?? '',
+    'Where you heard about RSSI' => $a['heard_about'] ?? '',
+];
+?>
 <!doctype html>
 <html lang="en">
 
@@ -267,6 +196,7 @@ if ($_SERVER["REQUEST_METHOD"] == "POST") {
 
     <!-- Template Main CSS File -->
     <link href="../assets_new/css/style.css?v=1.1.0" rel="stylesheet">
+    <link href="../assets_new/css/rssi-modern.css" rel="stylesheet">
 
     <script src="https://cdn.jsdelivr.net/gh/manucaralmo/GlowCookies@3.0.1/src/glowCookies.min.js"></script>
     <!-- Glow Cookies v3.0.1 -->
@@ -277,9 +207,30 @@ if ($_SERVER["REQUEST_METHOD"] == "POST") {
             policyLink: 'https://www.rssi.in/disclaimer'
         });
     </script>
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/sweetalert2@11/dist/sweetalert2.min.css">
+    <?php echo tj_css(); ?>
+    <style>
+        .af-nav { position: sticky; top: 70px; z-index: 5; background: #f6f9ff; padding: 6px 0 10px; display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; }
+        .af-nav a { white-space: nowrap; border: 1px solid var(--rm-line); background: #fff; border-radius: 20px; padding: 5px 12px; font-size: .85rem; font-weight: 600; color: var(--rm-sub); text-decoration: none; }
+        .af-nav a:hover { color: var(--rm-brand); border-color: var(--rm-brand); }
+        .af-sec { scroll-margin-top: 130px; }
+        .af-sec .card-title i { color: var(--rm-brand); margin-right: 4px; }
+        .af-ro { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 12px 24px; margin: 0; }
+        .af-ro dt { font-size: .78rem; text-transform: uppercase; letter-spacing: .04em; color: var(--rm-sub); font-weight: 600; }
+        .af-ro dd { margin: 2px 0 0; font-weight: 500; overflow-wrap: anywhere; }
+        .af-sec .form-label { font-weight: 600; font-size: .9rem; margin-bottom: 4px; }
+        .af-sec .form-text { font-size: .8rem; }
+        .req::after { content: ' *'; color: var(--rm-bad); }
+        .af-photo { width: 120px; height: 150px; border-radius: 10px; border: 1px solid var(--rm-line); background: var(--rm-soft); overflow: hidden; display: flex; align-items: center; justify-content: center; color: var(--rm-sub); font-size: .8rem; text-align: center; position: relative; flex: none; }
+        .af-photo img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+        .af-file { border: 1px dashed var(--rm-line); border-radius: 12px; padding: 12px 14px; }
+        .af-file + .af-file { margin-top: 12px; }
+        .af-save { position: sticky; bottom: 0; z-index: 5; background: #fff; border-top: 1px solid var(--rm-line); padding: 12px 16px; margin: 0 -1px; border-radius: 0 0 var(--rm-radius) var(--rm-radius); display: flex; gap: 12px; align-items: center; flex-wrap: wrap; box-shadow: 0 -4px 12px rgba(15, 23, 42, .04); }
+        fieldset[disabled] .af-save { display: none; }
+    </style>
 </head>
 
-<body>
+<body class="rm">
 
     <?php include 'header.php'; ?>
     <?php include 'inactive_session_expire_check.php'; ?>
@@ -291,17 +242,57 @@ if ($_SERVER["REQUEST_METHOD"] == "POST") {
             <nav>
                 <ol class="breadcrumb">
                     <li class="breadcrumb-item"><a href="home.php">Home</a></li>
-                    <li class="breadcrumb-item">Application Form</li>
+                    <li class="breadcrumb-item active">Application Form</li>
                 </ol>
             </nav>
         </div><!-- End Page Title -->
 
-        <section class="section dashboard">
-            <div class="row">
+        <section class="section">
+            <!-- Summary -->
+            <div class="card">
+                <div class="card-body">
+                    <div class="tj-hero">
+                        <?php echo tj_avatar($a); ?>
+                        <div class="flex-grow-1">
+                            <h2><?php echo $v('applicant_name'); ?></h2>
+                            <div class="tj-meta">
+                                <span><i class="bi bi-hash"></i><?php echo $v('application_number'); ?></span>
+                                <span><i class="bi bi-flag"></i> <?php echo tj_e($a['application_status'] ?: 'Application Submitted'); ?></span>
+                                <span><i class="bi bi-calendar"></i> Applied <?php echo tj_e(tj_date($a['timestamp'])); ?></span>
+                            </div>
+                        </div>
+                        <div style="min-width:200px;flex:1;max-width:300px">
+                            <div class="d-flex justify-content-between small mb-1"><span class="text-muted">Profile complete</span><b><?php echo $doneCount; ?> of <?php echo count($check); ?></b></div>
+                            <div class="tj-bar"><i style="width:<?php echo $pct; ?>%"></i></div>
+                            <a class="small" href="dashboard.php">See where your application stands</a>
+                        </div>
+                    </div>
+                    <?php if ($afLocked): ?>
+                        <div class="tj-status info mt-3"><i class="bi bi-lock-fill ic"></i>
+                            <div>
+                                <h3>Your form is locked</h3>
+                                <p>Your interview has been scheduled, so these details can no longer be changed here. If something is wrong, call <?php echo TJ_PHONE; ?> or email <?php echo TJ_EMAIL; ?>.</p>
+                            </div>
+                        </div>
+                    <?php elseif ($doneCount < count($check)): ?>
+                        <div class="mt-3"><?php echo tj_checklist_html(array_values(array_filter($check, fn($c) => !$c['done']))); ?></div>
+                    <?php endif; ?>
+                </div>
+            </div>
 
+            <nav class="af-nav" aria-label="Sections">
+                <?php if ($iReady): ?><a href="#interview-prefs">Interview times</a><?php endif; ?>
+                <a href="#sec-personal">Personal</a>
+                <a href="#sec-contact">Contact</a>
+                <a href="#sec-education">Education</a>
+                <a href="#sec-photo">Photo</a>
+                <a href="#sec-docs">Documents</a>
+                <a href="#sec-application">Role applied for</a>
+            </nav>
+            <div class="row">
                 <!-- Interview preferences -->
                 <?php if ($iReady): ?>
-                <div class="col-12" id="interview-prefs">
+                <div class="col-12 af-sec" id="interview-prefs">
                     <div class="card">
                         <div class="card-body">
                             <h5 class="card-title mb-1"><i class="bi bi-calendar-check"></i> Interview preferences</h5>
@@ -352,464 +343,198 @@ if ($_SERVER["REQUEST_METHOD"] == "POST") {
                 </div>
                 <?php endif; ?>
 
-                <!-- Reports -->
                 <div class="col-12">
-                    <div class="card">
+                    <form name="signup" id="signup" action="application_form.php" method="post" enctype="multipart/form-data">
+                        <input type="hidden" name="form-type" value="signup">
+                        <fieldset <?php echo $dis; ?>>
 
-                        <div class="card-body">
-                            <br>
-                            <?php foreach ($resultArr as $array) { ?>
-                                <?php
-                                // Reusable function to extract file ID from Google Drive URL
-                                function extract_file_id($url)
-                                {
-                                    if (preg_match('/\/file\/d\/([a-zA-Z0-9_-]+)\//', $url, $matches)) {
-                                        return $matches[1];
-                                    }
-                                    return null;
-                                }
-
-                                // Reusable function to get file name from Google Drive using file ID
-                                function get_file_name_from_google_drive($file_id, $api_key)
-                                {
-                                    $url = "https://www.googleapis.com/drive/v3/files/$file_id?fields=name&key=$api_key";
-                                    $ch = curl_init();
-                                    curl_setopt($ch, CURLOPT_URL, $url);
-                                    curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
-                                    curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, false);
-                                    $response = curl_exec($ch);
-                                    curl_close($ch);
-
-                                    $data = json_decode($response, true);
-                                    return $data['name'] ?? 'Unknown File';
-                                }
-
-                                // API Key for Google Drive
-                                $api_key = "AIzaSyCtWC48inXWXUM8s6hSeX89LP78sfGLk_g"; // Replace with your actual API key
-
-                                // Handle the files for caste certificate, photo, and resume
-                                $caste_filename = !empty($array['caste_document']) ? get_file_name_from_google_drive(extract_file_id($array['caste_document']), $api_key) : null;
-                                $photo_filename = !empty($array['applicant_photo']) ? get_file_name_from_google_drive(extract_file_id($array['applicant_photo']), $api_key) : null;
-                                $resume_filename = !empty($array['resume_upload']) ? get_file_name_from_google_drive(extract_file_id($array['resume_upload']), $api_key) : null;
-                                $isFormDisabled = !empty($array["tech_interview_schedule"]) ? 'disabled' : null;
-                                ?>
-
-                                <div class="container">
-                                    <form name="signup" id="signup" action="#" method="post" enctype="multipart/form-data">
-                                        <input type="hidden" name="form-type" value="signup">
-                                        <fieldset <?php echo $isFormDisabled; ?>>
-
-                                            <div class="table-responsive">
-                                                <table class="table">
-                                                    <tr>
-                                                        <!-- Left Column (Application Details) -->
-                                                        <td style="width: 50%; vertical-align: top;">
-                                                            <table>
-                                                                <tr>
-                                                                    <td><label for="applicant-name">Application Number:</label></td>
-                                                                    <td><?php echo $array["application_number"] ?></td>
-                                                                </tr>
-                                                                <tr>
-                                                                    <td><label for="applicant-name">Applicant Name:</label></td>
-                                                                    <td><?php echo $array["applicant_name"] ?></td>
-                                                                </tr>
-                                                                <tr>
-                                                                    <td><label for="date-of-birth">Date of Birth:</label></td>
-                                                                    <td><?php echo $array["date_of_birth"] ?></td>
-                                                                </tr>
-                                                                <tr>
-                                                                    <td><label for="gender">Gender:</label></td>
-                                                                    <td><?php echo $array["gender"] ?></td>
-                                                                </tr>
-                                                            </table>
-                                                        </td>
-
-                                                        <!-- Right Column (Applicant Photo) -->
-                                                        <td style="width: 50%; vertical-align: top; text-align: center;">
-                                                            <div class="photo-box mt-2" style="border: 1px solid #ccc; padding: 10px; width: 150px; height: 200px; display: flex; align-items: center; justify-content: center; overflow: hidden;">
-                                                                <?php
-                                                                if (!empty($array['applicant_photo'])) {
-                                                                    // Extract file ID using regular expression
-                                                                    preg_match('/\/file\/d\/([a-zA-Z0-9_-]+)\//', $array['applicant_photo'], $matches);
-                                                                    $file_id = $matches[1];
-                                                                    // Generate the preview URL for iframe
-                                                                    $preview_url = "https://drive.google.com/file/d/$file_id/preview";
-                                                                    echo '<iframe src="' . $preview_url . '" width="150" height="200" frameborder="0" allow="autoplay" sandbox="allow-scripts allow-same-origin"></iframe>';
-                                                                } else {
-                                                                    echo "No photo available";
-                                                                }
-                                                                ?>
-                                                            </div>
-                                                        </td>
-                                                    </tr>
-                                                </table>
-
-                                                <table class="table">
-                                                    <tbody>
-                                                        <tr>
-                                                            <td><label for="telephone">Telephone Number:</label></td>
-                                                            <td>
-                                                                <input class="form-control" type="tel" name="telephone" id="telephone"
-                                                                    value="<?php echo htmlspecialchars($array['telephone']); ?>"
-                                                                    pattern="^\d{10}$" required title="Please enter a valid 10-digit phone number"
-                                                                    minlength="10" oninput="checkTelephoneLength()">
-                                                            </td>
-                                                        </tr>
-                                                        <tr>
-                                                            <td>
-                                                                <label for="email">Email
-                                                                    Address:</label>
-                                                            </td>
-                                                            <td><?php echo $array["email"] ?>
-                                                            </td>
-                                                        </tr>
-                                                        <tr>
-                                                            <td>
-                                                                <label for="postal_address">Current Address:</label>
-                                                            </td>
-                                                            <td>
-                                                                <textarea class="form-control" id="postal_address" name="postal_address" rows="3" placeholder="Enter current address" required><?php echo $array['postal_address'] ?? '' ?></textarea>
-                                                                <small id="postal_address-help" class="form-text text-muted">Please enter the complete current address of the student.</small>
-                                                            </td>
-                                                        </tr>
-                                                        <tr>
-                                                            <td>
-                                                                <label for="permanent_address">Permanent Address:</label>
-                                                            </td>
-                                                            <td>
-                                                                <textarea class="form-control" id="permanent_address" name="permanent_address" rows="3" placeholder="Enter permanent address" required><?php echo $array['permanent_address'] ?? '' ?></textarea>
-                                                                <small id="permanent_address-help" class="form-text text-muted">Please enter the complete permanent address of the student.</small>
-                                                                <div>
-                                                                    <input type="checkbox" class="form-check-input" id="same-address" onclick="copyAddress()">
-                                                                    <label for="same-address">Same as current address</label>
-                                                                </div>
-                                                            </td>
-                                                        </tr>
-
-                                                        <tr>
-                                                            <td>
-                                                                <label for="education_qualification" class="form-label">Educational Qualification:</label>
-                                                            </td>
-                                                            <td>
-                                                                <select class="form-select" id="education_qualification" name="education_qualification" required>
-                                                                    <option disabled <?php echo empty($array['education_qualification']) ? 'selected' : ''; ?>>Select your qualification</option>
-                                                                    <?php
-                                                                    $options = [
-                                                                        "Bachelor Degree Regular" => "Bachelor Degree Regular",
-                                                                        "Bachelor Degree Correspondence" => "Bachelor Degree Correspondence",
-                                                                        "Master Degree" => "Master Degree",
-                                                                        "PhD (Doctorate Degree)" => "PhD (Doctorate Degree)",
-                                                                        "Post Doctorate or 5 years experience" => "Post Doctorate or 5 years experience",
-                                                                        "Culture, Art & Sports etc." => "Culture, Art & Sports etc.",
-                                                                        "Class 12th Pass" => "Class 12th Pass"
-                                                                    ];
-                                                                    foreach ($options as $value => $label) {
-                                                                        $selected = ($array['education_qualification'] ?? '') === $value ? 'selected' : '';
-                                                                        echo "<option value=\"" . htmlspecialchars($value) . "\" $selected>" . htmlspecialchars($label) . "</option>";
-                                                                    }
-                                                                    ?>
-                                                                </select>
-                                                            </td>
-                                                        </tr>
-                                                        <tr>
-                                                            <td>
-                                                                <label for="college_name" class="form-label">College/University Name:</label>
-                                                            </td>
-                                                            <td>
-                                                                <input
-                                                                    type="text"
-                                                                    class="form-control"
-                                                                    id="college_name"
-                                                                    name="college_name"
-                                                                    placeholder="e.g., Harvard University, University of Tokyo"
-                                                                    value="<?php echo htmlspecialchars($array['college_name'] ?? '', ENT_QUOTES, 'UTF-8'); ?>"
-                                                                    required>
-                                                                <small id="college-help" class="form-text text-muted">
-                                                                    Please write the full name of the college or university you are currently attending or most recently attended.
-                                                                </small>
-                                                            </td>
-                                                        </tr>
-                                                        <tr>
-                                                            <td>
-                                                                <label for="enrollment_number" class="form-label">Enrolment Number:</label>
-                                                            </td>
-                                                            <td>
-                                                                <input
-                                                                    type="text"
-                                                                    class="form-control"
-                                                                    id="enrollment_number"
-                                                                    name="enrollment_number"
-                                                                    placeholder="e.g., 2024CS12345"
-                                                                    value="<?php echo htmlspecialchars($array['enrollment_number'] ?? '', ENT_QUOTES, 'UTF-8'); ?>"
-                                                                    required>
-                                                                <small id="enrollment-help" class="form-text text-muted">
-                                                                    Please enter your official enrolment/registration number at the college/university.
-                                                                </small>
-                                                            </td>
-                                                        </tr>
-                                                        <tr>
-                                                            <td>
-                                                                <label for="specialization" class="form-label">Area of Specialization:</label>
-                                                            </td>
-                                                            <td>
-                                                                <input
-                                                                    type="text"
-                                                                    class="form-control"
-                                                                    id="specialization"
-                                                                    name="specialization"
-                                                                    placeholder="e.g., Computer Science, Physics, Fine Arts"
-                                                                    value="<?php echo htmlspecialchars($array['specialization'], ENT_QUOTES, 'UTF-8'); ?>"
-                                                                    required>
-                                                                <small id="specialization-help" class="form-text text-muted">
-                                                                    Please write the name of the subject, stream, or area of specialization in which you have done graduation or masters.
-                                                                </small>
-                                                            </td>
-                                                        </tr>
-                                                        <tr>
-                                                            <td>
-                                                                <label for="work_experience" class="form-label">Work Experience:</label>
-                                                            </td>
-                                                            <td>
-                                                                <input
-                                                                    type="text"
-                                                                    class="form-control"
-                                                                    id="work_experience"
-                                                                    name="work_experience"
-                                                                    placeholder="e.g., 3 years in Teaching, 2 years in Marketing"
-                                                                    value="<?php echo htmlspecialchars($array['work_experience'], ENT_QUOTES, 'UTF-8'); ?>">
-                                                                <small id="work_experience-help" class="form-text text-muted">
-                                                                    Specify your work experience, including job title and duration, if applicable.
-                                                                </small>
-                                                            </td>
-                                                        </tr>
-
-                                                        <tr>
-                                                            <td>
-                                                                <label for="caste">Caste:</label>
-                                                            </td>
-                                                            <td>
-                                                                <select class="form-select" id="caste" name="caste">
-                                                                    <option disabled <?php echo empty($array['caste']) ? 'selected' : ''; ?>>Select your caste</option>
-                                                                    <?php
-                                                                    $options = [
-                                                                        "General" => "General",
-                                                                        "SC" => "Scheduled Caste (SC)",
-                                                                        "ST" => "Scheduled Tribe (ST)",
-                                                                        "OBC" => "Other Backward Class (OBC)",
-                                                                        "EWS" => "Economically Weaker Section (EWS)",
-                                                                        "Prefer not to disclose" => "Prefer not to disclose"
-                                                                    ];
-                                                                    foreach ($options as $value => $label) {
-                                                                        $selected = ($array['caste'] ?? '') === $value ? 'selected' : '';
-                                                                        echo "<option value=\"" . htmlspecialchars($value) . "\" $selected>" . htmlspecialchars($label) . "</option>";
-                                                                    }
-                                                                    ?>
-                                                                </select>
-                                                                <small id="caste-help" class="form-text text-muted">Please select your caste category as per government records.</small>
-                                                            </td>
-                                                        </tr>
-
-                                                        <!-- Supporting Document Upload Field -->
-                                                        <tr>
-                                                            <td>
-                                                                <label for="caste_document">Caste Certificate:</label>
-                                                            </td>
-                                                            <td>
-                                                                <div class="d-flex flex-column flex-sm-row align-items-center">
-                                                                    <!-- Left side: File input -->
-                                                                    <div class="mb-2 mb-sm-0">
-                                                                        <input type="file" class="form-control" id="caste_document" name="caste_document" accept=".pdf,.jpg,.jpeg,.png">
-                                                                    </div>
-
-                                                                    <!-- Right side: Uploaded file or message -->
-                                                                    <div class="ms-2 d-flex align-items-center w-100 w-sm-auto">
-                                                                        <?php if (!empty($caste_filename)): ?>
-                                                                            <a href="<?php echo htmlspecialchars($array['caste_document']); ?>" target="_blank"><?php echo htmlspecialchars($caste_filename); ?></a>
-                                                                        <?php else: ?>
-                                                                            <span>No file uploaded yet.</span>
-                                                                        <?php endif; ?>
-                                                                    </div>
-                                                                </div>
-                                                                <!-- Help text below the input field -->
-                                                                <small id="caste_document-help" class="form-text text-muted">
-                                                                    Upload your caste certificate (PDF, JPG, JPEG, or PNG).
-                                                                </small>
-                                                            </td>
-                                                        </tr>
-
-                                                        <tr>
-                                                            <td>
-                                                                <label for="branch">Preferred
-                                                                    Branch:</label>
-                                                            </td>
-                                                            <td><?php echo htmlspecialchars($array['branch_name'] ?? $array['branch']); ?>
-                                                        </tr>
-                                                        <tr>
-                                                            <td>
-                                                                <label for="class">Type of association:</label>
-                                                            </td>
-                                                            <td><?php echo $array["association"] ?>
-                                                            </td>
-                                                        </tr>
-                                                        <tr>
-                                                            <td width="30%">
-                                                                <label for="job-select">Job code:
-                                                                </label>
-                                                            </td>
-                                                            <td><?php echo $array["job_select"] ?>
-                                                            </td>
-                                                        </tr>
-                                                        <tr>
-                                                            <td>
-                                                                <label for="purpose">Purpose of Volunteering:</label>
-                                                            </td>
-                                                            <td>
-                                                                <?php echo htmlspecialchars($array["purpose"], ENT_QUOTES, 'UTF-8'); ?>
-                                                            </td>
-                                                        </tr>
-                                                        <tr>
-                                                            <td>
-                                                                <label for="availability">Availability:</label>
-                                                            </td>
-                                                            <td>
-                                                                <?php echo $array["availability"] ?>
-                                                            </td>
-                                                        </tr>
-
-                                                        <tr>
-                                                            <td>
-                                                                <label for="interests">What types of work opportunities are you most interested in
-                                                                    pursuing?</label>
-                                                            </td>
-                                                            <td>
-                                                                <?php echo $array["interests"] ?>
-                                                            </td>
-                                                        </tr>
-
-
-                                                        <tr>
-                                                            <td>
-                                                                <label for="post-select">Post applied for:
-                                                                </label>
-                                                            </td>
-                                                            <td><?php echo $array["post_select"] ?>
-                                                            </td>
-                                                        </tr>
-                                                        <tr id="subjectPreferences">
-                                                            <td>
-                                                                <label for="subjectPreferences">Subject
-                                                                    Preferences (Select up to
-                                                                    3)</label>
-                                                            </td>
-                                                            <td>
-                                                                <?php echo $array["subject1"] . ', ' . $array["subject2"] . ', ' . $array["subject3"] ?>
-                                                            </td>
-                                                        </tr>
-                                                        <tr>
-                                                            <td>
-                                                                <label for="medium">Medium of instruction:
-                                                                </label>
-                                                            </td>
-                                                            <td><?php echo $array["medium"] ?>
-                                                            </td>
-                                                        </tr>
-                                                        <tr>
-                                                            <td>
-                                                                <label for="membershipPurpose">Purpose of Membership:</label>
-                                                            </td>
-                                                            <td>
-                                                                <?php echo htmlspecialchars($array["membership_purpose"], ENT_QUOTES, 'UTF-8'); ?>
-                                                            </td>
-                                                        </tr>
-                                                        <tr>
-                                                            <td>
-                                                                <label for="duration">Duration:</label>
-                                                            </td>
-                                                            <td>
-                                                                <?php echo $array["duration"] ?>
-                                                            </td>
-                                                        </tr>
-                                                        <tr>
-                                                            <td>
-                                                                <label for="payment-photo">Upload Payment Screenshot</label>
-                                                            </td>
-                                                            <td>
-                                                                <?php echo $array["payment_photo"] ?>
-                                                            </td>
-                                                        </tr>
-                                                        <tr>
-                                                            <td>
-                                                                <label for="applicant_photo">Upload Applicant Photo:</label>
-                                                            </td>
-                                                            <td>
-                                                                <div class="d-flex flex-column flex-sm-row align-items-center">
-                                                                    <!-- Left side: File input -->
-                                                                    <div class="mb-2 mb-sm-0">
-                                                                        <input type="file" class="form-control" id="applicant_photo" name="applicant_photo" accept=".jpg,.jpeg,.png" onchange="validatePhotoFile(this)"
-                                                                            <?php echo ($array["photo_verification"] === "Approved") ? 'disabled' : ''; ?>>
-                                                                    </div>
-
-                                                                    <!-- Right side: Uploaded file or message -->
-                                                                    <div class="ms-2 d-flex align-items-center w-100 w-sm-auto">
-                                                                        <?php if (!empty($photo_filename)): ?>
-                                                                            <a href="<?php echo htmlspecialchars($array['applicant_photo']); ?>" target="_blank"><?php echo htmlspecialchars($photo_filename); ?></a>
-                                                                        <?php else: ?>
-                                                                            <span>No file uploaded yet.</span>
-                                                                        <?php endif; ?>
-                                                                    </div>
-                                                                </div>
-                                                                <!-- Help text below the input field -->
-                                                                <small id="applicant_photo-help" class="form-text text-muted">
-                                                                    Please upload a recent passport size photograph of the applicant.
-                                                                </small>
-                                                            </td>
-                                                        </tr>
-                                                        <tr>
-                                                            <td>
-                                                                <label for="resume_upload">Upload Resume:</label>
-                                                            </td>
-                                                            <td>
-                                                                <div class="d-flex flex-column flex-sm-row align-items-center">
-                                                                    <!-- Left side: File input -->
-                                                                    <div class="mb-2 mb-sm-0">
-                                                                        <input type="file" class="form-control" id="resume_upload" name="resume_upload">
-                                                                    </div>
-
-                                                                    <!-- Right side: Uploaded file or message -->
-                                                                    <div class="ms-2 d-flex align-items-center w-100 w-sm-auto">
-                                                                        <?php if (!empty($resume_filename)): ?>
-                                                                            <a href="<?php echo htmlspecialchars($array['resume_upload']); ?>" target="_blank"><?php echo htmlspecialchars($resume_filename); ?></a>
-                                                                        <?php else: ?>
-                                                                            <span>No file uploaded yet.</span>
-                                                                        <?php endif; ?>
-                                                                    </div>
-                                                                </div>
-                                                                <!-- Help text below the input field -->
-                                                                <small id="resume_upload-help" class="form-text text-muted">
-                                                                    Please upload a scanned copy of the Resume.
-                                                                </small>
-                                                            </td>
-                                                        </tr>
-
-                                                        <tr>
-                                                            <td>
-                                                                <label for="heardAbout" class="form-label">Where did you hear about RSSI
-                                                                    NGO?</label>
-                                                            </td>
-                                                            <td><?php echo $array["heard_about"] ?>
-                                                            </td>
-                                                        </tr>
-                                                    </tbody>
-                                                </table>
-                                            </div>
-                                            <button type="submit" class="btn btn-primary">Save</button>
-                                        </fieldset>
-                                    </form>
+                            <div class="card af-sec" id="sec-personal">
+                                <div class="card-body">
+                                    <h5 class="card-title"><i class="bi bi-person"></i> Personal details <span>· from your application, cannot be changed here</span></h5>
+                                    <dl class="af-ro">
+                                        <div><dt>Application number</dt><dd><?php echo $v('application_number'); ?></dd></div>
+                                        <div><dt>Name</dt><dd><?php echo $v('applicant_name'); ?></dd></div>
+                                        <div><dt>Date of birth</dt><dd><?php echo tj_e(tj_date($a['date_of_birth']) ?: $a['date_of_birth']); ?></dd></div>
+                                        <div><dt>Gender</dt><dd><?php echo $v('gender'); ?></dd></div>
+                                        <div><dt>Email</dt><dd><?php echo $v('email'); ?></dd></div>
+                                    </dl>
                                 </div>
-                            <?php } ?>
+                            </div>
+
+                            <div class="card af-sec" id="sec-contact">
+                                <div class="card-body">
+                                    <h5 class="card-title"><i class="bi bi-telephone"></i> Contact</h5>
+                                    <div class="row g-3">
+                                        <div class="col-md-6">
+                                            <label class="form-label req" for="telephone">Phone number</label>
+                                            <input class="form-control" type="tel" name="telephone" id="telephone" inputmode="numeric"
+                                                value="<?php echo $v('telephone'); ?>" pattern="^\d{10}$" required title="Please enter a valid 10-digit phone number">
+                                            <div class="form-text">10 digits, without +91. We use it to reach you about interviews.</div>
+                                        </div>
+                                        <div class="col-md-6">
+                                            <label class="form-label">Email</label>
+                                            <div class="form-control-plaintext"><?php echo $v('email'); ?></div>
+                                            <div class="form-text">All updates are sent here. To change it, please contact us.</div>
+                                        </div>
+                                        <div class="col-md-6">
+                                            <label class="form-label req" for="postal_address">Current address</label>
+                                            <textarea class="form-control" id="postal_address" name="postal_address" rows="3" placeholder="House, street, area, city, PIN code" required><?php echo $v('postal_address'); ?></textarea>
+                                        </div>
+                                        <div class="col-md-6">
+                                            <label class="form-label req" for="permanent_address">Permanent address</label>
+                                            <textarea class="form-control" id="permanent_address" name="permanent_address" rows="3" placeholder="House, street, area, city, PIN code" required><?php echo $v('permanent_address'); ?></textarea>
+                                            <div class="form-check mt-1">
+                                                <input type="checkbox" class="form-check-input" id="same-address">
+                                                <label class="form-check-label small" for="same-address">Same as current address</label>
+                                            </div>
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <div class="card af-sec" id="sec-education">
+                                <div class="card-body">
+                                    <h5 class="card-title"><i class="bi bi-mortarboard"></i> Education and experience</h5>
+                                    <div class="row g-3">
+                                        <div class="col-md-6">
+                                            <label for="education_qualification" class="form-label req">Educational qualification</label>
+                                            <select class="form-select" id="education_qualification" name="education_qualification" required>
+                                                <option value="" disabled <?php echo empty($a['education_qualification']) ? 'selected' : ''; ?>>Select your qualification</option>
+                                                <?php
+                                                foreach (["Bachelor Degree Regular", "Bachelor Degree Correspondence", "Master Degree", "PhD (Doctorate Degree)", "Post Doctorate or 5 years experience", "Culture, Art & Sports etc.", "Class 12th Pass"] as $o) {
+                                                    echo '<option value="' . tj_e($o) . '"' . (($a['education_qualification'] ?? '') === $o ? ' selected' : '') . '>' . tj_e($o) . '</option>';
+                                                }
+                                                ?>
+                                            </select>
+                                            <div class="form-text">Decides which certificates you are asked for during document verification.</div>
+                                        </div>
+                                        <div class="col-md-6">
+                                            <label for="college_name" class="form-label req">College / University</label>
+                                            <input type="text" class="form-control" id="college_name" name="college_name" placeholder="Full name of your college or university" value="<?php echo $v('college_name'); ?>" required>
+                                            <div class="form-text">Where you study now or studied most recently.</div>
+                                        </div>
+                                        <div class="col-md-6">
+                                            <label for="enrollment_number" class="form-label req">Enrolment number</label>
+                                            <input type="text" class="form-control" id="enrollment_number" name="enrollment_number" placeholder="e.g. 2024CS12345" value="<?php echo $v('enrollment_number'); ?>" required>
+                                            <div class="form-text">Your official enrolment or registration number at the college/university.</div>
+                                        </div>
+                                        <div class="col-md-6">
+                                            <label for="specialization" class="form-label req">Area of specialisation</label>
+                                            <input type="text" class="form-control" id="specialization" name="specialization" placeholder="e.g. Computer Science, Physics, Fine Arts" value="<?php echo $v('specialization'); ?>" required>
+                                            <div class="form-text">The subject or stream of your graduation or master's.</div>
+                                        </div>
+                                        <div class="col-12">
+                                            <label for="work_experience" class="form-label">Work experience</label>
+                                            <input type="text" class="form-control" id="work_experience" name="work_experience" placeholder="e.g. 3 years teaching, 2 years in marketing" value="<?php echo $v('work_experience'); ?>">
+                                            <div class="form-text">Job title and how long, if any.</div>
+                                        </div>
+                                        <div class="col-md-6">
+                                            <label for="caste" class="form-label">Caste category</label>
+                                            <select class="form-select" id="caste" name="caste">
+                                                <option value="" disabled <?php echo empty($a['caste']) ? 'selected' : ''; ?>>Select your category</option>
+                                                <?php
+                                                foreach (["General" => "General", "SC" => "Scheduled Caste (SC)", "ST" => "Scheduled Tribe (ST)", "OBC" => "Other Backward Class (OBC)", "EWS" => "Economically Weaker Section (EWS)", "Prefer not to disclose" => "Prefer not to disclose"] as $o => $l) {
+                                                    echo '<option value="' . tj_e($o) . '"' . (($a['caste'] ?? '') === $o ? ' selected' : '') . '>' . tj_e($l) . '</option>';
+                                                }
+                                                ?>
+                                            </select>
+                                            <div class="form-text">As per government records.</div>
+                                        </div>
+                                        <div class="col-md-6">
+                                            <label for="caste_document" class="form-label">Caste certificate</label>
+                                            <input type="file" class="form-control" id="caste_document" name="caste_document" accept=".pdf,.jpg,.jpeg,.png">
+                                            <div class="form-text">PDF, JPG or PNG. <?php echo $fileLink($a['caste_document'] ?? ''); ?></div>
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <div class="card af-sec" id="sec-photo">
+                                <div class="card-body">
+                                    <h5 class="card-title"><i class="bi bi-person-square"></i> Photo <span class="tj-pill <?php echo $photoPill[0]; ?>"><?php echo $photoPill[1]; ?></span></h5>
+                                    <div class="d-flex gap-3 flex-wrap align-items-start">
+                                        <div class="af-photo" id="photoPreview">
+                                            <?php if (!empty($a['applicant_photo']) && preg_match('~/d/([a-zA-Z0-9_-]+)~', $a['applicant_photo'], $pm)): ?>
+                                                No preview<img src="../proxy_image.php?id=<?php echo tj_e($pm[1]); ?>&w=300&h=400" alt="Your photo" onerror="this.remove()">
+                                            <?php else: ?>
+                                                No photo yet
+                                            <?php endif; ?>
+                                        </div>
+                                        <div class="flex-grow-1" style="min-width:240px">
+                                            <?php if ($photoOk): ?>
+                                                <p class="mb-1"><i class="bi bi-check-circle-fill text-success"></i> Your photo has been accepted, so it can no longer be changed.</p>
+                                            <?php else: ?>
+                                                <?php if ($a['photo_verification'] === 'Rejected'): ?>
+                                                    <p class="text-danger small mb-2"><i class="bi bi-exclamation-circle"></i> Your last photo was not accepted. Please upload a new one.</p>
+                                                <?php endif; ?>
+                                                <label for="applicant_photo" class="form-label">Upload a new photo</label>
+                                                <input type="file" class="form-control" id="applicant_photo" name="applicant_photo" accept=".jpg,.jpeg,.png" style="max-width:420px">
+                                            <?php endif; ?>
+                                            <ul class="small text-muted mt-2 mb-0 ps-3">
+                                                <li>Recent, passport-size, in colour</li>
+                                                <li>Face clearly visible, plain light background, no caps or sunglasses</li>
+                                                <li>JPG or PNG, up to 300 KB</li>
+                                            </ul>
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <div class="card af-sec" id="sec-docs">
+                                <div class="card-body">
+                                    <h5 class="card-title"><i class="bi bi-folder2-open"></i> Documents</h5>
+                                    <div class="af-file">
+                                        <label for="resume_upload" class="form-label">Resume / CV</label>
+                                        <div class="d-flex gap-3 flex-wrap align-items-center">
+                                            <input type="file" class="form-control" id="resume_upload" name="resume_upload" accept=".pdf,.doc,.docx,.jpg,.jpeg,.png" style="max-width:420px">
+                                            <?php echo $fileLink($a['resume_upload'] ?? '', 'View your resume'); ?>
+                                        </div>
+                                        <div class="form-text">PDF or Word preferred, up to 5 MB. Uploading again replaces the old one.</div>
+                                    </div>
+                                    <div class="af-file d-flex justify-content-between align-items-center flex-wrap gap-2">
+                                        <div><b>Government ID</b>
+                                            <div class="small text-muted"><?php echo !empty($a['supporting_document']) ? tj_e(($a['identifier'] ?: 'ID') . ' uploaded') . ' · ' . tj_e($a['identity_verification'] ?: 'being verified') : 'Not uploaded yet'; ?></div>
+                                        </div>
+                                        <a class="btn btn-sm btn-outline-primary" href="identity_verification.php">Identity verification</a>
+                                    </div>
+                                    <div class="af-file d-flex justify-content-between align-items-center flex-wrap gap-2">
+                                        <div><b>Education certificates</b>
+                                            <div class="small text-muted"><?php
+                                                $need = $x['docs_needed'];
+                                                $have = count(array_filter($need, fn($d) => !empty($x['docs'][$d])));
+                                                echo $need ? "$have of " . count($need) . ' uploaded: ' . tj_e(implode(', ', array_map(fn($d) => TJ_DOC_NAMES[$d], $need))) : 'Uploaded on the Document Verification page';
+                                                echo $a['identity_verification'] !== 'Approved' ? '. Opens after your identity is verified.' : '';
+                                            ?></div>
+                                        </div>
+                                        <a class="btn btn-sm btn-outline-primary" href="document_verification.php">Document verification</a>
+                                    </div>
+                                    <?php if (!empty($a['payment_photo'])): ?>
+                                        <div class="af-file"><b>Payment screenshot</b>
+                                            <div class="small"><?php echo preg_match('~^https?://~', (string)$a['payment_photo']) ? $fileLink($a['payment_photo'], 'View') : tj_e($a['payment_photo']); ?></div>
+                                        </div>
+                                    <?php endif; ?>
+                                </div>
+
+                                <div class="af-save">
+                                    <button type="submit" class="btn btn-primary" id="afSave"><i class="bi bi-check2"></i> Save changes</button>
+                                    <span class="small text-muted">Only the fields you change are updated. Our team is told what changed.</span>
+                                </div>
+                            </div>
+                        </fieldset>
+                    </form>
+
+                    <div class="card af-sec" id="sec-application">
+                        <div class="card-body">
+                            <h5 class="card-title"><i class="bi bi-briefcase"></i> Role applied for <span>· from your application</span></h5>
+                            <dl class="af-ro">
+                                <?php foreach ($ro as $k => $val): if (trim((string)$val) === '') continue; ?>
+                                    <div><dt><?php echo tj_e($k); ?></dt><dd><?php echo tj_e($val); ?></dd></div>
+                                <?php endforeach; ?>
+                            </dl>
+                            <p class="small text-muted mt-3 mb-0">To change any of these, please email <?php echo TJ_EMAIL; ?> with your application number.</p>
                         </div>
                     </div>
-                </div><!-- End Reports -->
+                </div>
             </div>
         </section>
 
@@ -822,9 +547,8 @@ if ($_SERVER["REQUEST_METHOD"] == "POST") {
 
     <!-- Template Main JS File -->
     <script src="../assets_new/js/main.js"></script>
-    <?php if ($iReady): ?>
-    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/sweetalert2@11/dist/sweetalert2.min.css">
     <script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
+    <?php if ($iReady): ?>
     <script src="../assets_new/js/interview-slot-picker.js?v=1.0.0"></script>
     <script>
         (function () {
@@ -853,120 +577,62 @@ if ($_SERVER["REQUEST_METHOD"] == "POST") {
     </script>
     <?php endif; ?>
     <script>
-        function checkTelephoneLength() {
-            var telephone = document.getElementById('telephone').value;
-
-            // Limit the input to 10 digits
-            if (telephone.length > 10) {
-                alert("You can only enter up to 10 digits.");
-                document.getElementById('telephone').value = telephone.slice(0, 10); // Truncate to 10 digits
-            }
-        }
-    </script>
-    <script>
-        function copyAddress() {
-            const currentAddress = document.getElementById('postal_address').value;
-            const permanentAddressField = document.getElementById('permanent_address');
-            const sameAddressCheckbox = document.getElementById('same-address');
-
-            if (sameAddressCheckbox.checked) {
-                permanentAddressField.value = currentAddress; // Copy current address to permanent address
-                permanentAddressField.readOnly = true; // Make it read-only when checkbox is checked
-            } else {
-                permanentAddressField.value = ''; // Clear permanent address when checkbox is unchecked
-                permanentAddressField.readOnly = false; // Make it editable again
-            }
-        }
-    </script>
-    <script>
-        function validatePhotoFile(input) {
-            const file = input.files[0]; // Get the uploaded file
-
-            if (file) {
-                // Allowed file types
-                const validImageTypes = ['image/jpeg', 'image/png'];
-                if (!validImageTypes.includes(file.type)) {
-                    alert('Only image files (JPG, JPEG, PNG) are allowed.');
-                    input.value = ''; // Clear the file input
-                    return;
-                }
-
-                // Check file size (max 300 KB)
-                const maxSize = 300 * 1024; // 300 KB in bytes
-                if (file.size > maxSize) {
-                    alert('The uploaded file exceeds the maximum size of 300 KB. Please upload a smaller image.');
-                    input.value = ''; // Clear the file input
-                    return;
-                }
-
-                // File is valid; no further actions required.
-            }
-        }
-    </script>
-    <!-- Add this script at the end of the HTML body -->
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/jquery/3.6.0/jquery.min.js"></script>
-    <!-- Bootstrap Modal -->
-    <div class="modal fade" id="myModal" tabindex="-1" aria-labelledby="exampleModalLabel" aria-hidden="true">
-        <div class="modal-dialog modal-dialog-centered">
-            <div class="modal-content">
-                <div class="modal-body">
-                    <div class="text-center">
-                        <div class="spinner-border" role="status">
-                            <span class="visually-hidden">Loading...</span>
-                        </div>
-                        <p id="loadingMessage">Submission in progress.
-                            Please do not close or reload this page.</p>
-                    </div>
-                </div>
-            </div>
-        </div>
-    </div>
-    <script>
-        // Create a new Bootstrap modal instance with backdrop: 'static' and keyboard: false options
-        const myModal = new bootstrap.Modal(document.getElementById("myModal"), {
-            backdrop: 'static',
-            keyboard: false
-        });
-        // Add event listener to intercept Escape key press
-        document.body.addEventListener('keydown', function(event) {
-            if (event.key === 'Escape') {
-                // Prevent default behavior of Escape key
-                event.preventDefault();
-            }
-        });
-    </script>
-    <script>
-        // Function to show loading modal
-        function showLoadingModal() {
-            $('#myModal').modal('show');
-        }
-
-        // Function to hide loading modal
-        function hideLoadingModal() {
-            $('#myModal').modal('hide');
-        }
-
-        // Add event listener to form submission
-        document.getElementById('signup').addEventListener('submit', function(event) {
-            // Show loading modal when form is submitted
-            showLoadingModal();
-        });
-
-        // Optional: Close loading modal when the page is fully loaded
-        window.addEventListener('load', function() {
-            // Hide loading modal
-            hideLoadingModal();
-        });
-    </script>
-    <script>
-        $(document).ready(function() {
-            $('input, select, textarea').each(function() {
-                if ($(this).prop('required')) { // Check if the element has the required attribute
-                    $(this).closest('td').prev('td').find('label').append(' <span style="color: red">*</span>');
-                }
+        (function () {
+            // phone: digits only, at most 10
+            var tel = document.getElementById('telephone');
+            tel && tel.addEventListener('input', function () {
+                var d = this.value.replace(/\D/g, '');
+                if (d.length > 10 && d.indexOf('91') === 0) d = d.slice(2);      // +91 pasted in front
+                else if (d.length === 11 && d[0] === '0') d = d.slice(1);       // leading 0
+                this.value = d.slice(0, 10);
             });
-        });
+
+            // permanent address = current address
+            var same = document.getElementById('same-address'), cur = document.getElementById('postal_address'), perm = document.getElementById('permanent_address');
+            if (same) {
+                same.checked = cur.value.trim() !== '' && cur.value.trim() === perm.value.trim();
+                var sync = function () { if (same.checked) perm.value = cur.value; perm.readOnly = same.checked; };
+                same.addEventListener('change', sync);
+                cur.addEventListener('input', function () { if (same.checked) perm.value = cur.value; });
+                sync();
+            }
+
+            // photo: type and size, with a preview
+            var ph = document.getElementById('applicant_photo');
+            ph && ph.addEventListener('change', function () {
+                var f = this.files[0];
+                if (!f) return;
+                if (['image/jpeg', 'image/png'].indexOf(f.type) < 0) { Swal.fire({ icon: 'warning', text: 'Please choose a JPG or PNG image.' }); this.value = ''; return; }
+                if (f.size > 300 * 1024) { Swal.fire({ icon: 'warning', text: 'This photo is larger than 300 KB. Please choose a smaller one.' }); this.value = ''; return; }
+                var box = document.getElementById('photoPreview');
+                box.innerHTML = 'Preview<img alt="Preview">';
+                box.querySelector('img').src = URL.createObjectURL(f);
+            });
+            var cv = document.getElementById('resume_upload');
+            cv && cv.addEventListener('change', function () {
+                if (this.files[0] && this.files[0].size > 5 * 1024 * 1024) { Swal.fire({ icon: 'warning', text: 'The resume is larger than 5 MB. Please choose a smaller file.' }); this.value = ''; }
+            });
+
+            // saving: one click, then wait
+            var form = document.getElementById('signup'), btn = document.getElementById('afSave');
+            form && form.addEventListener('submit', function (e) {
+                if (form.dataset.sent) { e.preventDefault(); return; }
+                form.dataset.sent = '1';
+                btn.disabled = true;
+                btn.innerHTML = '<span class="spinner-border spinner-border-sm"></span> Saving… please keep this page open';
+            });
+            // leaving with unsaved changes
+            var dirty = false;
+            form && form.addEventListener('input', function () { dirty = true; });
+            form && form.addEventListener('change', function () { dirty = true; });
+            form && form.addEventListener('submit', function () { dirty = false; });
+            window.addEventListener('beforeunload', function (e) { if (dirty) { e.preventDefault(); e.returnValue = ''; } });
+
+            <?php if ($afFlash): ?>
+            Swal.fire(<?php echo json_encode($afFlash); ?>);
+            <?php endif; ?>
+        })();
     </script>
 </body>
 
-</html>
+</html>

@@ -36,7 +36,7 @@
           // Check if the photo exists
           if (!empty($applicant_photo)) {
             // Extract file ID using regular expression
-            preg_match('/\/file\/d\/([a-zA-Z0-9_-]+)\//', $applicant_photo, $matches);
+            preg_match('~/d/([a-zA-Z0-9_-]+)~', $applicant_photo, $matches);
 
             // Check if a match was found
             if (isset($matches[1])) {
@@ -57,20 +57,19 @@
           <div class="profile-photo">
             <?php if (!empty($preview_url)): ?>
               <!-- Show the applicant photo if preview_url is set -->
-              <iframe src="<?php echo $preview_url; ?>" class="rounded-circle" width="30" height="30" frameborder="0" allow="autoplay"
-                sandbox="allow-scripts allow-same-origin"></iframe>
+              <img src="../proxy_image.php?id=<?php echo htmlspecialchars($file_id, ENT_QUOTES); ?>&w=80&h=80" class="rounded-circle" width="30" height="30" style="object-fit:cover" alt="">
             <?php else: ?>
               <!-- Show initials if no photo -->
               <div class="profile-initials" style="width: 30px; height: 30px; background-color: #007bff; color: white; text-align: center; line-height: 30px; border-radius: 50%;"><?php echo $initials; ?></div>
             <?php endif; ?>
           </div>
 
-          <span class="d-none d-md-block dropdown-toggle ps-2"><?php echo $applicant_name ?></span>
+          <span class="d-none d-md-block dropdown-toggle ps-2"><?php echo htmlspecialchars((string)$applicant_name) ?></span>
         </a>
 
         <ul class="dropdown-menu dropdown-menu-end dropdown-menu-arrow profile">
           <li class="dropdown-header">
-            <h6><?php echo $applicant_name ?></h6>
+            <h6><?php echo htmlspecialchars((string)$applicant_name) ?></h6>
             <span>Role :&nbsp;User</span>
           </li>
           <li>
@@ -98,7 +97,7 @@
           </li>
 
           <li>
-            <a class="dropdown-item d-flex align-items-center" href="#">
+            <a class="dropdown-item d-flex align-items-center" href="dashboard.php#faq">
               <i class="bi bi-question-circle"></i>
               <span>Need Help?</span>
             </a>
@@ -134,7 +133,7 @@
 
     <li class="nav-item">
       <a class="nav-link collapsed" id="dashBoardLink" href="dashboard.php">
-        <span>Dashboard</span>
+        <span>My Application</span>
       </a>
     </li>
     <li class="nav-item">
@@ -166,21 +165,21 @@
     <li class="nav-heading">Pages</li>
 
     <li class="nav-item">
-      <a class="nav-link collapsed" href="#">
+      <a class="nav-link collapsed" href="application_form.php">
         <i class="bi bi-person"></i>
         <span>Profile</span>
       </a>
     </li><!-- End Profile Page Nav -->
 
     <li class="nav-item">
-      <a class="nav-link collapsed" href="#">
+      <a class="nav-link collapsed" href="dashboard.php#faq">
         <i class="bi bi-question-circle"></i>
         <span>F.A.Q</span>
       </a>
     </li><!-- End F.A.Q Page Nav -->
 
     <li class="nav-item">
-      <a class="nav-link collapsed" href="#">
+      <a class="nav-link collapsed" href="mailto:info@rssi.in">
         <i class="bi bi-envelope"></i>
         <span>Contact</span>
       </a>
@@ -211,10 +210,12 @@
   menuItems.forEach(menuItem => {
     // Check if the current page URL matches the menu item URL
     if (currentPage.includes(menuItem.url)) {
-      // Add the 'show' class to the corresponding menu item ID
-      document.getElementById(menuItem.id).classList.add('show');
+      // Add the 'show' class to the corresponding menu item ID (if the page has it)
+      const group = document.getElementById(menuItem.id);
+      if (group) group.classList.add('show');
       // Add the 'active' class to the corresponding menu item link ID
-      document.getElementById(menuItem.linkId).classList.add('active');
+      const link = document.getElementById(menuItem.linkId);
+      if (link) link.classList.add('active');
     }
   });
 </script>
@@ -239,4 +240,4 @@
   toggleCollapsedClass('document_verification.php', 'documentVerification');
   toggleCollapsedClass('assessment.php', 'assessment');
   toggleCollapsedClass('ivr.php', 'ivrLink');
-</script>
+</script>

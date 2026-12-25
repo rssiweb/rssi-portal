@@ -1,8 +1,7 @@
 <?php
 require_once __DIR__ . "/../../bootstrap.php";
 include("../../util/login_util_tap.php");
-include("../../util/email.php");
-include("../../util/drive.php");
+require_once __DIR__ . "/../../util/tap_journey.php";
 
 if (!isLoggedIn("tid")) {
     $_SESSION["login_redirect"] = $_SERVER["PHP_SELF"];
@@ -12,32 +11,22 @@ if (!isLoggedIn("tid")) {
 
 validation();
 
-// Initialize exam details and flags
-$examDetails = null;
-$noExamDetails = false;
-
-// Fetch exam details
-$applicationNumber = $application_number; // Replace with actual application number
-$signupQuery = "SELECT rtet_session_id, exam_id FROM signup WHERE application_number = $1;";
-$signupResult = pg_query_params($con, $signupQuery, [$applicationNumber]);
-
-if ($signupResult && pg_num_rows($signupResult) > 0) {
-    $signupRow = pg_fetch_assoc($signupResult);
-    $rtetSessionId = $signupRow['rtet_session_id'];
-    $examId = $signupRow['exam_id'];
-
-    // Fetch exam details
-    $examQuery = "SELECT name, total_questions, total_duration, language FROM test_exams WHERE id = $1;";
-    $examResult = pg_query_params($con, $examQuery, [$examId]);
-
-    if ($examResult && pg_num_rows($examResult) > 0) {
-        $examDetails = pg_fetch_assoc($examResult);
-    } else {
-        $noExamDetails = true; // No exam details found
-    }
-} else {
-    $noExamDetails = true; // Application number not found
+$a = tj_load($con, (string)$application_number);
+if (!$a) {
+    echo "An error occurred.\n";
+    exit;
 }
+
+// The online test set up for this applicant (signup.exam_id + rtet_session_id), if any
+$examId = (string)($a['exam_id'] ?? '');
+$rtetSessionId = (string)($a['rtet_session_id'] ?? '');
+$examDetails = null;
+if ($examId !== '') {
+    $r = @pg_query_params($con, "SELECT name, total_questions, total_duration, language FROM test_exams WHERE id::text = $1", [$examId]);
+    $examDetails = $r ? (pg_fetch_assoc($r) ?: null) : null;
+}
+$faculty = tj_is_faculty($a);
+$startUrl = $examDetails ? 'redirect_iexplore.php?' . http_build_query(['path' => 'exam', 'exam_id' => $examId, 'session_name' => $rtetSessionId]) : '';
 ?>
 <!doctype html>
 <html lang="en">
@@ -58,7 +47,7 @@ if ($signupResult && pg_num_rows($signupResult) > 0) {
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
 
-    <title>RTET-Assessment</title>
+    <title>Assessment</title>
 
     <!-- Favicons -->
     <link href="../img/favicon.ico" rel="icon">
@@ -68,6 +57,7 @@ if ($signupResult && pg_num_rows($signupResult) > 0) {
 
     <!-- Template Main CSS File -->
     <link href="../assets_new/css/style.css?v=1.1.0" rel="stylesheet">
+    <link href="../assets_new/css/rssi-modern.css" rel="stylesheet">
 
     <script src="https://cdn.jsdelivr.net/gh/manucaralmo/GlowCookies@3.0.1/src/glowCookies.min.js"></script>
     <!-- Glow Cookies v3.0.1 -->
@@ -78,10 +68,22 @@ if ($signupResult && pg_num_rows($signupResult) > 0) {
             policyLink: 'https://www.rssi.in/disclaimer'
         });
     </script>
-
+    <?php echo tj_css(); ?>
+    <style>
+        .as-wrap { max-width: 920px; }
+        .as-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin: 4px 0 0; }
+        .as-fact { background: var(--rm-soft); border-radius: 12px; padding: 12px 14px; }
+        .as-fact span { display: block; font-size: .75rem; text-transform: uppercase; letter-spacing: .04em; color: var(--rm-sub); font-weight: 600; }
+        .as-fact b { font-size: 1.15rem; }
+        .as-rules { list-style: none; padding: 0; margin: 0; counter-reset: r; }
+        .as-rules li { counter-increment: r; display: flex; gap: 10px; padding: 7px 0; font-size: .92rem; }
+        .as-rules li::before { content: counter(r); width: 24px; height: 24px; border-radius: 50%; background: var(--rm-brand-soft); color: var(--rm-brand); font-weight: 700; font-size: .78rem; display: flex; align-items: center; justify-content: center; flex: none; }
+        .as-topics { display: flex; flex-wrap: wrap; gap: 6px; }
+    </style>
 </head>
 
-<body>
+<body class="rm">
+
     <?php include 'header.php'; ?>
     <?php include 'inactive_session_expire_check.php'; ?>
 
@@ -92,90 +94,67 @@ if ($signupResult && pg_num_rows($signupResult) > 0) {
             <nav>
                 <ol class="breadcrumb">
                     <li class="breadcrumb-item"><a href="home.php">Home</a></li>
-                    <li class="breadcrumb-item">Assessment</li>
+                    <li class="breadcrumb-item active">Assessment</li>
                 </ol>
             </nav>
         </div><!-- End Page Title -->
 
-        <section class="section dashboard">
-            <div class="row">
-                <!-- Reports -->
-                <div class="col-12">
-                    <div class="card">
-                        <div class="card-body">
-                            <br>
-                            <div class="container py-5">
-                                <div class="row justify-content-center">
-                                    <div class="col-lg-6 col-md-8">
-                                        <?php if ($noExamDetails): ?>
-                                            <!-- No Exam Details Message -->
-                                            <div class="alert alert-info text-center">
-                                                Your exam has not been created yet.
-                                            </div>
-                                        <?php else: ?>
-                                            <div class="card shadow-sm border-0">
-                                                <div class="card-header bg-light text-center">
-                                                    <h5 class="mb-0">Assessment Summary</h5>
-                                                </div>
-                                                <div class="card-body">
-                                                    <!-- Exam Details -->
-                                                    <ul class="list-group list-group-flush">
-                                                        <li class="list-group-item"><strong>Exam Name:</strong> <span id="examName"><?php echo htmlspecialchars($examDetails['name']); ?></span></li>
-                                                        <li class="list-group-item"><strong>Total Questions:</strong> <span id="totalQuestions"><?php echo htmlspecialchars($examDetails['total_questions']); ?></span></li>
-                                                        <li class="list-group-item"><strong>Total Duration:</strong> <span id="totalDuration"><?php echo htmlspecialchars($examDetails['total_duration']); ?> minutes</span></li>
-                                                        <li class="list-group-item"><strong>Language:</strong> <span id="language"><?php echo htmlspecialchars($examDetails['language']); ?></span></li>
-                                                    </ul>
-                                                    <div class="text-center mt-4">
-                                                        <button type="button" class="btn btn-primary px-4" data-bs-toggle="modal" data-bs-target="#examInstructionsModal">
-                                                            Start Assessment
-                                                        </button>
-                                                    </div>
-                                                <?php endif; ?>
-                                                </div>
-                                            </div>
-                                    </div>
-                                </div>
-                            </div>
-
-                            <!-- Exam Instructions Modal -->
-                            <div class="modal fade" id="examInstructionsModal" tabindex="-1" aria-labelledby="examInstructionsModalLabel" aria-hidden="true">
-                                <div class="modal-dialog">
-                                    <div class="modal-content">
-                                        <div class="modal-header">
-                                            <h5 class="modal-title" id="examInstructionsModalLabel">Exam Instructions</h5>
-                                            <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
-                                        </div>
-                                        <div class="modal-body">
-                                            <!-- Instructions -->
-                                            <h6>Please read the instructions carefully:</h6>
-                                            <ol>
-                                                <li>Ensure you have a stable internet connection.</li>
-                                                <li>Do not refresh the page during the exam.</li>
-                                                <li>This is a password-protected test. To get the OTP, contact the center incharge.</li>
-                                                <li>Any suspicious activity may result in disqualification.</li>
-                                            </ol>
-
-                                            <!-- Confirmation Checkbox -->
-                                            <div class="form-check mt-4">
-                                                <input class="form-check-input" type="checkbox" id="confirmCheckbox">
-                                                <label class="form-check-label" for="confirmCheckbox">
-                                                    I have read and understood the instructions. I am ready to start the exam.
-                                                </label>
-                                            </div>
-                                        </div>
-                                        <div class="modal-footer">
-                                            <!-- Start Exam Button (Disabled by Default) -->
-                                            <button id="startExamButton" class="btn btn-primary" disabled>
-                                                Start Now
-                                            </button>
-                                            <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Close</button>
-                                        </div>
-                                    </div>
-                                </div>
+        <section class="section as-wrap">
+            <?php if (!$examDetails): ?>
+                <div class="card">
+                    <div class="card-body">
+                        <div class="tj-status info"><i class="bi bi-journal-check ic"></i>
+                            <div>
+                                <h3>No test has been set up for you yet</h3>
+                                <p><?php echo $faculty
+                                        ? 'For teaching roles, a 30-minute online test is part of your interview day. It is taken at the RSSI centre and will appear here when it is set up for you.'
+                                        : 'Not every role has an online test. If yours does, it will appear here and we will tell you when to take it.'; ?></p>
                             </div>
                         </div>
+                        <?php if ($faculty): ?>
+                            <h5 class="card-title mt-3 pb-1">What the test covers</h5>
+                            <div class="as-topics mb-2">
+                                <span class="tj-pill info">Language</span><span class="tj-pill info">Subject knowledge</span><span class="tj-pill info">Teaching methods (pedagogy)</span><span class="tj-pill info">General aptitude</span>
+                            </div>
+                            <p class="small text-muted mb-0">After the test and document checks, you take a 45-minute demo class on a topic given to you in advance.</p>
+                        <?php endif; ?>
+                        <a class="btn btn-sm btn-outline-primary mt-3" href="dashboard.php">See where your application stands</a>
                     </div>
-                </div><!-- End Reports -->
+                </div>
+            <?php else: ?>
+                <div class="card">
+                    <div class="card-body">
+                        <h5 class="card-title pb-1"><?php echo tj_e($examDetails['name']); ?></h5>
+                        <div class="as-facts">
+                            <div class="as-fact"><span>Questions</span><b><?php echo tj_e($examDetails['total_questions']); ?></b></div>
+                            <div class="as-fact"><span>Time allowed</span><b><?php echo tj_e($examDetails['total_duration']); ?> min</b></div>
+                            <div class="as-fact"><span>Language</span><b><?php echo tj_e($examDetails['language']); ?></b></div>
+                        </div>
+                    </div>
+                </div>
+                <div class="card">
+                    <div class="card-body">
+                        <h5 class="card-title">Before you start</h5>
+                        <ol class="as-rules">
+                            <li>Make sure your internet connection is stable.</li>
+                            <li>Do not refresh or close the page during the test.</li>
+                            <li>The test is password-protected. Ask the centre in-charge for the OTP when you are ready.</li>
+                            <li>Any suspicious activity may lead to disqualification.</li>
+                        </ol>
+                        <div class="form-check mt-3">
+                            <input class="form-check-input" type="checkbox" id="confirmCheckbox">
+                            <label class="form-check-label" for="confirmCheckbox">I have read and understood the instructions, and I am ready to start.</label>
+                        </div>
+                        <a class="btn btn-primary mt-3 disabled" id="startExamButton" href="<?php echo tj_e($startUrl); ?>" aria-disabled="true"><i class="bi bi-play-fill"></i> Start the test</a>
+                    </div>
+                </div>
+            <?php endif; ?>
+
+            <div class="card">
+                <div class="card-body">
+                    <h5 class="card-title">Need help?</h5>
+                    <?php echo tj_help_html(); ?>
+                </div>
             </div>
         </section>
 
@@ -185,23 +164,13 @@ if ($signupResult && pg_num_rows($signupResult) > 0) {
 
     <!-- Vendor JS Files -->
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.2.3/dist/js/bootstrap.bundle.min.js" integrity="sha384-kenU1KFdBIe4zVF0s0G1M5b4hcpxyD9F7jL+jjXkk+Q2h455rYXK/7HAuoJl+0I4" crossorigin="anonymous"></script>
-
-    <!-- Template Main JS File -->
     <script src="../assets_new/js/main.js"></script>
-
     <script>
-        // Enable Start Exam button when checkbox is checked
-        document.getElementById('confirmCheckbox').addEventListener('change', function() {
-            const startExamButton = document.getElementById('startExamButton');
-            startExamButton.disabled = !this.checked;
-        });
-
-        // Redirect to exam page when Start Exam button is clicked
-        document.getElementById('startExamButton').addEventListener('click', function() {
-            const examId = "<?php echo htmlspecialchars($examId); ?>";
-            const sessionId = "<?php echo htmlspecialchars($rtetSessionId); ?>";
-            window.location.href = `redirect_iexplore.php?path=exam&exam_id=${examId}&session_name=${sessionId}`;
-        });
+        (function() {
+            const box = document.getElementById('confirmCheckbox'), btn = document.getElementById('startExamButton');
+            if (!box) return;
+            box.addEventListener('change', () => { btn.classList.toggle('disabled', !box.checked); btn.setAttribute('aria-disabled', box.checked ? 'false' : 'true'); });
+        })();
     </script>
 </body>
 

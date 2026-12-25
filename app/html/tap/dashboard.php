@@ -1,8 +1,7 @@
 <?php
 require_once __DIR__ . "/../../bootstrap.php";
 include("../../util/login_util_tap.php");
-include("../../util/email.php");
-include("../../util/drive.php");
+require_once __DIR__ . "/../../util/tap_journey.php";
 
 if (!isLoggedIn("tid")) {
   $_SESSION["login_redirect"] = $_SERVER["PHP_SELF"];
@@ -12,201 +11,34 @@ if (!isLoggedIn("tid")) {
 
 validation();
 
-// Fetch application data
-$sql = "SELECT application_status,
-               tech_interview_schedule,
-               hr_interview_schedule,
-               skip_tech_interview,
-               skip_hr_interview,
-               timestamp
-        FROM signup
-        WHERE application_number='$application_number'";
-
-$result = pg_query($con, $sql);
-$data = pg_fetch_assoc($result);
-
-if (!$data) {
-  echo "An error occurred.";
+$a = tj_load($con, (string)$application_number);
+if (!$a) {
+  echo "We could not load your application. Please sign in again.";
   exit;
 }
+$x = tj_extras($con, $a);
+$steps = tj_steps($a, $x);
+$head = tj_headline($a, $steps);
+$check = tj_checklist($a, $x);
+$iv = tj_interview($a);
+$progress = tj_progress($steps);
+$todo = count(array_filter($check, fn($c) => !$c['done']));
+$locked = !empty($a['tech_interview_schedule']) || !empty($a['hr_interview_schedule']);
 
-$application_status = $data['application_status'];
-
-/* --------------------------------------------------
-   STEP 1: Define Workflow Steps (1–9)
----------------------------------------------------*/
-
-$steps = [
-  1 => "Application Submission",
-  2 => "Photo Verification",
-  3 => "Identity Verification",
-  4 => "Interview Scheduling",
-  5 => "Interview",
-  6 => "HR Interview Scheduling",
-  7 => "HR Interview",
-  8 => "Issuance of Offer Letter",
-  9 => "Issuance of Joining Letter",
-];
-
-/* --------------------------------------------------
-   STEP 2: Map Application Status to Step Number
----------------------------------------------------*/
-
-$statusStepMap = [
-
-  /* -------------------------------
-     1️⃣ Application Submission
-  --------------------------------*/
-  "Application Submitted" => 1,
-  "Application Re-Submitted" => 1,
-
-  /* -------------------------------
-     2️⃣ Photo Verification
-  --------------------------------*/
-  "Photo Verification Completed" => 2,
-  "Photo Verification Failed" => 2,
-
-  /* -------------------------------
-     3️⃣ Identity Verification
-  --------------------------------*/
-  "Identity verification document submitted" => 3,
-  "Identity Verification Completed" => 3,
-  "Identity Verification Failed" => 3,
-
-  /* -------------------------------
-     4️⃣ Technical Interview Scheduling
-  --------------------------------*/
-  "Technical Interview Scheduled" => 4,
-
-  /* -------------------------------
-     5️⃣ Technical Interview
-  --------------------------------*/
-  "Technical Interview Completed" => 5,
-  "No-Show" => 5, // If no HR scheduled yet, still step 5
-
-  /* -------------------------------
-     6️⃣ HR Interview Scheduling
-  --------------------------------*/
-  "HR Interview Scheduled" => 6,
-
-  /* -------------------------------
-     7️⃣ HR Interview Outcome
-  --------------------------------*/
-  "Recommended" => 7,
-  "Not Recommended" => 7,
-  "On Hold" => 7,
-
-  /* -------------------------------
-     8️⃣ Offer Letter
-  --------------------------------*/
-  "Offer Extended" => 8,
-  "Offer Not Extended" => 8,
-
-  /* -------------------------------
-     9️⃣ Joining Letter
-  --------------------------------*/
-  "Joined" => 9,
-];
-
-/* --------------------------------------------------
-   STEP 3: Detect Current Step
----------------------------------------------------*/
-
-$currentStep = $statusStepMap[$application_status] ?? 1;
-
-/* --------------------------------------------------
-   STEP 4: Generate Workflow Dynamically
----------------------------------------------------*/
-
-$workflow = [];
-
-foreach ($steps as $stepNumber => $stepTitle) {
-
-  /* -------- SKIP LOGIC -------- */
-
-  // Skip Technical Interview
-  if ($stepTitle == "Interview" && $data['skip_tech_interview'] === 't') {
-    $workflow[$stepTitle] = [
-      "status" => "Not Required",
-      "remarks" => ""
-    ];
-    continue;
-  }
-
-  // Skip HR Interview
-  if (($stepTitle == "HR Interview Scheduling" || $stepTitle == "HR Interview")
-    && $data['skip_hr_interview'] === 't'
-  ) {
-
-    $workflow[$stepTitle] = [
-      "status" => "Not Required",
-      "remarks" => ""
-    ];
-    continue;
-  }
-
-  /* -------- PROGRESS LOGIC -------- */
-
-  if ($stepNumber < $currentStep) {
-    $status = "Completed";
-  } elseif ($stepNumber == $currentStep) {
-    $status = "Current";
-  } else {
-    $status = "Pending";
-  }
-
-  /* -------- REMARKS LOGIC -------- */
-
-  $remarks = "";
-
-  // Application Submission timestamp
-  if ($stepTitle == "Application Submission" && !empty($data['timestamp'])) {
-    $remarks = "Submitted on " . date('d/m/Y h:i A', strtotime($data['timestamp']));
-  }
-
-  // Technical Interview Scheduling
-  if ($stepTitle == "Interview Scheduling" && !empty($data['tech_interview_schedule'])) {
-    $remarks = "Scheduled for " . date('d/m/Y h:i A', strtotime($data['tech_interview_schedule']));
-  }
-
-  // technical Interview actual result in remarks
-  if ($stepTitle == "Interview" && in_array($application_status, [
-    "Technical Interview Completed",
-    "No-Show"
-  ])) {
-    $remarks = $application_status;
-  }
-
-  // HR Interview Scheduling
-  if ($stepTitle == "HR Interview Scheduling" && !empty($data['hr_interview_schedule'])) {
-    $remarks = "Scheduled for " . date('d/m/Y h:i A', strtotime($data['hr_interview_schedule']));
-  }
-
-  // HR Interview actual result in remarks
-  if ($stepTitle == "HR Interview" && in_array($application_status, [
-    "Recommended",
-    "Not Recommended",
-    "On Hold"
-  ])) {
-    $remarks = "Result: " . $application_status;
-  }
-
-  // Offer Letter actual result in remarks
-  if ($stepTitle == "Issuance of Offer Letter" && in_array($application_status, [
-    "Offer Extended",
-    "Offer Not Extended"
-  ])) {
-    $remarks = $application_status;
-  }
-
-  $workflow[$stepTitle] = [
-    "status" => $status,
-    "remarks" => $remarks
-  ];
-}
-
+$subjects = implode(', ', array_filter([$a['subject1'] ?? '', $a['subject2'] ?? '', $a['subject3'] ?? '']));
+$summary = array_filter([
+  'Application number' => $a['application_number'],
+  'Applied on' => tj_date($a['timestamp'], 'd M Y'),
+  'Type of association' => $a['association'] ?? '',
+  'Post applied for' => $a['post_select'] ?? '',
+  'Job code' => $a['job_select'] ?? '',
+  'Preferred branch' => $a['branch_name'] ?: ($a['branch'] ?? ''),
+  'Subjects' => $subjects,
+  'Interview mode' => ($a['association'] ?? '') === 'Intern' ? ($a['interview_mode'] ?: 'In-person') : '',
+  'Availability' => $a['availability'] ?? '',
+  'Duration' => $a['duration'] ?? '',
+], fn($v) => trim((string)$v) !== '');
 ?>
-
 <!doctype html>
 <html lang="en">
 
@@ -226,7 +58,7 @@ foreach ($steps as $stepNumber => $stepTitle) {
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
 
-  <title>Application Workflow</title>
+  <title>My Application</title>
 
   <!-- Favicons -->
   <link href="../img/favicon.ico" rel="icon">
@@ -236,6 +68,7 @@ foreach ($steps as $stepNumber => $stepTitle) {
 
   <!-- Template Main CSS File -->
   <link href="../assets_new/css/style.css?v=1.1.0" rel="stylesheet">
+  <link href="../assets_new/css/rssi-modern.css" rel="stylesheet">
 
   <script src="https://cdn.jsdelivr.net/gh/manucaralmo/GlowCookies@3.0.1/src/glowCookies.min.js"></script>
   <!-- Glow Cookies v3.0.1 -->
@@ -246,21 +79,18 @@ foreach ($steps as $stepNumber => $stepTitle) {
       policyLink: 'https://www.rssi.in/disclaimer'
     });
   </script>
+  <?php echo tj_css(); ?>
   <style>
-    .green-dot {
-      display: inline-block;
-      width: 8px;
-      height: 8px;
-      background-color: #28a745;
-      border-radius: 50%;
-      margin-right: 6px;
-      vertical-align: middle;
-    }
+    .db-sum { margin: 0; }
+    .db-sum div { display: flex; justify-content: space-between; gap: 12px; padding: 7px 0; border-bottom: 1px solid var(--rm-line); font-size: .9rem; }
+    .db-sum div:last-child { border-bottom: 0; }
+    .db-sum dt { font-weight: 400; color: var(--rm-sub); }
+    .db-sum dd { margin: 0; text-align: right; font-weight: 600; }
+    .db-prog { min-width: 200px; flex: 1; max-width: 320px; }
   </style>
-
 </head>
 
-<body>
+<body class="rm">
 
   <?php include 'header.php'; ?>
   <?php include 'inactive_session_expire_check.php'; ?>
@@ -268,53 +98,110 @@ foreach ($steps as $stepNumber => $stepTitle) {
   <main id="main" class="main">
 
     <div class="pagetitle">
-      <h1>Application Workflow</h1>
+      <h1>My Application</h1>
       <nav>
         <ol class="breadcrumb">
           <li class="breadcrumb-item"><a href="home.php">Home</a></li>
-          <li class="breadcrumb-item">Application Workflow</li>
+          <li class="breadcrumb-item active">My Application</li>
         </ol>
       </nav>
     </div><!-- End Page Title -->
 
-    <section class="section dashboard">
+    <section class="section">
+      <!-- Who and where -->
+      <div class="card">
+        <div class="card-body">
+          <div class="tj-hero mb-3">
+            <?php echo tj_avatar($a); ?>
+            <div class="flex-grow-1">
+              <h2><?php echo tj_e($a['applicant_name']); ?></h2>
+              <div class="tj-meta">
+                <span><i class="bi bi-hash"></i><?php echo tj_e($a['application_number']); ?></span>
+                <?php if (!empty($a['post_select']) || !empty($a['association'])): ?><span><i class="bi bi-briefcase"></i> <?php echo tj_e(trim(($a['post_select'] ?? '') . ' · ' . ($a['association'] ?? ''), ' ·')); ?></span><?php endif; ?>
+                <?php if (!empty($a['branch_name'])): ?><span><i class="bi bi-geo-alt"></i> <?php echo tj_e($a['branch_name']); ?></span><?php endif; ?>
+              </div>
+            </div>
+            <div class="db-prog">
+              <div class="d-flex justify-content-between small mb-1"><span class="text-muted">Progress</span><b><?php echo $progress; ?>%</b></div>
+              <div class="tj-bar"><i style="width:<?php echo $progress; ?>%"></i></div>
+              <div class="small text-muted mt-1">Current status: <?php echo tj_e($a['application_status'] ?: 'Application Submitted'); ?></div>
+            </div>
+          </div>
+          <?php echo tj_headline_html($head); ?>
+        </div>
+      </div>
+
       <div class="row">
+        <div class="col-lg-8">
+          <?php if ($iv): ?>
+            <div class="card">
+              <div class="card-body">
+                <h5 class="card-title">Your upcoming <?php echo tj_e(strtolower($iv['kind'])); ?></h5>
+                <?php echo tj_interview_html($iv, (string)$a['application_number']); ?>
+              </div>
+            </div>
+          <?php endif; ?>
 
-        <!-- Reports -->
-        <div class="col-12">
           <div class="card">
-
             <div class="card-body">
-              <br>
-              <div class="container">
-                <!-- <h2 class="text-center mb-4">Application Workflow</h2> -->
-                <table class="table table-bordered">
-                  <thead class="table-dark">
-                    <tr>
-                      <th scope="col">Action Items</th>
-                      <th scope="col">Status</th>
-                      <th scope="col">Remarks</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    <?php foreach ($workflow as $step => $details): ?>
-                      <tr>
-                        <td><?= htmlspecialchars($step) ?></td>
-                        <td>
-                          <?php if ($details['status'] === "Current"): ?>
-                            <span class="green-dot"></span>
-                          <?php endif; ?>
-                          <?= htmlspecialchars($details['status']) ?>
-                        </td>
-                        <td><?= htmlspecialchars($details['remarks']) ?></td>
-                      </tr>
-                    <?php endforeach; ?>
-                  </tbody>
-                </table>
+              <h5 class="card-title">Your journey <span>· each step and where it stands</span></h5>
+              <?php echo tj_steps_html($steps); ?>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-body">
+              <h5 class="card-title">Questions candidates often ask</h5>
+              <div class="accordion tj-faq" id="faq">
+                <?php
+                $faq = [
+                  ['How will I hear from RSSI?', 'Every update is emailed to ' . $a['email'] . ' and also shows on this page. Please check your spam folder if you are expecting an email.'],
+                  ['Can I change my details?', 'Yes, on the Application Form page, until your interview is scheduled. After that the form is locked. Your photo cannot be changed once it has been accepted.'],
+                  ['When can I upload my education documents?', 'After your identity is verified, the Document Verification page opens for uploads.'],
+                  ['I cannot attend at the scheduled time. What should I do?', 'Call ' . TJ_PHONE . ' or email ' . TJ_EMAIL . ' as early as possible with your application number, and we will try to find another time.'],
+                  ['I was marked absent by mistake.', 'Please contact us at ' . TJ_EMAIL . ' with your application number and we will look into it.'],
+                  ['What happens if I am selected?', 'You receive an offer letter by email, followed by a joining letter with your start details.'],
+                ];
+                foreach ($faq as $i => [$q, $ans]): ?>
+                  <div class="accordion-item">
+                    <h2 class="accordion-header"><button class="accordion-button collapsed" type="button" data-bs-toggle="collapse" data-bs-target="#faq<?php echo $i; ?>"><?php echo tj_e($q); ?></button></h2>
+                    <div id="faq<?php echo $i; ?>" class="accordion-collapse collapse" data-bs-parent="#faq">
+                      <div class="accordion-body"><?php echo tj_e($ans); ?></div>
+                    </div>
+                  </div>
+                <?php endforeach; ?>
               </div>
             </div>
           </div>
-        </div><!-- End Reports -->
+        </div>
+
+        <div class="col-lg-4">
+          <div class="card">
+            <div class="card-body">
+              <h5 class="card-title">Your to-do list <span>· <?php echo $todo ? $todo . ' left' : 'all done'; ?></span></h5>
+              <?php echo tj_checklist_html($check); ?>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-body">
+              <h5 class="card-title">Application details</h5>
+              <dl class="db-sum">
+                <?php foreach ($summary as $k => $v): ?>
+                  <div><dt><?php echo tj_e($k); ?></dt><dd><?php echo tj_e($v); ?></dd></div>
+                <?php endforeach; ?>
+              </dl>
+              <a class="btn btn-sm btn-outline-primary mt-3" href="application_form.php"><?php echo $locked ? 'View application form' : 'View or edit application form'; ?></a>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-body">
+              <h5 class="card-title">Need help?</h5>
+              <?php echo tj_help_html(); ?>
+            </div>
+          </div>
+        </div>
       </div>
     </section>
 
@@ -329,3 +216,5 @@ foreach ($steps as $stepNumber => $stepTitle) {
   <script src="../assets_new/js/main.js"></script>
 
 </body>
+
+</html>
