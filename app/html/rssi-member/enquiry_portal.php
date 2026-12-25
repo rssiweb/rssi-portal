@@ -617,8 +617,8 @@ $rupee = fn($n) => '₹' . number_format((float) $n, 0);
         .ep-sum-l::before { content: ''; display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 6px; vertical-align: 1px; background: #8fcaa8; }
         .ep-sum-row .end .ep-sum-l::before { background: #e8b48f; }
         .ep-sum-row .end { text-align: right; }
-        .ep-bar { height: 6px; border-radius: 99px; background: #eef1f5; overflow: hidden; margin: 10px 0 6px; }
-        .ep-bar i { display: block; height: 100%; border-radius: 99px; background: #8fcaa8; transition: width .3s ease; }
+        .ep-prog { height: 6px; border-radius: 99px; background: #eef1f5; overflow: hidden; margin: 10px 0 6px; }
+        .ep-prog i { display: block; height: 100%; border-radius: 99px; background: #8fcaa8; transition: width .3s ease; }
         .ep-sum-f { font-size: .8rem; color: var(--rm-sub); }
         /* cash / online split */
         .ep-split { border: 1px solid var(--rm-line, #e5e9f0); border-radius: 14px; padding: 12px 14px; background: #fff; }
@@ -1307,7 +1307,7 @@ $rupee = fn($n) => '₹' . number_format((float) $n, 0);
                         <div><div class="ep-sum-l">Paid now</div><div class="v g">${money(paid)}</div></div>
                         <div class="end"><div class="ep-sum-l">${due > 0 ? 'Still due' : 'Fully paid'}</div><div class="v ${due > 0 ? 'r' : 'ok'}">${due > 0 ? money(due) : '✓ Nothing due'}</div></div>
                     </div>
-                    <div class="ep-bar"><i style="width:${pct}%"></i></div>
+                    <div class="ep-prog"><i style="width:${pct}%"></i></div>
                     <div class="ep-sum-f">${pct}% of the total fee of ${money(tot)}${n > 1 ? ' · ' + n + ' children together' : ''}</div></div>` : '';
             }
             // Type one part of a split payment and the other box fills itself with what is left
