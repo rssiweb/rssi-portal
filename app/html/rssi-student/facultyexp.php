@@ -1,193 +1,88 @@
 <?php
-require_once __DIR__ . "/../../bootstrap.php";
+require_once __DIR__ . '/includes/sp_core.php';
+require_once __DIR__ . '/includes/sp_data.php';
+sp_start('faculty');
+$ctx = $SP['ctx'];
+$sid = $SP['student']['student_id'];
 
-include("../../util/login_util.php");
+// Teaching staff are found by job title (Teacher, Assistant Teacher, Faculty, Centre In-charge...)
+const TC_TITLES = '(teacher|faculty|in-?charge|tutor)';
+$cols = "m.associatenumber, m.fullname, m.photo, m.eduq, m.mjorsub, m.position, m.basebranch";
 
-if (!isLoggedIn("sid")) {
-    $_SESSION["login_redirect"] = $_SERVER["PHP_SELF"];
-    header("Location: index.php");
-    exit;
+/* 1. Teachers who set or took this student's exams in their latest academic year */
+$mine = [];
+if (spd_has($con, 'exams') && spd_has($con, 'exam_marks_data')) {
+    $mine = spd_rows($con, "WITH my AS (
+                                SELECT e.* FROM exam_marks_data d JOIN exams e ON e.exam_id = d.exam_id WHERE d.student_id = $1
+                            ), ay AS (SELECT MAX(academic_year) AS y FROM my)
+                            SELECT $cols, string_agg(DISTINCT my.subject, ', ' ORDER BY my.subject) AS subjects
+                            FROM my CROSS JOIN ay
+                            CROSS JOIN LATERAL (VALUES (my.teacher_id_written), (my.teacher_id_viva)) t(tid)
+                            JOIN rssimyaccount_members m ON m.associatenumber = t.tid AND m.filterstatus = 'Active'
+                            WHERE my.academic_year = ay.y
+                            GROUP BY $cols
+                            ORDER BY m.fullname", [$sid]);
 }
+$seen = array_column($mine, 'associatenumber');
 
-if ($password_updated_by == null || $password_updated_on < $default_pass_updated_on) {
-
-    echo '<script type="text/javascript">';
-    echo 'window.location.href = "defaultpasswordreset.php";';
-    echo '</script>';
+/* 2. Other teaching staff at the student's centre (or everywhere if the centre is not known) */
+$params = [$seen ? '{' . implode(',', array_map(fn($x) => '"' . str_replace('"', '', $x) . '"', $seen)) . '}' : '{}'];
+$where = "m.filterstatus = 'Active' AND m.position ~* '" . TC_TITLES . "' AND NOT (m.associatenumber = ANY($1::text[]))";
+if ($ctx['branch'] !== null && $ctx['branch'] !== '') {
+    $params[] = (string) $ctx['branch'];
+    $where .= " AND m.basebranch::text = $2";
 }
+$centre = spd_rows($con, "SELECT $cols FROM rssimyaccount_members m WHERE $where ORDER BY m.position, m.fullname", $params);
 
-@$id = $_POST['get_id'];
-$result = pg_query($con, "SELECT * FROM rssimyaccount_members WHERE filterstatus='$id' and position LIKE '%-Faculty%' order by filterstatus asc,today desc");
-if (!$result) {
-    echo "An error occurred.\n";
-    exit;
-}
+$branches = sp_branches($con);
 
-$resultArr = pg_fetch_all($result);
+$card = function ($t) use ($branches) {
+    ob_start(); ?>
+    <div class="tc">
+        <?php echo sp_avatar(['studentname' => $t['fullname'], 'photourl' => $t['photo']], 52); ?>
+        <div>
+            <b><?php echo sp_e($t['fullname']); ?></b>
+            <?php if ($t['position']): ?><small><?php echo sp_e($t['position']); ?></small><?php endif; ?>
+            <?php if (!empty($t['subjects'])): ?><small><i class="bi bi-journal-text"></i> Subjects: <?php echo sp_e($t['subjects']); ?></small><?php endif; ?>
+            <?php if ($t['mjorsub']): ?><small><i class="bi bi-book"></i> <?php echo sp_e($t['mjorsub']); ?></small><?php endif; ?>
+            <?php if ($t['eduq']): ?><small><i class="bi bi-mortarboard"></i> <?php echo sp_e($t['eduq']); ?></small><?php endif; ?>
+            <?php $bn = $branches[(string) $t['basebranch']] ?? ''; if ($bn): ?><small><i class="bi bi-geo-alt"></i> <?php echo sp_e($bn); ?></small><?php endif; ?>
+        </div>
+    </div>
+<?php return ob_get_clean();
+};
+
+sp_header('My teachers', 'faculty');
 ?>
+<style>
+    .tc-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 14px; }
+    .tc { border: 1px solid var(--rm-line); border-radius: var(--rm-radius); padding: 14px; display: flex; gap: 12px; align-items: flex-start; background: #fff; }
+    .tc b { display: block; }
+    .tc small { display: block; color: var(--rm-sub); }
+</style>
+<div class="sp-title mb-3">
+    <h1>My teachers</h1>
+    <p>Who teaches you<?php echo $ctx['branch_name'] ? ' and the teachers at ' . sp_e($ctx['branch_name']) : ''; ?>.</p>
+</div>
 
-<!DOCTYPE html>
-<html>
+<?php if ($mine): ?>
+    <div class="card">
+        <div class="card-body pt-4">
+            <h5 class="card-title pt-0">Your teachers <span>· from your exams this year</span></h5>
+            <div class="tc-grid"><?php foreach ($mine as $t) echo $card($t); ?></div>
+        </div>
+    </div>
+<?php endif; ?>
 
-<head>
-<!-- Google tag (gtag.js) -->
-<script async src="https://www.googletagmanager.com/gtag/js?id=AW-11316670180"></script>
-<script>
-  window.dataLayer = window.dataLayer || [];
-  function gtag(){dataLayer.push(arguments);}
-  gtag('js', new Date());
-
-  gtag('config', 'AW-11316670180');
-</script>
-    <meta name="description" content="">
-    <meta name="author" content="">
-    <meta charset="UTF-8">
-    <meta http-equiv="X-UA-Compatible" content="IE=Edge">
-    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
-    <title>Faculty Details</title>
-    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap@3.3.7/dist/css/bootstrap.min.css" integrity="sha384-BVYiiSIFeK1dGmJRAkycuHAHRg32OmUcww7on3RYdg4Va+PmSTsz/K68vbdEjh4u" crossorigin="anonymous">
-    <link rel="shortcut icon" href="../img/favicon.ico" type="image/x-icon" />
-    <!-- Main css -->
-<link rel="stylesheet" href="/css/style.css" />
-    <script src="//cdnjs.cloudflare.com/ajax/libs/jquery/3.2.1/jquery.min.js"></script>
-    <script src="https://cdn.jsdelivr.net/npm/bootstrap@3.3.7/dist/js/bootstrap.min.js" integrity="sha384-Tc5IQib027qvyjSMfHjOMaLkfuWVxZxUPnCJA7l2mCWNIpG9mGCD8wGNIcPD7Txa" crossorigin="anonymous"></script>
-    <script src="https://kit.fontawesome.com/58c4cdb942.js" crossorigin="anonymous"></script>
-    <!------ Include the above in your HEAD tag ---------->
-
-    <script src="https://cdn.jsdelivr.net/gh/manucaralmo/GlowCookies@3.0.1/src/glowCookies.min.js"></script>
-    <!-- Glow Cookies v3.0.1 -->
-    <script>
-        glowCookies.start('en', {
-            analytics: 'G-S25QWTFJ2S',
-            //facebookPixel: '',
-            policyLink: 'https://www.rssi.in/disclaimer'
-        });
-    </script>
-    <style>
-        @media (max-width:767px) {
-
-            #cw,
-            #cw1,
-            #cw2,
-            #cw3 {
-                width: 100% !important;
-            }
-
-        }
-
-        #cw {
-            width: 10%;
-        }
-
-        #cw1 {
-            width: 15%;
-        }
-
-        #cw2 {
-            width: 20%;
-        }
-
-        #cw3 {
-            width: 25%;
-        }
-    </style>
-
-</head>
-
-<body>
-    <?php $application_active = 'active'; ?>
-    <?php include 'header.php'; ?>
-
-    <section id="main-content">
-        <section class="wrapper main-wrapper row">
-            <div class="col-md-12">
-                <div class="row">
-                    <div class="col" style="display: inline-block; width:50%;margin-left:1.5%">
-                        Record count:&nbsp;<?php echo sizeof($resultArr) ?>
-                    </div>
-                    <div class="col" style="display: inline-block; width:47%; text-align:right">
-                        Home / Faculty Details
-                    </div>
-                </div>
-
-                
-
-                    <form action="" method="POST">
-                        <div class="form-group" style="display: inline-block;">
-                            <div class="col2" style="display: inline-block;">
-                                <select name="get_id" class="form-control" style="width:max-content;" placeholder="Appraisal type" required>
-                                    <?php if ($id == null) { ?>
-                                        <option disabled selected hidden>Select Status</option>
-                                    <?php
-                                    } else { ?>
-                                        <option hidden selected><?php echo $id ?></option>
-                                    <?php }
-                                    ?>
-                                    <option>Active</option>
-                                    <!--<option>Inactive</option>-->
-                                </select>
-                            </div>
-                        </div>
-                        <div class="col2 left" style="display: inline-block;">
-                            <button type="submit" name="search_by_id" class="btn btn-success btn-sm" style="outline: none;">
-                                <i class="bi bi-search"></i>&nbsp;Search</button>
-                        </div>
-                    </form>
-                    <?php
-                    echo '<table class="table">
-          <thead>
-          <tr>
-          <th scope="col" id="cw">Photo</th>
-          <th scope="col" id="cw1">Name</th>
-          <th scope="col" id="cw2">Highest Educational Qualifications</th>
-          <th scope="col" id="cw3">Area of specialization</th>
-          <th scope="col">Work Experience</th>
-        </tr>
-        </thead>' ?>
-                    <?php if (sizeof($resultArr) > 0) { ?>
-                        <?php
-                        echo '<tbody>';
-                        foreach ($resultArr as $array) {
-                            echo '<tr>' ?>
-                            <?php if ($array['disc'] == null) { ?>
-                                <?php echo '<td><img src="' . $array['photo'] . '" width=50px/></td>' ?>
-                            <?php } else { ?> <?php echo '<td><img src="https://res.cloudinary.com/hs4stt5kg/image/upload/v1609410219/faculties/blank.jpg" width=50px/></td>' ?>
-                            <?php } ?>
-                            <?php echo '
-            <td>' . $array['fullname'] ?>
-
-                            <?php if ($array['on_leave'] != null) { ?>
-                                <?php echo '<br><span class="badge label-danger">on leave</span>'
-                                ?>
-                            <?php    } else {
-                            } ?>
-                        <?php
-                            echo '</td><td>' . $array['eduq'] . '</td>
-            <td>' . $array['mjorsub'] . '</td>
-            <td>' . $array['workexperience'] . '</td>
-            </tr>';
-                        } ?>
-                    <?php
-                    } else if ($id == "") {
-                    ?>
-                        <tr>
-                            <td colspan="5">Please select Status.</td>
-                        </tr>
-                    <?php
-                    } else {
-                    ?>
-                        <tr>
-                            <td colspan="5">No record found for <?php echo $id ?></td>
-                        </tr>
-                    <?php }
-
-                    echo '</tbody>
-                        </table>';
-                    ?>
-                </section>
-            </div>
-        </section>
-    </section>
-</body>
-
-</html>
+<div class="card">
+    <div class="card-body pt-4">
+        <?php if ($mine || $centre): ?><h5 class="card-title pt-0"><?php echo $ctx['branch_name'] ? 'Teachers at ' . sp_e($ctx['branch_name']) : 'Our teachers'; ?></h5><?php endif; ?>
+        <?php if (!$centre): ?>
+            <div class="sp-empty"><?php echo $mine ? 'No other teachers to show.' : 'No teachers to show right now.'; ?></div>
+        <?php else: ?>
+            <div class="tc-grid"><?php foreach ($centre as $t) echo $card($t); ?></div>
+        <?php endif; ?>
+    </div>
+</div>
+<?php
+sp_footer();

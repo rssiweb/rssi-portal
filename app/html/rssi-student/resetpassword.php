@@ -1,214 +1,86 @@
 <?php
-require_once __DIR__ . "/../../bootstrap.php";
-
-include("../../util/login_util.php");
-
-if (!isLoggedIn("sid")) {
-    $_SESSION["login_redirect"] = $_SERVER["PHP_SELF"];
-    header("Location: index.php");
+/* Change password. Also used by defaultpasswordreset.php (a password set by RSSI must be changed before anything else). */
+require_once __DIR__ . '/includes/sp_core.php';
+$forced = defined('SP_FORCED_PASSWORD');
+sp_start(null, false);
+$s = $SP['student'];
+$mustChange = empty($s['password_updated_by']) || (!empty($s['default_pass_updated_on']) && (string)$s['password_updated_on'] < (string)$s['default_pass_updated_on']);
+if ($forced && !$mustChange) {
+    header('Location: home.php');
     exit;
 }
 
-if ($password_updated_by == null || $password_updated_on < $default_pass_updated_on) {
-
-    echo '<script type="text/javascript">';
-    echo 'window.location.href = "defaultpasswordreset.php";';
-    echo '</script>';
-}
-
-date_default_timezone_set('Asia/Kolkata');
-$date = date('Y-m-d H:i:s');
-$login_failed_dialog = false;
-$newpass = "";
-$oldpass = "";
-$cmdtuples = 0;
-
-if (isset($_POST['login'])) {
-
-    $newpass = $_POST['newpass'];
-    $oldpass = $_POST['oldpass'];
-    if ($newpass == $oldpass) {
-
-        $password = $_POST['currentpass'];
-
-        $query = "select password from rssimyprofile_student WHERE student_id='$student_id'";
-        $result = pg_query($con, $query);
-        $rows = pg_num_rows($result); //Som added this line.
-        $user = pg_fetch_row($result);
-        $existingHashFromDb = $user[0];
-
-        $loginSuccess = password_verify($password, $existingHashFromDb);
-        if ($loginSuccess) {
-            $newpass = $_POST['newpass'];
-
-            $newpass_hash = password_hash($newpass, PASSWORD_DEFAULT);
-            $now = date('Y-m-d H:i:s');
-            $change_password_query = "UPDATE rssimyprofile_student SET password='$newpass_hash', password_updated_by='$associatenumber', password_updated_on='$now' where student_id='$student_id'";
-            $result = pg_query($con, $change_password_query);
-            $cmdtuples = pg_affected_rows($result);
-        } else {
-            $login_failed_dialog = true;
-        }
+$error = '';
+$done = false;
+if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
+    $current = (string)($_POST['currentpass'] ?? '');
+    $new = (string)($_POST['newpass'] ?? '');
+    $confirm = (string)($_POST['confirmpass'] ?? '');
+    $r = pg_query_params($con, "SELECT password FROM rssimyprofile_student WHERE student_id = $1", [$s['student_id']]);
+    $row = $r ? pg_fetch_row($r) : false;
+    if (!$row || !password_verify($current, (string)$row[0])) {
+        $error = 'Your current password is not correct.';
+    } elseif (($p = sp_password_problem($new, $confirm)) !== '') {
+        $error = $p;
+    } elseif (password_verify($new, (string)$row[0])) {
+        $error = 'Please choose a password different from your current one.';
     } else {
+        $u = pg_query_params($con, "UPDATE rssimyprofile_student SET password = $1, password_updated_by = $2, password_updated_on = NOW() WHERE student_id = $2",
+            [password_hash($new, PASSWORD_DEFAULT), $s['student_id']]);
+        $done = $u && pg_affected_rows($u) === 1;
+        if (!$done) $error = 'Your password could not be changed. Please try again.';
     }
 }
+if ($done && $forced) {
+    header('Location: home.php');
+    exit;
+}
+
+if ($forced) $SP['student'] = null;   // no menu until the password is changed
+sp_header('Change password', 'password');
 ?>
-<!DOCTYPE html>
-<html>
-
-<head>
-<!-- Google tag (gtag.js) -->
-<script async src="https://www.googletagmanager.com/gtag/js?id=AW-11316670180"></script>
-<script>
-  window.dataLayer = window.dataLayer || [];
-  function gtag(){dataLayer.push(arguments);}
-  gtag('js', new Date());
-
-  gtag('config', 'AW-11316670180');
-</script>
-    <meta name="description" content="">
-    <meta name="author" content="">
-    <meta charset="UTF-8">
-    <meta http-equiv="X-UA-Compatible" content="IE=Edge">
-    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
-    <title>Student-Reset Password</title>
-    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap@3.3.7/dist/css/bootstrap.min.css" integrity="sha384-BVYiiSIFeK1dGmJRAkycuHAHRg32OmUcww7on3RYdg4Va+PmSTsz/K68vbdEjh4u" crossorigin="anonymous">
-    <link rel="shortcut icon" href="../img/favicon.ico" type="image/x-icon" />
-    <!-- Main css -->
-<link rel="stylesheet" href="/css/style.css" />
-    
-    <script src="//cdnjs.cloudflare.com/ajax/libs/jquery/3.2.1/jquery.min.js"></script>
-    <script src="https://kit.fontawesome.com/58c4cdb942.js" crossorigin="anonymous"></script>
-    <script src="https://maxcdn.bootstrapcdn.com/bootstrap/3.4.1/js/bootstrap.min.js"></script>
-    <!------ Include the above in your HEAD tag ---------->
-
-    <script src="https://cdn.jsdelivr.net/gh/manucaralmo/GlowCookies@3.0.1/src/glowCookies.min.js"></script>
-    <!-- Glow Cookies v3.0.1 -->
-    <script>
-        glowCookies.start('en', {
-            analytics: 'G-S25QWTFJ2S',
-            //facebookPixel: '',
-            policyLink: 'https://www.rssi.in/disclaimer'
-        });
-    </script>
-
-</head>
-
-<body>
-    <?php include 'header.php'; ?>
-    <section id="main-content">
-        <section class="wrapper main-wrapper row">
-            <div class="col-md-12">
-                <?php if (@$newpass != @$oldpass) { ?>
-
-                    <div class="alert alert-danger alert-dismissible" role="alert" style="text-align: -webkit-center;">
-                        <a href="#" class="close" data-dismiss="alert" aria-label="close">&times;</a>
-                        <span class="blink_me"><i class="bi bi-exclamation-triangle"></i></span>&nbsp;&nbsp;<span>ERROR: New password does't match the confirm password.</span>
+<div class="sp-title mb-3">
+    <h1><?php echo $forced ? 'Set your own password' : 'Change password'; ?></h1>
+    <p><?php echo $forced ? 'For your safety, please replace the password you were given with one only you know.' : 'Choose a new password for your account.'; ?></p>
+</div>
+<div class="row">
+    <div class="col-lg-6">
+        <div class="card">
+            <div class="card-body pt-4">
+                <?php if ($done): ?>
+                    <div class="sp-note ok mb-3"><i class="bi bi-check-circle-fill ic"></i>
+                        <div><h3>Password changed</h3><p>Use your new password next time you sign in.</p></div>
                     </div>
-                <?php }
-                if (@$cmdtuples == 1) { ?>
-
-                    <div class="alert alert-success alert-dismissible" role="alert" style="text-align: -webkit-center;">
-                        <a href="#" class="close" data-dismiss="alert" aria-label="close">&times;</a>
-                        <span><i class="bi bi-check2-circle" style="font-size: medium;"></i></span>&nbsp;&nbsp;<span>Your password has been changed successfully.</span>
+                <?php elseif ($error): ?>
+                    <div class="alert alert-danger small py-2"><i class="bi bi-exclamation-circle"></i> <?php echo sp_e($error); ?></div>
+                <?php endif; ?>
+                <form method="post" class="row g-3" id="pwForm" autocomplete="off">
+                    <div class="col-12">
+                        <label class="form-label fw-semibold" for="currentpass"><?php echo $forced ? 'Password you were given' : 'Current password'; ?></label>
+                        <input type="password" class="form-control" id="currentpass" name="currentpass" autocomplete="current-password" required>
                     </div>
-                <?php }
-                if (@$login_failed_dialog) { ?>
-                    <div class="alert alert-danger alert-dismissible" role="alert" style="text-align: -webkit-center;">
-                        <a href="#" class="close" data-dismiss="alert" aria-label="close">&times;</a>
-                        <span class="blink_me"><i class="bi bi-exclamation-triangle"></i></span>&nbsp;&nbsp;<span>ERROR: The current password you entered is incorrect.</span>
+                    <div class="col-12">
+                        <label class="form-label fw-semibold" for="newpass">New password</label>
+                        <input type="password" class="form-control pw" id="newpass" name="newpass" autocomplete="new-password" minlength="8" required>
+                        <div class="form-text">At least 8 characters, with letters and a number.</div>
                     </div>
-
-                <?php } ?>
-                <div class="col" style="display: inline-block; width:100%; text-align:right">
-                Last password updated on: <?php echo @date("d/m/Y g:i a", strtotime($password_updated_on)) ?>
-                </div>
-                
-                    <div class="col-md-4 col-md-offset-4">
-                        <div class="login-panel panel panel-default" style="margin-top: unset;">
-                            <div class="panel-heading">
-                                <b>Reset password</b>
-                            </div>
-                            <div class="panel-body">
-                                <form role="form" method="post" name="login" action="resetpassword.php">
-                                    <fieldset>
-                                        <div class="form-group">
-                                            <input class="form-control" placeholder="Current password" name="currentpass" id="currentpass" type="password" required>
-                                        </div>
-                                        <div class="form-group">
-                                            <input class="form-control" placeholder="New password" name="newpass" id="newpass" type="password" required>
-                                            <label for="show-password" class="field__toggle" style="margin-top: 5px;font-weight: unset;">
-                                                <input type="checkbox" class="checkbox" id="show-password" class="field__toggle-input" style="display: inline-block;" />&nbsp;Show password
-                                            </label>
-                                        </div>
-                                        <div class="form-group">
-                                            <input class="form-control" placeholder="Confirm password" name="oldpass" id="oldpass" type="password" required>
-                                        </div>
-                                        <input style="font-family:'Google Sans'; float: right;" class="btn btn-primary btn-block" type="submit" value="Update" name="login">
-
-                                    </fieldset>
-                                </form>
-                            </div>
-                        </div>
+                    <div class="col-12">
+                        <label class="form-label fw-semibold" for="confirmpass">New password again</label>
+                        <input type="password" class="form-control pw" id="confirmpass" name="confirmpass" autocomplete="new-password" minlength="8" required>
                     </div>
-                </section>
+                    <div class="col-12">
+                        <div class="form-check"><input class="form-check-input" type="checkbox" id="showpw"><label class="form-check-label" for="showpw">Show passwords</label></div>
+                    </div>
+                    <div class="col-12 d-flex gap-2">
+                        <button class="btn btn-primary" type="submit"><i class="bi bi-check2"></i> <?php echo $forced ? 'Save and continue' : 'Change password'; ?></button>
+                        <?php if ($forced): ?><a class="btn btn-outline-secondary" href="logout.php">Sign out</a><?php endif; ?>
+                    </div>
+                </form>
             </div>
-            <div class="col-md-12">
-                <div class="clearfix"></div>
-        </section>
-    </section>
-
-    <script>
-        if (window.history.replaceState) {
-            window.history.replaceState(null, null, window.location.href);
-        }
-        var password = document.querySelector("#newpass");
-        var toggle = document.querySelector("#show-password");
-        // I'm using the "(click)" event to make this works cross-browser.
-        toggle.addEventListener("click", handleToggleClick, false);
-        // I handle the toggle click, changing the TYPE of password input.
-        function handleToggleClick(event) {
-
-            if (this.checked) {
-
-                console.warn("Change input 'type' to: text");
-                password.type = "text";
-
-            } else {
-
-                console.warn("Change input 'type' to: password");
-                password.type = "password";
-
-            }
-
-        }
-    </script>
-
-    <script src="https://cdn.jsdelivr.net/gh/manucaralmo/GlowCookies@3.0.1/src/glowCookies.min.js"></script>
-    <!-- Glow Cookies v3.0.1 -->
-    <script>
-        glowCookies.start('en', {
-            analytics: 'G-S25QWTFJ2S',
-            //facebookPixel: '',
-            policyLink: 'https://www.rssi.in/disclaimer'
-        });
-    </script>
-    <style>
-        .checkbox {
-            padding: 0;
-            margin: 0;
-            vertical-align: bottom;
-            position: relative;
-            top: 0px;
-            overflow: hidden;
-        }
-
-        .x-btn:focus,
-        .button:focus,
-        [type="submit"]:focus {
-            outline: none;
-        }
-    </style>
-</body>
-
-</html>
+        </div>
+    </div>
+</div>
+<?php
+sp_footer('<script>document.getElementById("showpw").addEventListener("change", function () { document.querySelectorAll("#pwForm input[type=password], #pwForm input.pw, #currentpass").forEach(i => i.type = this.checked ? "text" : "password"); });
+const c = document.getElementById("confirmpass"), n = document.getElementById("newpass");
+const chk = () => c.setCustomValidity(c.value && c.value !== n.value ? "The two passwords do not match." : ""); c.addEventListener("input", chk); n.addEventListener("input", chk);</script>');

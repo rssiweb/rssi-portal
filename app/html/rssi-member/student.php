@@ -383,6 +383,8 @@ $pct = fn($n) => $totalStudents > 0 ? round($n / $totalStudents * 100) : 0;
           <?php endif; ?>
           <?php if ($canExport): ?><button type="button" id="export" class="btn btn-light btn-sm" data-bs-toggle="modal" data-bs-target="#studentExportModal" title="Export students (choose the fields)"><i class="bi bi-download"></i> Export</button><?php endif; ?>
           <?php if ($isManager): ?><a href="sps.php" class="btn btn-light btn-sm" title="Sync class and plan with active plan"><i class="bi bi-arrow-repeat"></i> Sync with active plan</a><?php endif; ?>
+          <?php require_once __DIR__ . '/../../util/student_portal.php';
+          if (srl_can_create($con, (string)$associatenumber, $role ?? null, $filterstatus ?? null)): ?><a href="student_password_links.php" class="btn btn-light btn-sm" title="Create a link for a student to set a new password"><i class="bi bi-key"></i> Password links</a><?php endif; ?>
         </div>
       </div>
 

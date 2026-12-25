@@ -10,30 +10,27 @@ if (!isLoggedIn("aid")) {
     exit;
 }
 validation();
-?>
-<?php
-/* =====================================================================
- * BULK UPDATE: change the same field(s) on many exams at once.
- * ===================================================================== */
+
+$h = fn($s) => htmlspecialchars((string) $s, ENT_QUOTES, 'UTF-8');
+
 function examFlash($type, $msg)
 {
     $_SESSION['exam_flash'] = ['type' => $type, 'msg' => $msg];
-    header("Location: " . $_SERVER['REQUEST_URI']);
+    header("Location: " . strtok($_SERVER['REQUEST_URI'], '#'));
     exit;
 }
 
+/* =====================================================================
+ * BULK UPDATE: change the same field(s) on many exams at once.
+ * ===================================================================== */
 if ($_SERVER["REQUEST_METHOD"] === "POST" && isset($_POST['bulk_update'])) {
     $ids = [];
-    foreach ((array)($_POST['exam_ids'] ?? []) as $v) {
-        $v = (int)$v;
-        if ($v > 0) {
-            $ids[$v] = $v;
-        }
+    foreach ((array) ($_POST['exam_ids'] ?? []) as $v) {
+        $v = (int) $v;
+        if ($v > 0) $ids[$v] = $v;
     }
     $ids = array_values($ids);
-    if (!$ids) {
-        examFlash('danger', 'No exams were selected.');
-    }
+    if (!$ids) examFlash('danger', 'No exams were selected.');
 
     $sets = [];
     $params = [];
@@ -41,15 +38,11 @@ if ($_SERVER["REQUEST_METHOD"] === "POST" && isset($_POST['bulk_update'])) {
 
     $masterId = $_POST['bulk_exam_master_id'] ?? '';
     if ($masterId !== '') {
-        $masterId = (int)$masterId;
+        $masterId = (int) $masterId;
         $q = pg_query_params($con, "SELECT is_active FROM test_exam_master WHERE id = $1", [$masterId]);
         $r = $q ? pg_fetch_assoc($q) : false;
-        if (!$r) {
-            examFlash('danger', 'The selected exam master does not exist.');
-        }
-        if ($r['is_active'] !== 't') {
-            examFlash('danger', 'The selected exam master is inactive. Please choose an active one.');
-        }
+        if (!$r) examFlash('danger', 'The selected exam master does not exist.');
+        if ($r['is_active'] !== 't') examFlash('danger', 'The selected exam master is inactive. Please choose an active one.');
         $params[] = $masterId;
         $sets[] = 'exam_master_id = $' . count($params);
         $labels[] = 'exam master';
@@ -78,394 +71,267 @@ if ($_SERVER["REQUEST_METHOD"] === "POST" && isset($_POST['bulk_update'])) {
         }
     }
 
-    $dur = trim((string)($_POST['bulk_total_duration'] ?? ''));
+    $dur = trim((string) ($_POST['bulk_total_duration'] ?? ''));
     if ($dur !== '') {
-        $dur = (int)$dur;
-        if ($dur < 1) {
-            examFlash('danger', 'Total duration must be at least 1 minute.');
-        }
+        $dur = (int) $dur;
+        if ($dur < 1) examFlash('danger', 'Total duration must be at least 1 minute.');
         $params[] = $dur;
         $sets[] = 'total_duration = $' . count($params);
         $labels[] = 'duration';
     }
 
-    $clearMastery = isset($_POST['bulk_clear_mastery_score']) && $_POST['bulk_clear_mastery_score'] === '1';
-    $msRaw = trim((string)($_POST['bulk_mastery_score'] ?? ''));
+    $clearMastery = ($_POST['bulk_clear_mastery_score'] ?? '') === '1';
+    $msRaw = trim((string) ($_POST['bulk_mastery_score'] ?? ''));
     $bulkCert = $_POST['bulk_is_certification_course'] ?? '';
+    $idArr = '{' . implode(',', $ids) . '}';
 
-    if ($clearMastery && $bulkCert === '1') {
-        examFlash('danger', 'Mastery Score (%) is required for Certification Courses and cannot be cleared.');
-    }
-
+    if ($clearMastery && $bulkCert === '1') examFlash('danger', 'Mastery Score (%) is required for Certification Courses and cannot be cleared.');
     if ($clearMastery) {
         if ($bulkCert !== '0') {
-            $chk = pg_query_params(
-                $con,
-                "SELECT COUNT(*) FROM test_exams WHERE id = ANY($1::int[]) AND is_certification_course = TRUE",
-                ['{' . implode(',', $ids) . '}']
-            );
-            if ($chk && (int)pg_fetch_result($chk, 0, 0) > 0) {
-                examFlash('danger', 'Cannot clear Mastery Score (%) on selected Certification Course exam(s).');
-            }
+            $chk = pg_query_params($con, "SELECT COUNT(*) FROM test_exams WHERE id = ANY($1::int[]) AND is_certification_course = TRUE", [$idArr]);
+            if ($chk && (int) pg_fetch_result($chk, 0, 0) > 0) examFlash('danger', 'Cannot clear Mastery Score (%) on selected Certification Course exam(s).');
         }
         $sets[] = 'mastery_score = NULL';
         $labels[] = 'mastery score (cleared)';
     } elseif ($msRaw !== '') {
-        if (!is_numeric($msRaw) || (float)$msRaw < 0 || (float)$msRaw > 100) {
-            examFlash('danger', 'Mastery Score (%) must be between 0 and 100.');
-        }
-        $params[] = number_format((float)$msRaw, 2, '.', '');
+        if (!is_numeric($msRaw) || (float) $msRaw < 0 || (float) $msRaw > 100) examFlash('danger', 'Mastery Score (%) must be between 0 and 100.');
+        $params[] = number_format((float) $msRaw, 2, '.', '');
         $sets[] = 'mastery_score = $' . count($params);
         $labels[] = 'mastery score (%)';
     } elseif ($bulkCert === '1') {
-        $chk = pg_query_params(
-            $con,
-            "SELECT COUNT(*) FROM test_exams WHERE id = ANY($1::int[]) AND mastery_score IS NULL",
-            ['{' . implode(',', $ids) . '}']
-        );
-        if ($chk && (int)pg_fetch_result($chk, 0, 0) > 0) {
-            examFlash('danger', 'Please enter a Mastery Score (%) when marking selected exams as Certification Courses.');
-        }
+        $chk = pg_query_params($con, "SELECT COUNT(*) FROM test_exams WHERE id = ANY($1::int[]) AND mastery_score IS NULL", [$idArr]);
+        if ($chk && (int) pg_fetch_result($chk, 0, 0) > 0) examFlash('danger', 'Please enter a Mastery Score (%) when marking selected exams as Certification Courses.');
     }
 
-    $postedLangs = array_filter((array)($_POST['bulk_language'] ?? []), 'strlen');
+    $postedLangs = array_filter((array) ($_POST['bulk_language'] ?? []), 'strlen');
     if ($postedLangs) {
         $allowed = [];
         $lr = pg_query($con, "SELECT DISTINCT q_language FROM test_questions WHERE q_language IS NOT NULL");
-        while ($lr && ($lrow = pg_fetch_assoc($lr))) {
-            $allowed[] = $lrow['q_language'];
-        }
+        while ($lr && ($lrow = pg_fetch_assoc($lr))) $allowed[] = $lrow['q_language'];
         $langs = array_values(array_intersect($postedLangs, $allowed));
-        if (!$langs) {
-            examFlash('danger', 'Invalid language selected.');
-        }
+        if (!$langs) examFlash('danger', 'Invalid language selected.');
         $params[] = implode(',', $langs);
         $sets[] = 'language = $' . count($params);
         $labels[] = 'language';
     }
 
-    if (!$sets) {
-        examFlash('warning', 'Nothing to update. Please change at least one field.');
+    if (!$sets) examFlash('warning', 'Nothing to update. Please change at least one field.');
+
+    $params[] = $idArr;
+    $res = pg_query_params($con, "UPDATE test_exams SET " . implode(', ', $sets) . " WHERE id = ANY($" . count($params) . "::int[])", $params);
+    if (!$res) examFlash('danger', 'Bulk update failed: ' . pg_last_error($con));
+    examFlash('success', pg_affected_rows($res) . ' exam(s) updated (' . implode(', ', $labels) . ').');
+}
+
+/* =====================================================================
+ * DELETE one exam
+ * ===================================================================== */
+if ($_SERVER["REQUEST_METHOD"] === "POST" && isset($_POST['delete_exam'])) {
+    $examId = (int) ($_POST['exam_id'] ?? 0);
+    $used = pg_query_params($con, "SELECT COUNT(*) FROM test_user_exams WHERE exam_id = $1", [$examId]);
+    $n = $used ? (int) pg_fetch_result($used, 0, 0) : 0;
+    if ($n > 0) examFlash('danger', "This exam has $n attempt(s) by candidates, so it cannot be deleted. Make it inactive instead.");
+    pg_query($con, 'BEGIN');
+    pg_query_params($con, "DELETE FROM test_exam_categories WHERE exam_id = $1", [$examId]);
+    $ok = pg_query_params($con, "DELETE FROM test_exams WHERE id = $1", [$examId]);
+    pg_query($con, $ok ? 'COMMIT' : 'ROLLBACK');
+    examFlash($ok ? 'success' : 'danger', $ok ? 'Exam deleted.' : 'Could not delete the exam.');
+}
+
+/* =====================================================================
+ * ADD / EDIT one exam
+ * ===================================================================== */
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['save_exam'])) {
+    $id = isset($_POST['id']) && $_POST['id'] !== '' ? (int) $_POST['id'] : null;
+    $name = trim((string) ($_POST['name'] ?? ''));
+    $courseId = trim((string) ($_POST['courseId'] ?? ''));
+    $total_questions = (int) ($_POST['total_questions'] ?? 0);
+    $total_duration = (int) ($_POST['total_duration'] ?? 0);
+    $categories = array_values(array_unique(array_map('intval', (array) ($_POST['categories'] ?? []))));
+    $question_counts = (array) ($_POST['question_count'] ?? []);
+    $status = ($_POST['status'] ?? '') === 'true' ? 'true' : 'false';
+    $examMasterId = (int) ($_POST['exam_master_id'] ?? 0);
+
+    if ($name === '') examFlash('danger', 'Please enter the exam name.');
+    if ($total_questions < 1 || $total_duration < 1) examFlash('danger', 'Total questions and duration must be at least 1.');
+    if (!$categories) examFlash('danger', 'Choose at least one category.');
+
+    $masterQuery = pg_query_params($con, "SELECT is_active FROM test_exam_master WHERE id = $1", [$examMasterId]);
+    $masterRow = $masterQuery ? pg_fetch_assoc($masterQuery) : false;
+    if (!$examMasterId || !$masterRow) examFlash('danger', 'Please select a valid exam master.');
+    if ($masterRow['is_active'] !== 't') {
+        $allowed = false;
+        if ($id) {
+            $curQuery = pg_query_params($con, "SELECT exam_master_id FROM test_exams WHERE id = $1", [$id]);
+            $current = $curQuery ? pg_fetch_result($curQuery, 0, 0) : null;
+            $allowed = ($current !== null && (int) $current === $examMasterId);
+        }
+        if (!$allowed) examFlash('danger', 'The selected exam master is inactive. Please choose an active one.');
     }
 
-    $params[] = '{' . implode(',', $ids) . '}';
-    $sql = "UPDATE test_exams SET " . implode(', ', $sets) . " WHERE id = ANY($" . count($params) . "::int[])";
-    $res = pg_query_params($con, $sql, $params);
-    if (!$res) {
-        examFlash('danger', 'Bulk update failed: ' . pg_last_error($con));
+    $sum = 0;
+    foreach ($categories as $cid) $sum += max(0, (int) ($question_counts[$cid] ?? 0));
+    if ($sum !== $total_questions) examFlash('danger', "The questions per category add up to $sum, but the exam has $total_questions questions.");
+
+    $languageString = implode(',', array_filter(array_map('trim', (array) ($_POST['language'] ?? [])), 'strlen'));
+    if ($languageString === '') examFlash('danger', 'Choose at least one language.');
+
+    $flag = fn($k) => ($_POST[$k] ?? '') === '1' ? 'true' : 'false';
+    $show_answer = $flag('show_answer');
+    $is_restricted = $flag('is_restricted');
+    $is_paid = $flag('is_paid');
+    $section_wise = $flag('section_wise');
+    $is_certification_course = $flag('is_certification_course');
+
+    $masteryRaw = trim((string) ($_POST['mastery_score'] ?? ''));
+    if ($masteryRaw === '') {
+        if ($is_certification_course === 'true') examFlash('danger', 'Mastery Score (%) is required when Certification Course is on.');
+        $mastery_score = null;
+    } else {
+        if (!is_numeric($masteryRaw) || (float) $masteryRaw < 0 || (float) $masteryRaw > 100) examFlash('danger', 'Mastery Score (%) must be between 0 and 100.');
+        $mastery_score = number_format((float) $masteryRaw, 2, '.', '');
     }
-    examFlash('success', pg_affected_rows($res) . ' exam(s) updated (' . implode(', ', $labels) . ').');
+
+    pg_query($con, 'BEGIN');
+    $ok = true;
+    if ($id) {
+        $ok = (bool) pg_query_params($con, "
+            UPDATE test_exams
+            SET name = $1, total_questions = $2, total_duration = $3, is_active = $4,
+                language = $5, show_answer = $6, is_restricted = $7, is_paid = $8,
+                course_id = $10, exam_master_id = $11, section_wise = $12,
+                mastery_score = $13, is_certification_course = $14, created_at = CURRENT_TIMESTAMP
+            WHERE id = $9", [$name, $total_questions, $total_duration, $status, $languageString, $show_answer, $is_restricted, $is_paid, $id, $courseId, $examMasterId, $section_wise, $mastery_score, $is_certification_course]);
+        $ok = $ok && pg_query_params($con, "DELETE FROM test_exam_categories WHERE exam_id = $1", [$id]);
+    } else {
+        $res = pg_query_params($con, "
+            INSERT INTO test_exams (name, total_questions, total_duration, is_active, language, show_answer, is_restricted, is_paid,
+                                    created_at, course_id, exam_master_id, section_wise, mastery_score, is_certification_course)
+            VALUES ($1,$2,$3,$4,$5,$6,$7,$8, CURRENT_TIMESTAMP, $9,$10,$11,$12,$13) RETURNING id",
+            [$name, $total_questions, $total_duration, $status, $languageString, $show_answer, $is_restricted, $is_paid, $courseId, $examMasterId, $section_wise, $mastery_score, $is_certification_course]);
+        $ok = (bool) $res;
+        $id = $res ? (int) pg_fetch_result($res, 0, 0) : null;
+    }
+    foreach ($categories as $cid) {
+        if (!$ok) break;
+        $ok = (bool) pg_query_params($con, "INSERT INTO test_exam_categories (exam_id, category_id, question_count) VALUES ($1, $2, $3)", [$id, $cid, max(0, (int) ($question_counts[$cid] ?? 0))]);
+    }
+    if (!$ok) {
+        $err = pg_last_error($con);
+        pg_query($con, 'ROLLBACK');
+        examFlash('danger', 'Could not save the exam. Nothing was changed. ' . $err);
+    }
+    pg_query($con, 'COMMIT');
+    examFlash('success', '"' . $name . '" saved.');
 }
 
 $flash = $_SESSION['exam_flash'] ?? null;
 unset($_SESSION['exam_flash']);
-?>
-<?php
-$query = "
-    SELECT te.id AS exam_id, te.name AS exam_name, te.total_questions, te.total_duration, te.is_active, te.created_at, te.language,
+
+/* =====================================================================
+ * Data for the page
+ * ===================================================================== */
+$result = pg_query($con, "
+    SELECT te.id, te.name, te.total_questions, te.total_duration, te.is_active, te.created_at, te.language,
            te.show_answer, te.is_restricted, te.is_paid, te.section_wise, te.mastery_score, te.is_certification_course, te.course_id,
-           tem.id AS exam_master_id, tem.exam_name AS master_name,
-           teg.id AS group_id, teg.group_name,
-           STRING_AGG(tc.name, ', ') AS categories,
-           STRING_AGG(tc.id::text, ', ') AS category_ids,
-           STRING_AGG(tec.question_count::text, ', ') AS question_counts
+           tem.id AS master_id, tem.exam_name AS master_name, teg.id AS group_id, teg.group_name,
+           COALESCE(json_agg(json_build_object('id', tc.id, 'name', tc.name, 'n', tec.question_count) ORDER BY tc.name) FILTER (WHERE tc.id IS NOT NULL), '[]') AS cats,
+           (SELECT COUNT(*) FROM test_user_exams ue WHERE ue.exam_id = te.id) AS attempts
     FROM test_exams te
     LEFT JOIN test_exam_master tem ON te.exam_master_id = tem.id
     LEFT JOIN test_exam_groups teg ON tem.group_id = teg.id
     LEFT JOIN test_exam_categories tec ON te.id = tec.exam_id
     LEFT JOIN test_categories tc ON tec.category_id = tc.id
     GROUP BY te.id, tem.id, teg.id
-    ORDER BY te.created_at DESC;
-";
-$result = pg_query($con, $query);
-if (!$result) {
-    die("Error in query: " . pg_last_error($con));
-}
+    ORDER BY te.created_at DESC NULLS LAST");
+if (!$result) die("Error in query: " . $h(pg_last_error($con)));
 
-$categoriesQuery = "SELECT id, name FROM test_categories WHERE is_active=true ORDER BY name";
-$categoriesResult = pg_query($con, $categoriesQuery);
-if (!$categoriesResult) {
-    die("Error in categories query: " . pg_last_error($con));
+$t = fn($v) => $v === 't';
+$exams = [];
+while ($r = pg_fetch_assoc($result)) {
+    $ms = ($r['mastery_score'] !== null && $r['mastery_score'] !== '') ? rtrim(rtrim(number_format((float) $r['mastery_score'], 2, '.', ''), '0'), '.') : '';
+    $exams[] = [
+        'id' => (int) $r['id'], 'name' => $r['name'], 'course' => (string) $r['course_id'],
+        'tq' => (int) $r['total_questions'], 'dur' => (int) $r['total_duration'],
+        'active' => $t($r['is_active']), 'paid' => $t($r['is_paid']), 'restricted' => $t($r['is_restricted']),
+        'answers' => $t($r['show_answer']), 'section' => $t($r['section_wise']), 'cert' => $t($r['is_certification_course']),
+        'mastery' => $ms, 'lang' => array_values(array_filter(array_map('trim', explode(',', (string) $r['language'])), 'strlen')),
+        'group_id' => $r['group_id'] ? (int) $r['group_id'] : null, 'group' => (string) $r['group_name'],
+        'master_id' => $r['master_id'] ? (int) $r['master_id'] : null, 'master' => (string) $r['master_name'],
+        'cats' => json_decode($r['cats'], true) ?: [],
+        'attempts' => (int) $r['attempts'],
+        'saved' => $r['created_at'] ? date('d M Y, g:i a', strtotime($r['created_at'])) : '',
+        'saved_ts' => $r['created_at'] ? strtotime($r['created_at']) : 0,
+    ];
 }
 
 $categoryList = [];
-$catListResult = pg_query($con, $categoriesQuery);
-while ($catListResult && ($c = pg_fetch_assoc($catListResult))) {
-    $categoryList[] = ['id' => (int)$c['id'], 'name' => $c['name']];
-}
+$cr = pg_query($con, "SELECT c.id, c.name, COUNT(q.id) FILTER (WHERE q.is_active) AS n
+                      FROM test_categories c LEFT JOIN test_questions q ON q.category_id = c.id
+                      WHERE c.is_active = true GROUP BY c.id ORDER BY c.name");
+while ($cr && ($c = pg_fetch_assoc($cr))) $categoryList[] = ['id' => (int) $c['id'], 'name' => $c['name'], 'n' => (int) $c['n']];
 
 $languageList = [];
-$langListResult = pg_query($con, "SELECT DISTINCT q_language FROM test_questions WHERE q_language IS NOT NULL ORDER BY q_language");
-while ($langListResult && ($l = pg_fetch_assoc($langListResult))) {
-    $languageList[] = $l['q_language'];
-}
+$lr = pg_query($con, "SELECT DISTINCT q_language FROM test_questions WHERE q_language IS NOT NULL AND q_language <> '' ORDER BY q_language");
+while ($lr && ($l = pg_fetch_assoc($lr))) $languageList[] = $l['q_language'];
 
-$groupsResult = pg_query($con, "SELECT id, group_name, is_active FROM test_exam_groups ORDER BY group_name");
-if (!$groupsResult) {
-    die("Error in exam groups query: " . pg_last_error($con));
-}
 $examGroups = [];
-while ($g = pg_fetch_assoc($groupsResult)) {
-    $examGroups[] = [
-        'id'        => (int)$g['id'],
-        'name'      => $g['group_name'],
-        'is_active' => ($g['is_active'] === 't'),
-    ];
-}
+$gr = pg_query($con, "SELECT id, group_name, is_active FROM test_exam_groups ORDER BY group_name");
+while ($gr && ($g = pg_fetch_assoc($gr))) $examGroups[] = ['id' => (int) $g['id'], 'name' => $g['group_name'], 'is_active' => $g['is_active'] === 't'];
 
-$mastersResult = pg_query($con, "SELECT id, group_id, exam_name, is_active FROM test_exam_master ORDER BY exam_name");
-if (!$mastersResult) {
-    die("Error in exam master query: " . pg_last_error($con));
-}
 $examMasters = [];
-while ($m = pg_fetch_assoc($mastersResult)) {
-    $examMasters[] = [
-        'id'        => (int)$m['id'],
-        'group_id'  => (int)$m['group_id'],
-        'name'      => $m['exam_name'],
-        'is_active' => ($m['is_active'] === 't'),
-    ];
-}
+$mr = pg_query($con, "SELECT id, group_id, exam_name, is_active FROM test_exam_master ORDER BY exam_name");
+while ($mr && ($m = pg_fetch_assoc($mr))) $examMasters[] = ['id' => (int) $m['id'], 'group_id' => (int) $m['group_id'], 'name' => $m['exam_name'], 'is_active' => $m['is_active'] === 't'];
 
-$languageQuery = "SELECT DISTINCT q_language FROM test_questions";
-$languageResult = pg_query($con, $languageQuery);
+$nActive = count(array_filter($exams, fn($e) => $e['active']));
+$nCert = count(array_filter($exams, fn($e) => $e['cert']));
+$nPaid = count(array_filter($exams, fn($e) => $e['paid']));
+$nNoMaster = count(array_filter($exams, fn($e) => !$e['master_id']));
+$J = JSON_HEX_TAG | JSON_HEX_AMP | JSON_UNESCAPED_UNICODE;
 ?>
-<?php
-if ($_SERVER["REQUEST_METHOD"] == "POST" && isset($_POST['delete_exam'])) {
-    $examId = $_POST['exam_id'];
-    $deleteQuery = "DELETE FROM test_exams WHERE id = $1";
-    if ($stmt = pg_prepare($con, "delete_exam", $deleteQuery)) {
-        $result = pg_execute($con, "delete_exam", [$examId]);
-        $message = $result ? 'Exam deleted successfully!' : 'Error deleting exam!';
-        echo "<script>alert('$message'); if (window.history.replaceState) {
-            window.history.replaceState(null, null, window.location.href);
-        }
-        window.location.reload();</script>";
-    }
-}
-?>
-<?php
-if ($_SERVER['REQUEST_METHOD'] === 'POST' && !isset($_POST['delete_exam']) && !isset($_POST['bulk_update'])) {
-    $id = isset($_POST['id']) ? intval($_POST['id']) : null;
-    $name = pg_escape_string($con, $_POST['name']);
-    @$courseId = pg_escape_string($con, $_POST['courseId']);
-    $total_questions = intval($_POST['total_questions']);
-    $total_duration = intval($_POST['total_duration']);
-    $categories = $_POST['categories'];
-    $question_counts = $_POST['question_count'];
-    $status = ($_POST['status'] === 'true') ? true : false;
-
-    $examMasterId = isset($_POST['exam_master_id']) ? intval($_POST['exam_master_id']) : 0;
-
-    $masterQuery = pg_query_params($con, "SELECT is_active FROM test_exam_master WHERE id = $1", [$examMasterId]);
-    $masterRow = $masterQuery ? pg_fetch_assoc($masterQuery) : false;
-    if (!$examMasterId || !$masterRow) {
-        die("Please select a valid exam master.");
-    }
-    if ($masterRow['is_active'] !== 't') {
-        $allowed = false;
-        if ($id) {
-            $curQuery = pg_query_params($con, "SELECT exam_master_id FROM test_exams WHERE id = $1", [$id]);
-            $current = $curQuery ? pg_fetch_result($curQuery, 0, 0) : null;
-            $allowed = ($current !== null && intval($current) === $examMasterId);
-        }
-        if (!$allowed) {
-            die("The selected exam master is inactive. Please choose an active one.");
-        }
-    }
-
-    $languages = isset($_POST['language']) ? $_POST['language'] : [];
-    $languageString = pg_escape_string($con, implode(',', $languages));
-
-    $show_answer = isset($_POST['show_answer']) && $_POST['show_answer'] == '1' ? 'true' : 'false';
-    $is_restricted = isset($_POST['is_restricted']) && $_POST['is_restricted'] == '1' ? 'true' : 'false';
-    $is_paid = isset($_POST['is_paid']) && $_POST['is_paid'] == '1' ? 'true' : 'false';
-    $section_wise = isset($_POST['section_wise']) && $_POST['section_wise'] == '1' ? 'true' : 'false';
-    $is_certification_course = isset($_POST['is_certification_course']) && $_POST['is_certification_course'] == '1' ? 'true' : 'false';
-
-    $masteryRaw = trim((string)($_POST['mastery_score'] ?? ''));
-    if ($masteryRaw === '') {
-        if ($is_certification_course === 'true') {
-            die("Mastery Score (%) is required when Certification Course is enabled.");
-        }
-        $mastery_score = null;
-    } else {
-        if (!is_numeric($masteryRaw) || (float)$masteryRaw < 0 || (float)$masteryRaw > 100) {
-            die("Mastery Score (%) must be a valid percentage between 0 and 100.");
-        }
-        $mastery_score = number_format((float)$masteryRaw, 2, '.', '');
-    }
-
-    if ($id) {
-        $updateExamQuery = "
-            UPDATE test_exams
-            SET name = $1, total_questions = $2, total_duration = $3, is_active = $4,
-                language = $5, show_answer = $6, is_restricted = $7, is_paid = $8,
-                course_id = $10, exam_master_id = $11, section_wise = $12,
-                mastery_score = $13, is_certification_course = $14, created_at = CURRENT_TIMESTAMP
-            WHERE id = $9
-        ";
-        $updateExamResult = pg_query_params($con, $updateExamQuery, [
-            $name,
-            $total_questions,
-            $total_duration,
-            $status,
-            $languageString,
-            $show_answer,
-            $is_restricted,
-            $is_paid,
-            $id,
-            $courseId,
-            $examMasterId,
-            $section_wise,
-            $mastery_score,
-            $is_certification_course
-        ]);
-        if (!$updateExamResult) {
-            die("Error updating exam: " . pg_last_error($con));
-        }
-        pg_query_params($con, "DELETE FROM test_exam_categories WHERE exam_id = $1", [$id]);
-    } else {
-        $insertExamQuery = "
-            INSERT INTO test_exams (
-                name, total_questions, total_duration, is_active, language,
-                show_answer, is_restricted, is_paid, created_at, course_id,
-                exam_master_id, section_wise, mastery_score, is_certification_course
-            )
-            VALUES ($1,$2,$3,$4,$5,$6,$7,$8, CURRENT_TIMESTAMP, $9,$10,$11,$12,$13)
-            RETURNING id
-        ";
-        $insertExamResult = pg_query_params($con, $insertExamQuery, [
-            $name,
-            $total_questions,
-            $total_duration,
-            $status,
-            $languageString,
-            $show_answer,
-            $is_restricted,
-            $is_paid,
-            $courseId,
-            $examMasterId,
-            $section_wise,
-            $mastery_score,
-            $is_certification_course
-        ]);
-        if (!$insertExamResult) {
-            die("Error inserting exam: " . pg_last_error($con));
-        }
-        $row = pg_fetch_assoc($insertExamResult);
-        $id = $row['id'];
-    }
-
-    foreach ($categories as $category_id) {
-        $question_count = isset($question_counts[$category_id]) ? intval($question_counts[$category_id]) : 0;
-        pg_query_params(
-            $con,
-            "INSERT INTO test_exam_categories (exam_id, category_id, question_count) VALUES ($1, $2, $3)",
-            [$id, $category_id, $question_count]
-        );
-    }
-
-    echo "<script>
-        alert('Exam updated successfully.');
-        if (window.history.replaceState) {
-            window.history.replaceState(null, null, window.location.href);
-        }
-        window.location.reload();
-    </script>";
-}
-?>
-
 <!DOCTYPE html>
 <html lang="en">
 
 <head>
-    <script async src="https://www.googletagmanager.com/gtag/js?id=AW-11316670180"></script>
-    <script>
-        window.dataLayer = window.dataLayer || [];
-
-        function gtag() {
-            dataLayer.push(arguments);
-        }
-        gtag('js', new Date());
-        gtag('config', 'AW-11316670180');
-    </script>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <?php include 'includes/meta.php' ?>
-
     <link href="../img/favicon.ico" rel="icon">
     <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.2.3/dist/css/bootstrap.min.css" rel="stylesheet" integrity="sha384-rbsA2VBKQhggwzxH7pPCaAqO46MgnOM80zW1RWuH61DGLwZJEdK2Kadq2F9CUG65" crossorigin="anonymous">
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css">
-    <link href="https://cdn.jsdelivr.net/npm/select2@4.1.0-rc.0/dist/css/select2.min.css" rel="stylesheet">
     <link href="../assets_new/css/style.css?v=1.1.0" rel="stylesheet">
-
-    <script src="https://cdn.jsdelivr.net/gh/manucaralmo/GlowCookies@3.0.1/src/glowCookies.min.js"></script>
-    <script>
-        glowCookies.start('en', {
-            analytics: 'G-S25QWTFJ2S',
-            policyLink: 'https://www.rssi.in/disclaimer'
-        });
-    </script>
-
-    <link rel="stylesheet" href="https://cdn.datatables.net/2.1.4/css/dataTables.bootstrap5.css">
-    <script src="https://code.jquery.com/jquery-3.7.1.min.js"></script>
-    <script src="https://cdn.datatables.net/2.1.4/js/dataTables.js"></script>
-    <script src="https://cdn.datatables.net/2.1.4/js/dataTables.bootstrap5.js"></script>
-    <script src="https://cdn.jsdelivr.net/npm/select2@4.1.0-rc.0/dist/js/select2.min.js"></script>
+    <link href="../assets_new/css/rssi-modern.css" rel="stylesheet">
     <style>
-        .form-switch .form-check-input {
-            width: 3em;
-            height: 1.5em;
-            margin-left: 10px;
-        }
-
-        .form-check.form-switch {
-            display: flex;
-            align-items: center;
-        }
-
-        .form-check-input {
-            margin-right: 0.5rem;
-        }
-
-        .filter-bar .form-label {
-            font-size: .8rem;
-            margin-bottom: .15rem;
-            color: #6c757d;
-        }
-
-        /* ---- Scrollable modals (Add/Edit + Bulk Update) ---- */
-        #examModal .modal-dialog-scrollable .modal-content>form,
-        #bulkModal .modal-dialog-scrollable .modal-content>form {
-            display: flex;
-            flex-direction: column;
-            max-height: calc(100vh - var(--bs-modal-margin) * 2);
-            overflow: hidden;
-        }
-
-        #examModal .modal-dialog-scrollable .modal-content>form>.modal-body,
-        #bulkModal .modal-dialog-scrollable .modal-content>form>.modal-body {
-            overflow-y: auto;
-            flex: 1 1 auto;
-            min-height: 0;
-        }
-
-        /* Force Select2 dropdown below the input inside the Add/Edit modal */
-        #examModal .select2-container--open .select2-dropdown--above {
-            top: auto !important;
-            bottom: auto !important;
-            margin-top: 2px;
-        }
-
-        #examModal .select2-results {
-            max-height: 220px;
-            overflow-y: auto;
-        }
+        .ex-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+        .ex-bar .form-select, .ex-bar .form-control { width: auto; min-width: 150px; }
+        .ex-bar .ex-q { flex: 1 1 220px; }
+        .ex-name b { font-weight: 600; }
+        .ex-name small, .ex-sub { display: block; color: var(--rm-sub); font-size: .8rem; }
+        .ex-tags { display: flex; flex-wrap: wrap; gap: 4px; }
+        .ex-tag { border: 1px solid var(--rm-line); border-radius: 999px; padding: 0 8px; font-size: .74rem; color: var(--rm-sub); background: #fff; white-space: nowrap; }
+        .ex-tag.on { border-color: #cfdcf8; background: var(--rm-brand-soft); color: var(--rm-brand); }
+        .ex-sec { font-size: .78rem; text-transform: uppercase; letter-spacing: .04em; color: var(--rm-sub); margin: 18px 0 8px; font-weight: 600; }
+        .ex-sec:first-child { margin-top: 0; }
+        .ex-cats { border: 1px solid var(--rm-line); border-radius: var(--rm-radius); max-height: 280px; overflow: auto; }
+        .ex-cat { display: flex; align-items: center; gap: 10px; padding: 6px 10px; border-top: 1px solid var(--rm-line); }
+        .ex-cat:first-child { border-top: 0; }
+        .ex-cat label { flex: 1; margin: 0; cursor: pointer; font-size: .9rem; }
+        .ex-cat label small { color: var(--rm-sub); }
+        .ex-cat input[type=number] { width: 86px; }
+        .ex-cat.on { background: var(--rm-brand-soft); }
+        .ex-sum { font-size: .85rem; }
+        .ex-switches { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 6px 16px; }
+        .ex-switches .form-check { margin: 0; }
+        .ex-switches small { display: block; color: var(--rm-sub); }
+        .ex-langs { display: flex; flex-wrap: wrap; gap: 6px; }
+        .ex-langs label { border: 1px solid var(--rm-line); border-radius: 20px; padding: 3px 12px; cursor: pointer; margin: 0; font-size: .88rem; }
+        .ex-langs input { display: none; }
+        .ex-langs label:has(input:checked) { border-color: var(--rm-brand); background: var(--rm-brand-soft); color: var(--rm-brand); font-weight: 600; }
+        #moreFilters .form-select { min-width: 140px; }
     </style>
 </head>
 
-<body>
+<body class="rm">
     <?php include 'includes/header.php'; ?>
     <?php include 'inactive_session_expire_check.php'; ?>
 
@@ -475,1124 +341,435 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && !isset($_POST['delete_exam']) && !i
             <?php echo generateDynamicBreadcrumb(); ?>
         </div>
 
-        <section class="section dashboard">
-            <div class="row">
-                <div class="col-12">
-                    <div class="card">
-                        <div class="card-body">
-                            <br>
-                            <div class="my-5">
+        <section class="section">
+            <?php if ($flash): ?>
+                <div class="alert alert-<?php echo $h($flash['type']); ?> alert-dismissible"><?php echo $h($flash['msg']); ?><button type="button" class="btn-close" data-bs-dismiss="alert"></button></div>
+            <?php endif; ?>
 
-                                <?php if ($flash) : ?>
-                                    <div class="alert alert-<?= htmlspecialchars($flash['type']) ?> alert-dismissible fade show" role="alert">
-                                        <?= htmlspecialchars($flash['msg']) ?>
-                                        <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button>
-                                    </div>
-                                <?php endif; ?>
+            <div class="rm-stats">
+                <div class="rm-stat"><i class="bi bi-journal-check"></i><div class="k">Exams</div><div class="v"><?php echo count($exams); ?></div><div class="n"><?php echo $nActive; ?> active · <?php echo count($exams) - $nActive; ?> inactive</div></div>
+                <div class="rm-stat"><i class="bi bi-award"></i><div class="k">Certification courses</div><div class="v"><?php echo $nCert; ?></div><div class="n">Give a certificate at the mastery score</div></div>
+                <div class="rm-stat"><i class="bi bi-currency-rupee"></i><div class="k">Paid</div><div class="v"><?php echo $nPaid; ?></div><div class="n"><?php echo count($exams) - $nPaid; ?> free</div></div>
+                <div class="rm-stat"><i class="bi bi-diagram-3"></i><div class="k">No exam master</div><div class="v"><?php echo $nNoMaster; ?></div><div class="n"><a href="exam_groups_masters.php">Groups &amp; masters</a></div></div>
+            </div>
 
-                                <!-- Filters -->
-                                <div class="card card-body bg-light mb-3 filter-bar">
-                                    <div class="row g-2">
-                                        <div class="col-6 col-md-3">
-                                            <label class="form-label" for="fGroup">Exam Group</label>
-                                            <select id="fGroup" class="form-select form-select-sm"></select>
-                                        </div>
-                                        <div class="col-6 col-md-3">
-                                            <label class="form-label" for="fMaster">Exam Master</label>
-                                            <select id="fMaster" class="form-select form-select-sm"></select>
-                                        </div>
-                                        <div class="col-6 col-md-3">
-                                            <label class="form-label" for="fCategory">Category</label>
-                                            <select id="fCategory" class="form-select form-select-sm"></select>
-                                        </div>
-                                        <div class="col-6 col-md-3">
-                                            <label class="form-label" for="fLanguage">Language</label>
-                                            <select id="fLanguage" class="form-select form-select-sm"></select>
-                                        </div>
-                                        <div class="col-6 col-md-3">
-                                            <label class="form-label" for="fStatus">Status</label>
-                                            <select id="fStatus" class="form-select form-select-sm">
-                                                <option value="">All</option>
-                                                <option value="true">Active</option>
-                                                <option value="false">Inactive</option>
-                                            </select>
-                                        </div>
-                                        <div class="col-6 col-md-3">
-                                            <label class="form-label" for="fPaid">Paid</label>
-                                            <select id="fPaid" class="form-select form-select-sm">
-                                                <option value="">All</option>
-                                                <option value="true">Paid</option>
-                                                <option value="false">Free</option>
-                                            </select>
-                                        </div>
-                                        <div class="col-6 col-md-3">
-                                            <label class="form-label" for="fRestricted">Restricted</label>
-                                            <select id="fRestricted" class="form-select form-select-sm">
-                                                <option value="">All</option>
-                                                <option value="true">Yes</option>
-                                                <option value="false">No</option>
-                                            </select>
-                                        </div>
-                                        <div class="col-6 col-md-3">
-                                            <label class="form-label" for="fShowAnswer">Show answers</label>
-                                            <select id="fShowAnswer" class="form-select form-select-sm">
-                                                <option value="">All</option>
-                                                <option value="true">Yes</option>
-                                                <option value="false">No</option>
-                                            </select>
-                                        </div>
-                                        <div class="col-6 col-md-3">
-                                            <label class="form-label" for="fSectionWise">Section-wise</label>
-                                            <select id="fSectionWise" class="form-select form-select-sm">
-                                                <option value="">All</option>
-                                                <option value="true">Yes</option>
-                                                <option value="false">No</option>
-                                            </select>
-                                        </div>
-                                        <div class="col-6 col-md-3">
-                                            <label class="form-label" for="fCertification">Certification Course</label>
-                                            <select id="fCertification" class="form-select form-select-sm">
-                                                <option value="">All</option>
-                                                <option value="true">Yes</option>
-                                                <option value="false">No</option>
-                                            </select>
-                                        </div>
-                                    </div>
-                                    <div class="text-end mt-2">
-                                        <button type="button" class="btn btn-outline-secondary btn-sm" id="clearFiltersBtn">Clear filters</button>
-                                    </div>
-                                </div>
-
-                                <!-- Toolbar -->
-                                <div class="d-flex flex-wrap gap-2 justify-content-between align-items-center mb-3">
-                                    <div class="d-flex flex-wrap gap-2 align-items-center">
-                                        <span class="badge bg-secondary" id="selectedBadge">0 selected</span>
-                                        <button type="button" class="btn btn-outline-primary btn-sm" id="bulkUpdateBtn" disabled>
-                                            <i class="bi bi-pencil-square"></i> Bulk Update
-                                        </button>
-                                        <button type="button" class="btn btn-link btn-sm" id="clearSelectionBtn" style="display:none;">Clear selection</button>
-                                    </div>
-                                    <div class="d-flex flex-wrap gap-2">
-                                        <div class="dropdown">
-                                            <button class="btn btn-outline-success dropdown-toggle" type="button" data-bs-toggle="dropdown" aria-expanded="false">
-                                                <i class="bi bi-download"></i> Export
-                                            </button>
-                                            <ul class="dropdown-menu dropdown-menu-end">
-                                                <li><a class="dropdown-item" href="#" id="exportFilteredBtn">CSV - all rows matching filters</a></li>
-                                                <li><a class="dropdown-item" href="#" id="exportSelectedBtn">CSV - selected rows only</a></li>
-                                            </ul>
-                                        </div>
-                                        <button class="btn btn-success" data-bs-toggle="modal" data-bs-target="#examModal" id="addExamBtn">Add New Exam</button>
-                                    </div>
-                                </div>
-
-                                <!-- Exam Table -->
-                                <div class="table-responsive">
-                                    <table class="table" id="table-id">
-                                        <thead>
-                                            <tr>
-                                                <th><input type="checkbox" class="form-check-input" id="selectAll" title="Select all rows matching the filters"></th>
-                                                <th>ID</th>
-                                                <th>Course ID</th>
-                                                <th>Group</th>
-                                                <th>Exam Master</th>
-                                                <th>Name</th>
-                                                <th>Total Questions</th>
-                                                <th>Categories</th>
-                                                <th>Total Duration (min)</th>
-                                                <th>Status</th>
-                                                <th>language</th>
-                                                <th>Show Ans.</th>
-                                                <th>Res.</th>
-                                                <th>Paid</th>
-                                                <th>Section-wise</th>
-                                                <th>Mastery Score (%)</th>
-                                                <th>Certification</th>
-                                                <th>Created At</th>
-                                                <th>Actions</th>
-                                            </tr>
-                                        </thead>
-                                        <tbody>
-                                            <?php while ($row = pg_fetch_assoc($result)):
-                                                $msDisplay = ($row['mastery_score'] !== null && $row['mastery_score'] !== '')
-                                                    ? rtrim(rtrim(number_format((float)$row['mastery_score'], 2, '.', ''), '0'), '.')
-                                                    : '';
-                                            ?>
-                                                <tr data-group-id="<?= htmlspecialchars($row['group_id'] ?? '') ?>"
-                                                    data-master-id="<?= htmlspecialchars($row['exam_master_id'] ?? '') ?>"
-                                                    data-category-ids="<?= htmlspecialchars($row['category_ids'] ?? '') ?>"
-                                                    data-languages="<?= htmlspecialchars($row['language'] ?? '') ?>"
-                                                    data-status="<?= $row['is_active'] === 't' ? 'true' : 'false' ?>"
-                                                    data-paid="<?= $row['is_paid'] === 't' ? 'true' : 'false' ?>"
-                                                    data-restricted="<?= $row['is_restricted'] === 't' ? 'true' : 'false' ?>"
-                                                    data-show-answer-flag="<?= $row['show_answer'] === 't' ? 'true' : 'false' ?>"
-                                                    data-section-wise="<?= $row['section_wise'] === 't' ? 'true' : 'false' ?>"
-                                                    data-certification="<?= $row['is_certification_course'] === 't' ? 'true' : 'false' ?>">
-                                                    <td><input type="checkbox" class="form-check-input row-check" value="<?= $row['exam_id'] ?>"></td>
-                                                    <td><?= $row['exam_id'] ?></td>
-                                                    <td><?= $row['course_id'] ?></td>
-                                                    <td><?= $row['group_name'] ? htmlspecialchars($row['group_name']) : '<span class="text-muted">-</span>' ?></td>
-                                                    <td><?= $row['master_name'] ? htmlspecialchars($row['master_name']) : '<span class="text-muted">-</span>' ?></td>
-                                                    <td><?= $row['exam_name'] ?></td>
-                                                    <td><?= $row['total_questions'] ?></td>
-                                                    <td class="categories-cell" data-all-categories="<?= htmlspecialchars($row['categories'] ?? '') ?>">
-                                                        <?php
-                                                        $catList   = array_values(array_filter(array_map('trim', explode(',', $row['categories'] ?? ''))));
-                                                        $firstTwo  = array_slice($catList, 0, 2);
-                                                        $restCount = max(0, count($catList) - 2);
-                                                        $fullText  = implode(', ', $catList);
-                                                        ?>
-                                                        <span class="cat-short"><?= $firstTwo ? htmlspecialchars(implode(', ', $firstTwo)) : '<span class="text-muted">-</span>' ?></span>
-                                                        <span class="cat-full small d-none"><?= htmlspecialchars($fullText) ?></span>
-                                                        <?php if ($restCount > 0): ?>
-                                                            <a href="#" class="see-more-link small ms-1" data-all="<?= htmlspecialchars($fullText) ?>" data-rest="<?= $restCount ?>">+<?= $restCount ?> more</a>
-                                                            <a href="#" class="see-less-link small ms-1 d-none">Show less</a>
-                                                        <?php endif; ?>
-                                                    </td>
-                                                    <td><?= $row['total_duration'] ?></td>
-                                                    <td><?= $row['is_active'] === 't' ? 'Active' : 'Inactive' ?></td>
-                                                    <td><?= $row['language'] ?></td>
-                                                    <td><?= $row['show_answer'] ?></td>
-                                                    <td><?= $row['is_restricted'] ?></td>
-                                                    <td><?= $row['is_paid'] ?></td>
-                                                    <td><?= $row['section_wise'] === 't' ? 'Yes' : 'No' ?></td>
-                                                    <td><?= $msDisplay !== '' ? htmlspecialchars($msDisplay) . '%' : '<span class="text-muted">-</span>' ?></td>
-                                                    <td><?= $row['is_certification_course'] === 't' ? 'Yes' : 'No' ?></td>
-                                                    <td><?= date("d/m/Y h:i A", strtotime($row['created_at'])) ?></td>
-                                                    <td>
-                                                        <button class="btn btn-warning btn-sm me-2 edit-exam"
-                                                            data-id="<?= $row['exam_id'] ?>"
-                                                            data-name="<?= htmlspecialchars($row['exam_name']) ?>"
-                                                            data-course-id="<?= $row['course_id'] ?>"
-                                                            data-group-id="<?= htmlspecialchars($row['group_id'] ?? '') ?>"
-                                                            data-exam-master-id="<?= htmlspecialchars($row['exam_master_id'] ?? '') ?>"
-                                                            data-total-questions="<?= $row['total_questions'] ?>"
-                                                            data-total-duration="<?= $row['total_duration'] ?>"
-                                                            data-categories="<?= htmlspecialchars($row['category_ids'] ?? '') ?>"
-                                                            data-question-counts="<?= htmlspecialchars($row['question_counts'] ?? '') ?>"
-                                                            data-status="<?= $row['is_active'] === 't' ? 'true' : 'false' ?>"
-                                                            data-language="<?= htmlspecialchars($row['language'] ?? '') ?>"
-                                                            data-show-answer="<?= $row['show_answer'] === 't' ? 'true' : 'false' ?>"
-                                                            data-is-restricted="<?= $row['is_restricted'] === 't' ? 'true' : 'false' ?>"
-                                                            data-is-paid="<?= $row['is_paid'] === 't' ? 'true' : 'false' ?>"
-                                                            data-section-wise="<?= $row['section_wise'] === 't' ? 'true' : 'false' ?>"
-                                                            data-mastery-score="<?= htmlspecialchars($msDisplay) ?>"
-                                                            data-is-certification-course="<?= $row['is_certification_course'] === 't' ? 'true' : 'false' ?>">Edit</button>
-                                                        <form method="POST" class="d-inline" onsubmit="return confirm('Are you sure you want to delete this exam?')">
-                                                            <input type="hidden" name="exam_id" value="<?= $row['exam_id'] ?>">
-                                                            <button type="submit" name="delete_exam" class="btn btn-danger btn-sm">Delete</button>
-                                                        </form>
-                                                    </td>
-                                                </tr>
-                                            <?php endwhile; ?>
-                                        </tbody>
-                                    </table>
-                                </div>
-
+            <div class="card">
+                <div class="card-body">
+                    <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+                        <h5 class="card-title mb-0">Exams</h5>
+                        <div class="d-flex flex-wrap gap-2">
+                            <div class="dropdown">
+                                <button class="btn btn-sm btn-light dropdown-toggle" data-bs-toggle="dropdown"><i class="bi bi-download"></i> Export</button>
+                                <ul class="dropdown-menu dropdown-menu-end">
+                                    <li><a class="dropdown-item" href="#" id="expAll">CSV: all that match the filters</a></li>
+                                    <li><a class="dropdown-item" href="#" id="expSel">CSV: selected only</a></li>
+                                </ul>
                             </div>
+                            <button class="btn btn-sm btn-primary" id="addExamBtn"><i class="bi bi-plus-lg"></i> New exam</button>
                         </div>
                     </div>
+
+                    <div class="ex-bar mb-2">
+                        <input type="search" class="form-control form-control-sm ex-q" id="q" placeholder="Search name, ID, course ID or category">
+                        <select id="fGroup" class="form-select form-select-sm"></select>
+                        <select id="fMaster" class="form-select form-select-sm"></select>
+                        <select id="fStatus" class="form-select form-select-sm">
+                            <option value="">Active and inactive</option>
+                            <option value="1">Active</option>
+                            <option value="0">Inactive</option>
+                        </select>
+                        <button class="btn btn-sm btn-light" data-bs-toggle="collapse" data-bs-target="#moreFilters"><i class="bi bi-sliders"></i> More filters <span class="badge bg-primary" id="moreN" hidden></span></button>
+                    </div>
+                    <div class="collapse" id="moreFilters">
+                        <div class="ex-bar mb-2">
+                            <select id="fCategory" class="form-select form-select-sm"></select>
+                            <select id="fLanguage" class="form-select form-select-sm"></select>
+                            <?php foreach (['paid' => 'Paid', 'restricted' => 'Restricted', 'answers' => 'Shows answers', 'section' => 'Section-wise', 'cert' => 'Certification'] as $k => $lab): ?>
+                                <select class="form-select form-select-sm" data-flag="<?php echo $k; ?>">
+                                    <option value=""><?php echo $lab; ?>: any</option>
+                                    <option value="1"><?php echo $lab; ?>: yes</option>
+                                    <option value="0"><?php echo $lab; ?>: no</option>
+                                </select>
+                            <?php endforeach; ?>
+                            <button class="btn btn-sm btn-link" id="clearFilters">Clear filters</button>
+                        </div>
+                    </div>
+
+                    <div class="ap-bulk d-flex flex-wrap gap-2 align-items-center p-2 rounded mb-2" id="selBar" style="background:var(--rm-brand-soft)" hidden>
+                        <b><span id="selN">0</span> selected</b>
+                        <button class="btn btn-sm btn-primary" id="bulkBtn"><i class="bi bi-pencil-square"></i> Change selected</button>
+                        <button class="btn btn-sm btn-link ms-auto" id="clearSel">Clear selection</button>
+                    </div>
+
+                    <div id="grid"></div>
                 </div>
             </div>
         </section>
     </main>
 
-    <a href="#" class="back-to-top d-flex align-items-center justify-content-center"><i class="bi bi-arrow-up-short"></i></a>
-
-    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.2.3/dist/js/bootstrap.bundle.min.js" integrity="sha384-kenU1KFdBIe4zVF0s0G1M5b4hcpxyD9F7jL+jjXkk+Q2h455rYXK/7HAuoJl+0I4" crossorigin="anonymous"></script>
-    <script src="../assets_new/js/main.js"></script>
-
-    <!-- Table: filters, selection, export, bulk update -->
-    <script>
-        $(document).ready(function() {
-            const GROUPS = <?php echo json_encode($examGroups, JSON_UNESCAPED_UNICODE); ?>;
-            const MASTERS = <?php echo json_encode($examMasters, JSON_UNESCAPED_UNICODE); ?>;
-            const CATEGORIES = <?php echo json_encode($categoryList, JSON_UNESCAPED_UNICODE); ?>;
-            const LANGUAGES = <?php echo json_encode($languageList, JSON_UNESCAPED_UNICODE); ?>;
-
-            const selected = new Set();
-
-            function addOpt(select, value, text) {
-                const o = document.createElement('option');
-                o.value = value;
-                o.textContent = text;
-                select.appendChild(o);
-            }
-
-            function cellText(html) {
-                const d = document.createElement('div');
-                d.innerHTML = html == null ? '' : String(html);
-                return d.textContent.trim();
-            }
-
-            $.fn.dataTable.ext.search.push(function(settings, data, dataIndex) {
-                if (settings.nTable.id !== 'table-id') return true;
-                const tr = settings.aoData[dataIndex].nTr;
-                if (!tr) return true;
-                const ds = tr.dataset;
-
-                const g = $('#fGroup').val();
-                if (g === '__none__') {
-                    if (ds.groupId !== '') return false;
-                } else if (g && ds.groupId !== g) return false;
-
-                const m = $('#fMaster').val();
-                if (m === '__none__') {
-                    if (ds.masterId !== '') return false;
-                } else if (m && ds.masterId !== m) return false;
-
-                const c = $('#fCategory').val();
-                if (c && !ds.categoryIds.split(',').map(s => s.trim()).includes(c)) return false;
-
-                const l = $('#fLanguage').val();
-                if (l && !ds.languages.split(',').map(s => s.trim()).includes(l)) return false;
-
-                const st = $('#fStatus').val();
-                if (st && ds.status !== st) return false;
-                const pd = $('#fPaid').val();
-                if (pd && ds.paid !== pd) return false;
-                const rs = $('#fRestricted').val();
-                if (rs && ds.restricted !== rs) return false;
-                const sa = $('#fShowAnswer').val();
-                if (sa && ds.showAnswerFlag !== sa) return false;
-                const sw = $('#fSectionWise').val();
-                if (sw && ds.sectionWise !== sw) return false;
-                const ct = $('#fCertification').val();
-                if (ct && ds.certification !== ct) return false;
-
-                return true;
-            });
-
-            const table = $('#table-id').DataTable({
-                "order": [],
-                "pageLength": 25,
-                "columnDefs": [{
-                    targets: [0, -1],
-                    orderable: false,
-                    searchable: false
-                }]
-            });
-
-            function buildGroupFilter() {
-                const s = document.getElementById('fGroup');
-                s.innerHTML = '';
-                addOpt(s, '', 'All groups');
-                GROUPS.forEach(g => addOpt(s, g.id, g.name + (g.is_active ? '' : ' (inactive)')));
-                addOpt(s, '__none__', 'Not assigned');
-            }
-
-            function buildMasterFilter() {
-                const s = document.getElementById('fMaster');
-                const g = document.getElementById('fGroup').value;
-                s.innerHTML = '';
-                addOpt(s, '', 'All exam masters');
-                const groupName = id => (GROUPS.find(x => x.id === id) || {}).name || '';
-                if (g === '__none__') {
-                    // nothing to pick
-                } else if (g) {
-                    MASTERS.filter(m => String(m.group_id) === g)
-                        .forEach(m => addOpt(s, m.id, m.name + (m.is_active ? '' : ' (inactive)')));
-                } else {
-                    MASTERS.forEach(m => addOpt(s, m.id, m.name + ' (' + groupName(m.group_id) + ')' + (m.is_active ? '' : ' - inactive')));
-                }
-                addOpt(s, '__none__', 'Not assigned');
-            }
-
-            function buildOtherFilters() {
-                const c = document.getElementById('fCategory');
-                addOpt(c, '', 'All categories');
-                CATEGORIES.forEach(x => addOpt(c, x.id, x.name));
-                const l = document.getElementById('fLanguage');
-                addOpt(l, '', 'All languages');
-                LANGUAGES.forEach(x => addOpt(l, x, x));
-            }
-
-            buildGroupFilter();
-            buildMasterFilter();
-            buildOtherFilters();
-
-            $('#fGroup').on('change', function() {
-                buildMasterFilter();
-                table.draw();
-            });
-            $('#fMaster, #fCategory, #fLanguage, #fStatus, #fPaid, #fRestricted, #fShowAnswer, #fSectionWise, #fCertification').on('change', function() {
-                table.draw();
-            });
-            $('#clearFiltersBtn').on('click', function() {
-                $('#fGroup, #fMaster, #fCategory, #fLanguage, #fStatus, #fPaid, #fRestricted, #fShowAnswer, #fSectionWise, #fCertification').val('');
-                buildMasterFilter();
-                table.search('').draw();
-            });
-
-            function filteredIds() {
-                return table.rows({
-                    search: 'applied'
-                }).data().toArray().map(r => cellText(r[1]));
-            }
-
-            function pruneSelection() {
-                const ok = new Set(filteredIds());
-                Array.from(selected).forEach(id => {
-                    if (!ok.has(id)) selected.delete(id);
-                });
-            }
-
-            function syncChecks() {
-                $('#table-id tbody .row-check').each(function() {
-                    this.checked = selected.has(this.value);
-                });
-                const total = filteredIds().length;
-                const all = document.getElementById('selectAll');
-                all.checked = total > 0 && selected.size === total;
-                all.indeterminate = selected.size > 0 && selected.size < total;
-
-                document.getElementById('selectedBadge').textContent = selected.size + ' selected';
-                document.getElementById('selectedBadge').className = 'badge ' + (selected.size ? 'bg-primary' : 'bg-secondary');
-                document.getElementById('bulkUpdateBtn').disabled = selected.size === 0;
-                document.getElementById('clearSelectionBtn').style.display = selected.size ? 'inline-block' : 'none';
-                document.getElementById('exportSelectedBtn').classList.toggle('disabled', selected.size === 0);
-            }
-
-            table.on('draw', function() {
-                pruneSelection();
-                syncChecks();
-            });
-
-            $('#table-id tbody').on('change', '.row-check', function() {
-                if (this.checked) selected.add(this.value);
-                else selected.delete(this.value);
-                syncChecks();
-            });
-
-            document.getElementById('selectAll').addEventListener('change', function() {
-                const ids = filteredIds();
-                if (this.checked) ids.forEach(id => selected.add(id));
-                else ids.forEach(id => selected.delete(id));
-                syncChecks();
-            });
-
-            document.getElementById('clearSelectionBtn').addEventListener('click', function() {
-                selected.clear();
-                syncChecks();
-            });
-
-            syncChecks();
-
-            function csvCell(v) {
-                v = String(v == null ? '' : v).trim();
-                if (v === '-') v = '';
-                if (/^[=+@]/.test(v) || /^-\D/.test(v)) v = "'" + v;
-                return '"' + v.replace(/"/g, '""') + '"';
-            }
-
-            function exportCsv(onlySelected) {
-                const headers = $('#table-id thead th').map(function() {
-                    return $(this).text().trim();
-                }).get().slice(1, -1);
-
-                let rows = table.rows({
-                    search: 'applied',
-                    order: 'applied'
-                }).data().toArray();
-                if (onlySelected) rows = rows.filter(r => selected.has(cellText(r[1])));
-
-                if (!rows.length) {
-                    alert(onlySelected ? 'No rows are selected.' : 'There are no rows to export.');
-                    return;
-                }
-
-                const lines = [headers.map(csvCell).join(',')];
-                rows.forEach(r => lines.push(r.slice(1, -1).map(c => csvCell(cellText(c))).join(',')));
-
-                const blob = new Blob(['\uFEFF' + lines.join('\r\n')], {
-                    type: 'text/csv;charset=utf-8;'
-                });
-                const url = URL.createObjectURL(blob);
-                const a = document.createElement('a');
-                a.href = url;
-                a.download = 'exams_' + new Date().toISOString().slice(0, 10) + '.csv';
-                document.body.appendChild(a);
-                a.click();
-                a.remove();
-                URL.revokeObjectURL(url);
-            }
-
-            document.getElementById('exportFilteredBtn').addEventListener('click', function(e) {
-                e.preventDefault();
-                exportCsv(false);
-            });
-            document.getElementById('exportSelectedBtn').addEventListener('click', function(e) {
-                e.preventDefault();
-                if (!selected.size) return;
-                exportCsv(true);
-            });
-
-            // ---------- Bulk update ----------
-            const bulkModalEl = document.getElementById('bulkModal');
-            const bulkForm = document.getElementById('bulkForm');
-            const bulkGroup = document.getElementById('bulkGroup');
-            const bulkMaster = document.getElementById('bulkMaster');
-            const bulkMasteryInput = document.getElementById('bulkMasteryScore');
-            const bulkClearMastery = document.getElementById('bulkClearMastery');
-
-            bulkClearMastery.addEventListener('change', function() {
-                bulkMasteryInput.disabled = this.checked;
-                if (this.checked) bulkMasteryInput.value = '';
-            });
-
-            function buildBulkGroups() {
-                bulkGroup.innerHTML = '';
-                addOpt(bulkGroup, '', '- No change -');
-                GROUPS.filter(g => g.is_active).forEach(g => addOpt(bulkGroup, g.id, g.name));
-            }
-
-            function buildBulkMasters() {
-                bulkMaster.innerHTML = '';
-                addOpt(bulkMaster, '', '- No change -');
-                if (!bulkGroup.value) return;
-                MASTERS.filter(m => m.is_active && String(m.group_id) === bulkGroup.value)
-                    .forEach(m => addOpt(bulkMaster, m.id, m.name));
-            }
-            bulkGroup.addEventListener('change', buildBulkMasters);
-
-            document.getElementById('bulkUpdateBtn').addEventListener('click', function() {
-                if (!selected.size) return;
-                bulkForm.reset();
-                bulkMasteryInput.disabled = false;
-                buildBulkGroups();
-                buildBulkMasters();
-                document.getElementById('bulkSubmitBtn').disabled = false;
-                document.getElementById('bulkSubmitBtn').textContent = 'Apply to selected exams';
-
-                document.getElementById('bulkCount').textContent = selected.size;
-                const list = document.getElementById('bulkList');
-                list.innerHTML = '';
-                table.rows().data().toArray().forEach(r => {
-                    const id = cellText(r[1]);
-                    if (selected.has(id)) {
-                        const li = document.createElement('li');
-                        li.textContent = '#' + id + ' - ' + cellText(r[5]);
-                        list.appendChild(li);
-                    }
-                });
-                bootstrap.Modal.getOrCreateInstance(bulkModalEl).show();
-            });
-
-            bulkForm.addEventListener('submit', function(e) {
-                const changes = [];
-                const pick = (id, label) => {
-                    const el = document.getElementById(id);
-                    if (el.value !== '') changes.push(label + ': ' + el.options[el.selectedIndex].text);
-                };
-                pick('bulkMaster', 'Exam master');
-                pick('bulkStatus', 'Status');
-                pick('bulkShowAnswer', 'Show answers');
-                pick('bulkRestricted', 'Restricted');
-                pick('bulkPaid', 'Paid');
-                pick('bulkSectionWise', 'Section-wise');
-                pick('bulkCertification', 'Certification course');
-                const dur = document.getElementById('bulkDuration').value.trim();
-                if (dur !== '') changes.push('Duration: ' + dur + ' min');
-                if (bulkClearMastery.checked) {
-                    if (document.getElementById('bulkCertification').value === '1') {
-                        e.preventDefault();
-                        alert('Mastery Score (%) is required for Certification Courses and cannot be cleared.');
-                        return;
-                    }
-                    changes.push('Mastery Score (%): Clear (NULL)');
-                } else {
-                    const ms = bulkMasteryInput.value.trim();
-                    if (ms !== '') {
-                        const msNum = Number(ms);
-                        if (Number.isNaN(msNum) || msNum < 0 || msNum > 100) {
-                            e.preventDefault();
-                            alert('Mastery Score (%) must be between 0 and 100.');
-                            return;
-                        }
-                        changes.push('Mastery Score (%): ' + ms + '%');
-                    }
-                }
-                const langs = Array.from(document.getElementById('bulkLanguage').selectedOptions).map(o => o.value);
-                if (langs.length) changes.push('Language: ' + langs.join(', '));
-
-                if (!changes.length) {
-                    e.preventDefault();
-                    alert('Please change at least one field.');
-                    return;
-                }
-                if (!confirm('Update ' + selected.size + ' exam(s)?\n\n' + changes.join('\n') + '\n\nAll other fields stay as they are.')) {
-                    e.preventDefault();
-                    return;
-                }
-
-                const box = document.getElementById('bulkIdInputs');
-                box.innerHTML = '';
-                selected.forEach(id => {
-                    const i = document.createElement('input');
-                    i.type = 'hidden';
-                    i.name = 'exam_ids[]';
-                    i.value = id;
-                    box.appendChild(i);
-                });
-                document.getElementById('bulkSubmitBtn').disabled = true;
-                document.getElementById('bulkSubmitBtn').textContent = 'Updating...';
-            });
-
-            // ---------- Category cell expand/collapse ----------
-            $('#table-id').on('click', '.see-more-link', function(e) {
-                e.preventDefault();
-                const $cell = $(this).closest('td');
-                $cell.find('.cat-short').addClass('d-none');
-                $cell.find('.cat-full').removeClass('d-none');
-                $(this).addClass('d-none');
-                $cell.find('.see-less-link').removeClass('d-none');
-            });
-
-            $('#table-id').on('click', '.see-less-link', function(e) {
-                e.preventDefault();
-                const $cell = $(this).closest('td');
-                $cell.find('.cat-full').addClass('d-none');
-                $cell.find('.cat-short').removeClass('d-none');
-                $(this).addClass('d-none');
-                $cell.find('.see-more-link').removeClass('d-none');
-            });
-        });
-    </script>
-
-    <!-- Add/Edit Exam Modal -->
-    <div class="modal fade" id="examModal" data-bs-backdrop="static" data-bs-keyboard="false" tabindex="-1" aria-labelledby="examModalLabel" aria-hidden="true">
+    <!-- Add / edit exam -->
+    <div class="modal fade" id="examModal" data-bs-backdrop="static" tabindex="-1">
         <div class="modal-dialog modal-lg modal-dialog-scrollable">
-            <div class="modal-content">
+            <form class="modal-content" id="examForm" method="post" autocomplete="off">
+                <input type="hidden" name="save_exam" value="1">
+                <input type="hidden" name="id" id="examId">
                 <div class="modal-header">
-                    <h5 class="modal-title" id="examModalLabel">Add/Edit Exam</h5>
-                    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                    <h5 class="modal-title" id="examTitle">New exam</h5>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
                 </div>
-
-                <form id="examForm" action="#" method="POST">
-                    <div class="modal-body">
-                        <div class="d-flex justify-content-end align-items-center mb-3">
-                            <div class="form-check form-switch">
-                                <input class="form-check-input" type="checkbox" id="editToggle">
-                                <label class="form-check-label" for="editToggle">Edit Mode</label>
-                            </div>
+                <div class="modal-body">
+                    <div class="ex-sec">Where it belongs</div>
+                    <div class="row g-2">
+                        <div class="col-md-6">
+                            <label class="form-label" for="examGroup">Exam group</label>
+                            <select class="form-select" id="examGroup" required></select>
+                            <div class="form-text">e.g. Civil Services, Banking, IT</div>
                         </div>
-                        <input type="hidden" name="id" id="examId">
-
-                        <div class="mb-3">
-                            <label for="examGroup" class="form-label">Exam Group</label>
-                            <select class="form-select" id="examGroup" required>
-                                <option value="">Select a group</option>
-                            </select>
-                            <div class="form-text">For example: Civil Services, Banking, SSC, IT, AI.</div>
+                        <div class="col-md-6">
+                            <label class="form-label" for="examMaster">Exam master</label>
+                            <select class="form-select" id="examMaster" name="exam_master_id" required></select>
+                            <div class="form-text">e.g. UPSC CSE, SBI PO, TCS NQT</div>
                         </div>
-
-                        <div class="mb-3">
-                            <label for="examMaster" class="form-label">Exam Master</label>
-                            <select class="form-select" id="examMaster" name="exam_master_id" required>
-                                <option value="">Select a group first</option>
-                            </select>
-                            <div class="form-text">For example: UPSC CSE, SBI PO, SSC CGL, TCS NQT.</div>
-                        </div>
-
-                        <div class="mb-3">
-                            <label for="examName" class="form-label">Exam Name</label>
+                        <div class="col-md-8">
+                            <label class="form-label" for="examName">Exam name</label>
                             <input type="text" class="form-control" id="examName" name="name" required>
                         </div>
-
-                        <div class="mb-3">
-                            <label for="courseId" class="form-label">Course ID</label>
+                        <div class="col-md-4">
+                            <label class="form-label" for="courseId">Course ID <span class="text-muted">(optional)</span></label>
                             <input type="text" class="form-control" id="courseId" name="courseId">
-                            <div class="form-text">Enter the Course/WBT ID to link it with iExplore Learner.</div>
+                            <div class="form-text">Links it to an iExplore Learner course</div>
                         </div>
+                    </div>
 
-                        <div class="mb-3">
-                            <label for="totalQuestions" class="form-label">Total Questions</label>
-                            <input type="number" class="form-control" id="totalQuestions" name="total_questions" required>
+                    <div class="ex-sec">Questions</div>
+                    <div class="row g-2 align-items-end">
+                        <div class="col-md-4">
+                            <label class="form-label" for="totalQuestions">Total questions</label>
+                            <input type="number" min="1" class="form-control" id="totalQuestions" name="total_questions" required>
                         </div>
+                        <div class="col-md-8"><div class="ex-sum" id="sumNote"></div></div>
+                    </div>
+                    <label class="form-label mt-2">Categories and how many questions from each</label>
+                    <input type="search" class="form-control form-control-sm mb-1" id="catQ" placeholder="Find a category">
+                    <div class="ex-cats" id="catList"></div>
+                    <div class="form-text">The number after each name is how many active questions it has.</div>
 
-                        <div class="mb-3">
-                            <label for="totalDuration" class="form-label">Total Duration (minutes)</label>
-                            <input type="number" class="form-control" id="totalDuration" name="total_duration" required>
+                    <div class="ex-sec">Rules</div>
+                    <div class="row g-2">
+                        <div class="col-md-4">
+                            <label class="form-label" for="totalDuration">Duration (minutes)</label>
+                            <input type="number" min="1" class="form-control" id="totalDuration" name="total_duration" required>
                         </div>
-
-                        <div class="mb-3">
-                            <label for="masteryScore" class="form-label">Mastery Score (%) <span id="masteryRequiredStar" class="text-danger d-none">*</span></label>
+                        <div class="col-md-4">
+                            <label class="form-label" for="masteryScore">Mastery score <span class="text-danger" id="msStar" hidden>*</span></label>
                             <div class="input-group">
-                                <input type="number" step="0.01" min="0" max="100" class="form-control" id="masteryScore" name="mastery_score" placeholder="e.g. 75 (optional unless Certification Course)">
+                                <input type="number" step="0.01" min="0" max="100" class="form-control" id="masteryScore" name="mastery_score" placeholder="e.g. 75">
                                 <span class="input-group-text">%</span>
                             </div>
-                            <div class="form-text" id="masteryScoreHelp">Minimum percentage required to pass (optional unless Certification Course is checked).</div>
+                            <div class="form-text" id="msHelp">Pass mark. Needed for certification courses.</div>
                         </div>
-
-                        <div class="mb-3">
-                            <label for="categories" class="form-label">Categories</label>
-                            <select class="form-select" id="categories" name="categories[]" multiple required>
-                                <?php while ($cat = pg_fetch_assoc($categoriesResult)): ?>
-                                    <option value="<?= $cat['id'] ?>"><?= htmlspecialchars($cat['name']) ?></option>
-                                <?php endwhile; ?>
-                            </select>
-                        </div>
-
-                        <!-- Read-only summary: only shown when editing an existing exam -->
-                        <div id="infoBlock" class="mb-3 d-none">
-                            <h6>Question count by category</h6>
-                            <ul id="infoList" class="mb-0 small"></ul>
-                        </div>
-
-                        <div id="questionCountContainer" class="mb-3"></div>
-
-                        <div class="mb-3">
-                            <label for="status" class="form-label">Status</label>
-                            <select class="form-select" id="status" name="status" required>
+                        <div class="col-md-4">
+                            <label class="form-label" for="status">Status</label>
+                            <select class="form-select" id="status" name="status">
                                 <option value="true">Active</option>
                                 <option value="false">Inactive</option>
                             </select>
                         </div>
-
-                        <div class="mb-3">
-                            <label for="language" class="form-label">Language</label>
-                            <select class="form-select" id="language" name="language[]" multiple required>
-                                <?php
-                                $languageQuery = "SELECT DISTINCT q_language FROM test_questions";
-                                $languageResult = pg_query($con, $languageQuery);
-                                while ($lang = pg_fetch_assoc($languageResult)) {
-                                    echo '<option value="' . htmlspecialchars($lang['q_language']) . '">' . htmlspecialchars($lang['q_language']) . '</option>';
-                                }
-                                ?>
-                            </select>
-                        </div>
-
-                        <div class="mb-3 form-check">
-                            <input type="checkbox" class="form-check-input" id="showAnswer" name="show_answer" value='1'>
-                            <label class="form-check-label" for="showAnswer">Show Answers After Exam</label>
-                        </div>
-
-                        <div class="mb-3 form-check">
-                            <input type="checkbox" class="form-check-input" id="isRestricted" name="is_restricted" value='1'>
-                            <label class="form-check-label" for="isRestricted">Restrict Exam Access</label>
-                        </div>
-
-                        <div class="mb-3 form-check">
-                            <input type="checkbox" class="form-check-input" id="isPaid" name="is_paid" value='1'>
-                            <label class="form-check-label" for="isPaid">Paid Exam</label>
-                        </div>
-
-                        <div class="mb-3 form-check">
-                            <input type="checkbox" class="form-check-input" id="sectionWise" name="section_wise" value='1'>
-                            <label class="form-check-label" for="sectionWise">Section-wise Exam</label>
-                        </div>
-
-                        <div class="mb-3 form-check">
-                            <input type="checkbox" class="form-check-input" id="isCertificationCourse" name="is_certification_course" value='1'>
-                            <label class="form-check-label" for="isCertificationCourse">Certification Course</label>
+                        <div class="col-12">
+                            <label class="form-label">Languages</label>
+                            <div class="ex-langs" id="langBox">
+                                <?php foreach ($languageList as $l): ?><label><input type="checkbox" name="language[]" value="<?php echo $h($l); ?>"><?php echo $h($l); ?></label><?php endforeach; ?>
+                                <?php if (!$languageList): ?><span class="small text-muted">No questions yet, so no languages to choose.</span><?php endif; ?>
+                            </div>
                         </div>
                     </div>
 
-                    <div class="modal-footer">
-                        <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Close</button>
-                        <button type="submit" class="btn btn-primary">Save Changes</button>
+                    <div class="ex-sec">Options</div>
+                    <div class="ex-switches">
+                        <?php foreach ([
+                            ['show_answer', 'showAnswer', 'Show answers after the exam', 'Candidates see the right answers'],
+                            ['is_restricted', 'isRestricted', 'Restricted', 'Only invited candidates can take it'],
+                            ['is_paid', 'isPaid', 'Paid exam', 'Candidates pay to take it'],
+                            ['section_wise', 'sectionWise', 'Section-wise', 'Questions grouped by category'],
+                            ['is_certification_course', 'isCert', 'Certification course', 'Certificate at the mastery score'],
+                        ] as [$n, $id, $lab, $hint]): ?>
+                            <div class="form-check form-switch"><input class="form-check-input" type="checkbox" id="<?php echo $id; ?>" name="<?php echo $n; ?>" value="1"><label class="form-check-label" for="<?php echo $id; ?>"><?php echo $lab; ?><small><?php echo $hint; ?></small></label></div>
+                        <?php endforeach; ?>
                     </div>
-                </form>
-            </div>
+                    <div class="alert alert-warning small mt-3 mb-0" id="attemptNote" hidden></div>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-light" data-bs-dismiss="modal">Cancel</button>
+                    <button class="btn btn-primary" id="saveExamBtn">Save exam</button>
+                </div>
+            </form>
         </div>
     </div>
 
-    <!-- Bulk Update Modal -->
-    <div class="modal fade" id="bulkModal" data-bs-backdrop="static" data-bs-keyboard="false" tabindex="-1" aria-labelledby="bulkModalLabel" aria-hidden="true">
+    <!-- Bulk change -->
+    <div class="modal fade" id="bulkModal" data-bs-backdrop="static" tabindex="-1">
         <div class="modal-dialog modal-lg modal-dialog-scrollable">
-            <div class="modal-content">
-                <form id="bulkForm" method="POST" action="#">
-                    <input type="hidden" name="bulk_update" value="1">
-                    <div id="bulkIdInputs"></div>
-
-                    <div class="modal-header">
-                        <h5 class="modal-title" id="bulkModalLabel">Bulk Update</h5>
-                        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
-                    </div>
-
-                    <div class="modal-body">
-                        <div class="alert alert-info">
-                            Updating <strong id="bulkCount">0</strong> exam(s). Only the fields you change below are updated;
-                            everything else stays as it is.
+            <form class="modal-content" id="bulkForm" method="post">
+                <input type="hidden" name="bulk_update" value="1">
+                <div id="bulkIds"></div>
+                <div class="modal-header"><h5 class="modal-title">Change <span id="bulkN">0</span> exam(s)</h5><button type="button" class="btn-close" data-bs-dismiss="modal"></button></div>
+                <div class="modal-body">
+                    <p class="small text-muted">Only the fields you change are updated. Everything else stays as it is.</p>
+                    <details class="mb-3"><summary class="small">Show the selected exams</summary><ul id="bulkList" class="small mb-0 mt-2" style="max-height:140px;overflow:auto"></ul></details>
+                    <div class="row g-3">
+                        <div class="col-md-6"><label class="form-label" for="bulkGroup">Exam group</label><select id="bulkGroup" class="form-select"></select><div class="form-text">Pick a group to choose its exam master.</div></div>
+                        <div class="col-md-6"><label class="form-label" for="bulkMaster">Exam master</label><select id="bulkMaster" name="bulk_exam_master_id" class="form-select"></select></div>
+                        <div class="col-md-4"><label class="form-label" for="bulkStatus">Status</label><select id="bulkStatus" name="bulk_status" class="form-select"><option value="">No change</option><option value="true">Active</option><option value="false">Inactive</option></select></div>
+                        <div class="col-md-4"><label class="form-label" for="bulkDuration">Duration (minutes)</label><input type="number" min="1" id="bulkDuration" name="bulk_total_duration" class="form-control" placeholder="No change"></div>
+                        <div class="col-md-4">
+                            <label class="form-label" for="bulkMastery">Mastery score</label>
+                            <div class="input-group"><input type="number" step="0.01" min="0" max="100" id="bulkMastery" name="bulk_mastery_score" class="form-control" placeholder="No change"><span class="input-group-text">%</span></div>
+                            <div class="form-check mt-1"><input class="form-check-input" type="checkbox" id="bulkClear" name="bulk_clear_mastery_score" value="1"><label class="form-check-label small" for="bulkClear">Remove the mastery score</label></div>
                         </div>
-                        <details class="mb-3">
-                            <summary>Show selected exams</summary>
-                            <ul id="bulkList" class="small mb-0 mt-2" style="max-height:140px; overflow:auto;"></ul>
-                        </details>
-
-                        <div class="row g-3">
-                            <div class="col-md-6">
-                                <label for="bulkGroup" class="form-label">Exam Group</label>
-                                <select id="bulkGroup" class="form-select"></select>
-                                <div class="form-text">Pick a group to choose its exam master.</div>
-                            </div>
-                            <div class="col-md-6">
-                                <label for="bulkMaster" class="form-label">Exam Master</label>
-                                <select id="bulkMaster" name="bulk_exam_master_id" class="form-select"></select>
-                            </div>
-
-                            <div class="col-md-6">
-                                <label for="bulkStatus" class="form-label">Status</label>
-                                <select id="bulkStatus" name="bulk_status" class="form-select">
-                                    <option value="">- No change -</option>
-                                    <option value="true">Active</option>
-                                    <option value="false">Inactive</option>
-                                </select>
-                            </div>
-                            <div class="col-md-6">
-                                <label for="bulkDuration" class="form-label">Total Duration (minutes)</label>
-                                <input type="number" min="1" id="bulkDuration" name="bulk_total_duration" class="form-control" placeholder="Leave blank for no change">
-                            </div>
-
-                            <div class="col-md-4">
-                                <label for="bulkShowAnswer" class="form-label">Show Answers After Exam</label>
-                                <select id="bulkShowAnswer" name="bulk_show_answer" class="form-select">
-                                    <option value="">- No change -</option>
-                                    <option value="1">Yes</option>
-                                    <option value="0">No</option>
-                                </select>
-                            </div>
-                            <div class="col-md-4">
-                                <label for="bulkRestricted" class="form-label">Restrict Exam Access</label>
-                                <select id="bulkRestricted" name="bulk_is_restricted" class="form-select">
-                                    <option value="">- No change -</option>
-                                    <option value="1">Yes</option>
-                                    <option value="0">No</option>
-                                </select>
-                            </div>
-                            <div class="col-md-4">
-                                <label for="bulkPaid" class="form-label">Paid Exam</label>
-                                <select id="bulkPaid" name="bulk_is_paid" class="form-select">
-                                    <option value="">- No change -</option>
-                                    <option value="1">Yes</option>
-                                    <option value="0">No</option>
-                                </select>
-                            </div>
-
-                            <div class="col-md-4">
-                                <label for="bulkSectionWise" class="form-label">Section-wise Exam</label>
-                                <select id="bulkSectionWise" name="bulk_section_wise" class="form-select">
-                                    <option value="">- No change -</option>
-                                    <option value="1">Yes</option>
-                                    <option value="0">No</option>
-                                </select>
-                            </div>
-                            <div class="col-md-4">
-                                <label for="bulkCertification" class="form-label">Certification Course</label>
-                                <select id="bulkCertification" name="bulk_is_certification_course" class="form-select">
-                                    <option value="">- No change -</option>
-                                    <option value="1">Yes</option>
-                                    <option value="0">No</option>
-                                </select>
-                            </div>
-                            <div class="col-md-4">
-                                <label for="bulkMasteryScore" class="form-label">Mastery Score (%)</label>
-                                <div class="input-group">
-                                    <input type="number" step="0.01" min="0" max="100" id="bulkMasteryScore" name="bulk_mastery_score" class="form-control" placeholder="0 - 100">
-                                    <span class="input-group-text">%</span>
-                                </div>
-                                <div class="form-check mt-1">
-                                    <input class="form-check-input" type="checkbox" id="bulkClearMastery" name="bulk_clear_mastery_score" value="1">
-                                    <label class="form-check-label small" for="bulkClearMastery">Clear mastery score (NULL)</label>
-                                </div>
-                            </div>
-
-                            <div class="col-12">
-                                <label for="bulkLanguage" class="form-label">Language</label>
-                                <select id="bulkLanguage" name="bulk_language[]" class="form-select" multiple>
-                                    <?php foreach ($languageList as $lang) : ?>
-                                        <option value="<?= htmlspecialchars($lang) ?>"><?= htmlspecialchars($lang) ?></option>
-                                    <?php endforeach; ?>
-                                </select>
-                                <div class="form-text">Leave empty for no change. If you select languages, they replace the existing ones on every selected exam.</div>
-                            </div>
+                        <?php foreach ([['bulk_show_answer', 'Show answers'], ['bulk_is_restricted', 'Restricted'], ['bulk_is_paid', 'Paid'], ['bulk_section_wise', 'Section-wise'], ['bulk_is_certification_course', 'Certification course']] as [$n, $lab]): ?>
+                            <div class="col-md-4"><label class="form-label"><?php echo $lab; ?></label><select name="<?php echo $n; ?>" class="form-select" data-lab="<?php echo $lab; ?>"><option value="">No change</option><option value="1">Yes</option><option value="0">No</option></select></div>
+                        <?php endforeach; ?>
+                        <div class="col-12">
+                            <label class="form-label">Languages</label>
+                            <div class="ex-langs" id="bulkLangs"><?php foreach ($languageList as $l): ?><label><input type="checkbox" name="bulk_language[]" value="<?php echo $h($l); ?>"><?php echo $h($l); ?></label><?php endforeach; ?></div>
+                            <div class="form-text">Leave all unticked for no change. Ticked languages replace the current ones.</div>
                         </div>
-                        <p class="text-muted small mt-3 mb-0">
-                            Name, Course ID, categories and question counts are not part of bulk update. Edit those one exam at a time.
-                        </p>
                     </div>
-
-                    <div class="modal-footer">
-                        <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
-                        <button type="submit" class="btn btn-primary" id="bulkSubmitBtn">Apply to selected exams</button>
-                    </div>
-                </form>
-            </div>
+                    <p class="small text-muted mt-3 mb-0">Name, course ID, categories and question counts are changed one exam at a time.</p>
+                </div>
+                <div class="modal-footer"><button type="button" class="btn btn-light" data-bs-dismiss="modal">Cancel</button><button class="btn btn-primary" id="bulkSubmit">Apply to selected exams</button></div>
+            </form>
         </div>
     </div>
 
-    <!-- ============================================================
-         Modal logic: Select2, Add/Edit, question counts, Edit Mode
-         ============================================================ -->
+    <form method="post" id="delForm" hidden><input type="hidden" name="delete_exam" value="1"><input type="hidden" name="exam_id" id="delId"></form>
+
+    <a href="#" class="back-to-top d-flex align-items-center justify-content-center"><i class="bi bi-arrow-up-short"></i></a>
+    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.2.3/dist/js/bootstrap.bundle.min.js" integrity="sha384-kenU1KFdBIe4zVF0s0G1M5b4hcpxyD9F7jL+jjXkk+Q2h455rYXK/7HAuoJl+0I4" crossorigin="anonymous"></script>
+    <script src="../assets_new/js/main.js"></script>
+    <script src="../assets_new/js/rm-grid.js?v=1"></script>
     <script>
-        document.addEventListener("DOMContentLoaded", function() {
-            // DOM references
-            const examModalEl = document.getElementById('examModal');
-            const examModal = new bootstrap.Modal(examModalEl);
-            const addExamBtn = document.getElementById('addExamBtn');
-            const categoriesSelect = document.getElementById('categories');
-            const languageSelect = document.getElementById('language');
-            const questionCountBox = document.getElementById('questionCountContainer');
-            const infoBlockEl = document.getElementById('infoBlock');
-            const infoList = document.getElementById('infoList');
-            const editToggle = document.getElementById('editToggle');
-            const examFormEl = document.getElementById('examForm');
-            const masteryScoreInput = document.getElementById('masteryScore');
-            const certCourseCheckbox = document.getElementById('isCertificationCourse');
-            const masteryRequiredStar = document.getElementById('masteryRequiredStar');
-            const masteryScoreHelp = document.getElementById('masteryScoreHelp');
+        (function() {
+            const EXAMS = <?php echo json_encode($exams, $J); ?>;
+            const GROUPS = <?php echo json_encode($examGroups, $J); ?>;
+            const MASTERS = <?php echo json_encode($examMasters, $J); ?>;
+            const CATS = <?php echo json_encode($categoryList, $J); ?>;
+            const LANGS = <?php echo json_encode($languageList, $J); ?>;
+            const esc = RMGrid.esc, $ = id => document.getElementById(id);
+            const opt = (v, t) => `<option value="${esc(v)}">${esc(t)}</option>`;
+            const gName = id => (GROUPS.find(g => g.id === id) || {}).name || '';
 
-            // ---------- Select2 init ----------
-            $('#categories, #language').select2({
-                placeholder: 'Select an option',
-                allowClear: true,
-                width: '100%',
-                dropdownParent: $('#examModal'),
-                dropdownPosition: 'below'
-            });
+            /* ---------- Filters ---------- */
+            $('fGroup').innerHTML = opt('', 'All groups') + GROUPS.map(g => opt(g.id, g.name + (g.is_active ? '' : ' (inactive)'))).join('') + opt('none', 'No group');
+            function fillMasterFilter() {
+                const g = $('fGroup').value;
+                const list = g === 'none' ? [] : MASTERS.filter(m => !g || String(m.group_id) === g);
+                $('fMaster').innerHTML = opt('', 'All exam masters') + list.map(m => opt(m.id, m.name + (g ? '' : ' · ' + gName(m.group_id)))).join('') + opt('none', 'No exam master');
+            }
+            fillMasterFilter();
+            $('fCategory').innerHTML = opt('', 'Any category') + CATS.map(c => opt(c.id, c.name)).join('');
+            $('fLanguage').innerHTML = opt('', 'Any language') + LANGS.map(l => opt(l, l)).join('');
+            const flagSel = [...document.querySelectorAll('[data-flag]')];
 
-            // Keep Select2 dropdown aligned when the modal body scrolls
-            $('#examModal .modal-body').on('scroll', function() {
-                $('#categories, #language').each(function() {
-                    const s2 = $(this).data('select2');
-                    if (s2 && s2.isOpen()) {
-                        $(this).select2('close');
-                        $(this).select2('open');
-                    }
-                });
-            });
-
-            // ---------- Helpers ----------
-            function getSelectedCategoryIds() {
-                if (window.jQuery && $(categoriesSelect).data('select2')) {
-                    return $(categoriesSelect).val() || [];
-                }
-                return Array.from(categoriesSelect.selectedOptions).map(o => o.value);
+            function match(e) {
+                const g = $('fGroup').value, m = $('fMaster').value, s = $('fStatus').value, c = $('fCategory').value, l = $('fLanguage').value;
+                if (g === 'none' ? e.group_id : (g && String(e.group_id) !== g)) return false;
+                if (m === 'none' ? e.master_id : (m && String(e.master_id) !== m)) return false;
+                if (s && e.active !== (s === '1')) return false;
+                if (c && !e.cats.some(x => String(x.id) === c)) return false;
+                if (l && !e.lang.includes(l)) return false;
+                return flagSel.every(f => !f.value || e[f.dataset.flag] === (f.value === '1'));
             }
 
-            function setEditMode(isEditable) {
-                editToggle.checked = isEditable;
-                examFormEl.querySelectorAll('input, select, textarea, button').forEach(el => {
-                    if (el === editToggle) return;
-                    el.disabled = !isEditable;
-                });
-                questionCountBox.querySelectorAll('input, select, textarea').forEach(el => {
-                    el.disabled = !isEditable;
-                });
-            }
-
-            function renderQuestionCounts(questionCounts) {
-                questionCountBox.innerHTML = '';
-                const ids = getSelectedCategoryIds();
-                ids.forEach(categoryId => {
-                    const optionEl = categoriesSelect.querySelector(`option[value="${categoryId}"]`);
-                    if (!optionEl) return;
-                    const label = document.createElement('label');
-                    label.className = 'form-label';
-                    label.textContent = `Number of Questions for ${optionEl.textContent}`;
-
-                    const input = document.createElement('input');
-                    input.type = 'number';
-                    input.className = 'form-control';
-                    input.name = `question_count[${categoryId}]`;
-                    input.min = 0;
-                    input.required = true;
-                    input.value = (questionCounts && questionCounts[categoryId]) || 0;
-                    input.disabled = !editToggle.checked;
-
-                    const wrap = document.createElement('div');
-                    wrap.className = 'mb-3';
-                    wrap.appendChild(label);
-                    wrap.appendChild(input);
-                    questionCountBox.appendChild(wrap);
-                });
-            }
-
-            function renderInfoBlock(questionCounts) {
-                infoList.innerHTML = '';
-                const ids = getSelectedCategoryIds();
-                ids.forEach(categoryId => {
-                    const optionEl = categoriesSelect.querySelector(`option[value="${categoryId}"]`);
-                    if (!optionEl) return;
-                    const count = (questionCounts && questionCounts[categoryId]) || 0;
-                    const li = document.createElement('li');
-                    li.textContent = `${optionEl.textContent}: ${count} questions`;
-                    infoList.appendChild(li);
-                });
-            }
-
-            function syncMasteryRequirement() {
-                const isCert = certCourseCheckbox.checked;
-                masteryScoreInput.required = isCert;
-                masteryRequiredStar.classList.toggle('d-none', !isCert);
-                masteryScoreHelp.textContent = isCert ?
-                    'Required for Certification Courses: enter the minimum percentage (0 - 100%) needed to earn the certificate.' :
-                    'Minimum percentage (0 - 100%) required to pass (optional unless Certification Course is checked).';
-            }
-            certCourseCheckbox.addEventListener('change', syncMasteryRequirement);
-
-            // ---------- Group -> Master dropdowns ----------
-            const examGroups = <?php echo json_encode($examGroups, JSON_UNESCAPED_UNICODE); ?>;
-            const examMasters = <?php echo json_encode($examMasters, JSON_UNESCAPED_UNICODE); ?>;
-            const groupSelect = document.getElementById('examGroup');
-            const masterSelect = document.getElementById('examMaster');
-
-            function addOption(select, value, text) {
-                const opt = document.createElement('option');
-                opt.value = value;
-                opt.textContent = text;
-                select.appendChild(opt);
-            }
-
-            function populateGroups(selectedGroupId) {
-                groupSelect.innerHTML = '';
-                addOption(groupSelect, '', 'Select a group');
-                examGroups.forEach(g => {
-                    if (g.is_active || String(g.id) === String(selectedGroupId)) {
-                        addOption(groupSelect, g.id, g.name + (g.is_active ? '' : ' (inactive)'));
-                    }
-                });
-                groupSelect.value = selectedGroupId ? String(selectedGroupId) : '';
-            }
-
-            function populateMasters(groupId, selectedMasterId) {
-                masterSelect.innerHTML = '';
-                if (!groupId) {
-                    addOption(masterSelect, '', 'Select a group first');
-                    return;
-                }
-                addOption(masterSelect, '', 'Select an exam master');
-                examMasters
-                    .filter(m => String(m.group_id) === String(groupId))
-                    .forEach(m => {
-                        if (m.is_active || String(m.id) === String(selectedMasterId)) {
-                            addOption(masterSelect, m.id, m.name + (m.is_active ? '' : ' (inactive)'));
-                        }
-                    });
-                masterSelect.value = selectedMasterId ? String(selectedMasterId) : '';
-            }
-
-            groupSelect.addEventListener('change', function() {
-                populateMasters(this.value, '');
-            });
-
-            // ---------- React to Select2 changes ----------
-            $(categoriesSelect).on('change', function() {
-                renderQuestionCounts();
-                renderInfoBlock();
-            });
-            $(languageSelect).on('change', function() {
-                /* no-op */ });
-
-            // ---------- Edit Mode toggle ----------
-            editToggle.addEventListener('change', function() {
-                setEditMode(this.checked);
-                renderQuestionCounts();
-            });
-
-            // ---------- Add New Exam ----------
-            addExamBtn.addEventListener('click', function() {
-                examFormEl.reset();
-                document.getElementById('examId').value = '';
-                examFormEl.querySelectorAll('input[type="checkbox"]').forEach(cb => cb.checked = false);
-
-                populateGroups('');
-                populateMasters('', '');
-
-                $(categoriesSelect).val(null).trigger('change.select2');
-                $(languageSelect).val(null).trigger('change.select2');
-
-                questionCountBox.innerHTML = '';
-                infoList.innerHTML = '';
-                infoBlockEl.classList.add('d-none'); // hide summary on Add
-                syncMasteryRequirement();
-                setEditMode(false);
-            });
-
-            // ---------- Edit existing exam ----------
-            document.querySelectorAll('.edit-exam').forEach(button => {
-                button.addEventListener('click', function() {
-                    const d = this.dataset;
-
-                    document.getElementById('examId').value = d.id;
-                    document.getElementById('examName').value = d.name;
-                    document.getElementById('courseId').value = d.courseId || '';
-                    document.getElementById('totalQuestions').value = d.totalQuestions;
-                    document.getElementById('totalDuration').value = d.totalDuration;
-                    document.getElementById('masteryScore').value = d.masteryScore || '';
-                    document.getElementById('status').value = d.status === 'true' ? 'true' : 'false';
-
-                    populateGroups(d.groupId || '');
-                    populateMasters(d.groupId || '', d.examMasterId || '');
-
-                    // Languages — use Select2 API only
-                    const selectedLanguages = (d.language || '')
-                        .split(',').map(s => s.trim()).filter(Boolean);
-                    $(languageSelect).val(selectedLanguages).trigger('change.select2');
-
-                    // Checkboxes
-                    document.getElementById('showAnswer').checked = d.showAnswer === 'true';
-                    document.getElementById('isRestricted').checked = d.isRestricted === 'true';
-                    document.getElementById('isPaid').checked = d.isPaid === 'true';
-                    document.getElementById('sectionWise').checked = d.sectionWise === 'true';
-                    document.getElementById('isCertificationCourse').checked = d.isCertificationCourse === 'true';
-                    syncMasteryRequirement();
-
-                    // Categories + per-category counts
-                    const selectedCategories = (d.categories || '')
-                        .split(',').map(s => s.trim()).filter(Boolean);
-                    const countsArray = (d.questionCounts || '').split(',').map(s => s.trim());
-                    const questionCounts = {};
-                    selectedCategories.forEach((id, i) => {
-                        questionCounts[id] = countsArray[i] || 0;
-                    });
-
-                    $(categoriesSelect).val(selectedCategories).trigger('change.select2');
-
-                    // Enable form, then paint the counts and show the summary
-                    setEditMode(true);
-                    renderQuestionCounts(questionCounts);
-                    renderInfoBlock(questionCounts);
-                    infoBlockEl.classList.remove('d-none');
-
-                    examModal.show();
-                });
-            });
-
-            // ---------- Form validation ----------
-            examFormEl.addEventListener('submit', function(event) {
-                const totalQuestions = parseInt(document.getElementById('totalQuestions').value, 10) || 0;
-                const sumCounts = Array.from(document.querySelectorAll('input[name^="question_count"]'))
-                    .map(input => parseInt(input.value, 10) || 0)
-                    .reduce((sum, n) => sum + n, 0);
-
-                if (sumCounts !== totalQuestions) {
-                    event.preventDefault();
-                    alert('The total number of questions does not match the sum of questions per category.');
-                    return;
-                }
-
-                const msRaw = masteryScoreInput.value.trim();
-                if (certCourseCheckbox.checked && msRaw === '') {
-                    event.preventDefault();
-                    alert('Mastery Score (%) is required for Certification Courses.');
-                    return;
-                }
-                if (msRaw !== '') {
-                    const msNum = Number(msRaw);
-                    if (Number.isNaN(msNum) || msNum < 0 || msNum > 100) {
-                        event.preventDefault();
-                        alert('Mastery Score (%) must be between 0 and 100.');
-                    }
+            const yes = v => v ? 'Yes' : 'No';
+            const grid = RMGrid({
+                el: '#grid', rows: EXAMS, key: 'id', select: true, search: '#q', filter: match, pageSize: 25,
+                empty: 'No exam matches these filters.',
+                text: e => [e.id, e.name, e.course, e.group, e.master, e.cats.map(c => c.name).join(' ')].join(' '),
+                columns: [
+                    { label: 'Exam', sort: e => e.name, html: e => `<div class="ex-name"><b>${esc(e.name)}</b><small>#${e.id}${e.course ? ' · Course ' + esc(e.course) : ''}</small><small>${e.group ? esc(e.group) + ' › ' + esc(e.master) : '<span class="text-warning">No exam master</span>'}</small></div>` },
+                    { label: 'Questions', sort: e => e.tq, cls: 'text-nowrap', html: e => `<b>${e.tq}</b> · ${e.dur} min<span class="ex-sub">${e.cats.length} categor${e.cats.length === 1 ? 'y' : 'ies'}</span>` },
+                    { label: 'Categories', html: e => { const n = e.cats.length; const first = e.cats.slice(0, 2).map(c => `${esc(c.name)} <small class="text-muted">(${c.n})</small>`).join(', '); return n ? `<span title="${esc(e.cats.map(c => c.name + ' (' + c.n + ')').join(', '))}">${first}${n > 2 ? ` <small class="text-muted">+${n - 2} more</small>` : ''}</span>` : '<span class="text-muted">—</span>'; } },
+                    { label: 'Settings', html: e => `<div class="ex-tags">${e.cert ? `<span class="ex-tag on">Certificate${e.mastery ? ' ≥ ' + esc(e.mastery) + '%' : ''}</span>` : (e.mastery ? `<span class="ex-tag">Pass ${esc(e.mastery)}%</span>` : '')}${e.paid ? '<span class="ex-tag on">Paid</span>' : '<span class="ex-tag">Free</span>'}${e.restricted ? '<span class="ex-tag on">Restricted</span>' : ''}${e.answers ? '<span class="ex-tag">Shows answers</span>' : ''}${e.section ? '<span class="ex-tag">Section-wise</span>' : ''}${e.lang.map(l => `<span class="ex-tag">${esc(l)}</span>`).join('')}</div>` },
+                    { label: 'Status', sort: e => e.active ? 0 : 1, html: e => `<span class="rm-pill ${e.active ? 'ok' : 'muted'}">${e.active ? 'Active' : 'Inactive'}</span>${e.attempts ? `<span class="ex-sub">${e.attempts} attempt${e.attempts === 1 ? '' : 's'}</span>` : ''}` },
+                    { label: 'Saved', sort: e => e.saved_ts, desc: true, cls: 'text-nowrap small', html: e => esc(e.saved) },
+                    { label: '', cls: 'text-end text-nowrap', html: e => `<button class="btn btn-sm btn-light" data-edit="${e.id}" title="Edit"><i class="bi bi-pencil"></i></button> <button class="btn btn-sm btn-light" data-del="${e.id}" title="${e.attempts ? 'Has attempts: make it inactive instead' : 'Delete'}" ${e.attempts ? 'disabled' : ''}><i class="bi bi-trash"></i></button>` }
+                ],
+                csv: [
+                    ['ID', e => e.id], ['Course ID', e => e.course], ['Group', e => e.group], ['Exam Master', e => e.master], ['Name', e => e.name],
+                    ['Total Questions', e => e.tq], ['Categories', e => e.cats.map(c => c.name + ' (' + c.n + ')').join(', ')], ['Total Duration (min)', e => e.dur],
+                    ['Status', e => e.active ? 'Active' : 'Inactive'], ['Language', e => e.lang.join(',')], ['Show Answers', e => yes(e.answers)], ['Restricted', e => yes(e.restricted)],
+                    ['Paid', e => yes(e.paid)], ['Section-wise', e => yes(e.section)], ['Mastery Score (%)', e => e.mastery], ['Certification', e => yes(e.cert)], ['Attempts', e => e.attempts], ['Saved', e => e.saved]
+                ].map(([label, value]) => ({ label, value })),
+                onChange: g => {
+                    $('selN').textContent = g.selected.size;
+                    $('selBar').hidden = g.selected.size === 0;
                 }
             });
+            const redraw = () => {
+                const n = [$('fCategory'), $('fLanguage'), ...flagSel].filter(s => s.value).length;
+                $('moreN').hidden = !n;
+                $('moreN').textContent = n;
+                grid.refresh();
+            };
+            $('fGroup').addEventListener('change', () => { fillMasterFilter(); redraw(); });
+            ['fMaster', 'fStatus', 'fCategory', 'fLanguage'].forEach(id => $(id).addEventListener('change', redraw));
+            flagSel.forEach(s => s.addEventListener('change', redraw));
+            $('clearFilters').addEventListener('click', () => {
+                ['fGroup', 'fStatus', 'fCategory', 'fLanguage'].forEach(id => $(id).value = '');
+                flagSel.forEach(s => s.value = '');
+                $('q').value = '';
+                fillMasterFilter();
+                redraw();
+            });
+            $('clearSel').addEventListener('click', () => grid.clearSelection());
+            $('expAll').addEventListener('click', e => { e.preventDefault(); grid.exportCsv('exams', false); });
+            $('expSel').addEventListener('click', e => { e.preventDefault(); grid.exportCsv('exams', true); });
 
-            // ---------- Initial state ----------
-            populateGroups('');
-            populateMasters('', '');
-            syncMasteryRequirement();
-            setEditMode(false);
-        });
+            /* ---------- Add / edit ---------- */
+            const modal = new bootstrap.Modal($('examModal'));
+            const counts = {}; // category id -> count while editing
+            function fillGroups(sel) {
+                $('examGroup').innerHTML = opt('', GROUPS.some(g => g.is_active) ? 'Choose a group' : 'Create a group first') +
+                    GROUPS.filter(g => g.is_active || String(g.id) === String(sel)).map(g => opt(g.id, g.name + (g.is_active ? '' : ' (inactive)'))).join('');
+                $('examGroup').value = sel ? String(sel) : '';
+            }
+            function fillMasters(gid, sel) {
+                const list = MASTERS.filter(m => String(m.group_id) === String(gid) && (m.is_active || String(m.id) === String(sel)));
+                $('examMaster').innerHTML = gid ? opt('', list.length ? 'Choose an exam master' : 'No exam master in this group') + list.map(m => opt(m.id, m.name + (m.is_active ? '' : ' (inactive)'))).join('') : opt('', 'Choose a group first');
+                $('examMaster').value = sel ? String(sel) : '';
+            }
+            $('examGroup').addEventListener('change', () => fillMasters($('examGroup').value, ''));
+
+            function drawCats() {
+                const q = $('catQ').value.trim().toLowerCase();
+                // chosen categories first, then the rest
+                const list = CATS.slice().sort((a, b) => ((b.id in counts) - (a.id in counts)) || a.name.localeCompare(b.name));
+                $('catList').innerHTML = list.filter(c => (c.id in counts) || !q || c.name.toLowerCase().includes(q)).map(c => {
+                    const on = c.id in counts;
+                    return `<div class="ex-cat ${on ? 'on' : ''}"><input class="form-check-input m-0" type="checkbox" id="c${c.id}" name="categories[]" value="${c.id}" ${on ? 'checked' : ''}>
+                        <label for="c${c.id}">${esc(c.name)} <small>${c.n} active</small></label>
+                        ${on ? `<input type="number" min="0" class="form-control form-control-sm" name="question_count[${c.id}]" value="${counts[c.id]}" data-cnt="${c.id}" required title="Questions from ${esc(c.name)}">` : ''}</div>`;
+                }).join('') || '<div class="p-3 small text-muted">No category matches.</div>';
+                sum();
+            }
+            function sum() {
+                const total = +$('totalQuestions').value || 0;
+                const s = Object.values(counts).reduce((a, b) => a + (+b || 0), 0);
+                const n = Object.keys(counts).length;
+                const over = Object.keys(counts).filter(id => (+counts[id] || 0) > (CATS.find(c => c.id === +id) || { n: Infinity }).n);
+                $('sumNote').innerHTML = !n ? '<span class="text-muted">Tick at least one category below.</span>' :
+                    (s === total ? `<span class="text-success"><i class="bi bi-check-circle"></i> ${s} questions from ${n} categor${n === 1 ? 'y' : 'ies'}, matching the total.</span>` :
+                        `<span class="text-danger"><i class="bi bi-exclamation-circle"></i> The categories add up to ${s}; the total is ${total}.</span>`) +
+                    (over.length ? `<div class="text-warning small">${over.length} categor${over.length === 1 ? 'y asks' : 'ies ask'} for more questions than it has.</div>` : '');
+            }
+            $('catList').addEventListener('change', e => {
+                if (e.target.name === 'categories[]') {
+                    const id = +e.target.value;
+                    if (e.target.checked) counts[id] = 0; else delete counts[id];
+                    drawCats();
+                    const inp = $('catList').querySelector(`[data-cnt="${id}"]`);
+                    if (inp) inp.focus();
+                }
+            });
+            $('catList').addEventListener('input', e => { if (e.target.dataset.cnt) { counts[e.target.dataset.cnt] = e.target.value; sum(); } });
+            $('catQ').addEventListener('input', drawCats);
+            $('totalQuestions').addEventListener('input', sum);
+
+            function syncCert() {
+                const c = $('isCert').checked;
+                $('masteryScore').required = c;
+                $('msStar').hidden = !c;
+                $('msHelp').textContent = c ? 'Required: the score needed to earn the certificate.' : 'Pass mark. Needed for certification courses.';
+            }
+            $('isCert').addEventListener('change', syncCert);
+
+            function open(e) {
+                $('examForm').reset();
+                Object.keys(counts).forEach(k => delete counts[k]);
+                $('examTitle').textContent = e ? 'Edit exam #' + e.id : 'New exam';
+                $('examId').value = e ? e.id : '';
+                $('examName').value = e ? e.name : '';
+                $('courseId').value = e ? e.course : '';
+                $('totalQuestions').value = e ? e.tq : '';
+                $('totalDuration').value = e ? e.dur : '';
+                $('masteryScore').value = e ? e.mastery : '';
+                $('status').value = !e || e.active ? 'true' : 'false';
+                fillGroups(e ? e.group_id : '');
+                fillMasters(e ? e.group_id : '', e ? e.master_id : '');
+                document.querySelectorAll('#langBox input').forEach(i => i.checked = e ? e.lang.includes(i.value) : LANGS.length === 1);
+                [['showAnswer', 'answers'], ['isRestricted', 'restricted'], ['isPaid', 'paid'], ['sectionWise', 'section'], ['isCert', 'cert']].forEach(([id, k]) => $(id).checked = e ? e[k] : false);
+                if (e) e.cats.forEach(c => counts[c.id] = c.n);
+                $('catQ').value = '';
+                $('attemptNote').hidden = !(e && e.attempts);
+                $('attemptNote').textContent = e && e.attempts ? `${e.attempts} candidate attempt(s) already exist for this exam. Changes apply to new attempts.` : '';
+                syncCert();
+                drawCats();
+                modal.show();
+            }
+            $('addExamBtn').addEventListener('click', () => open(null));
+            $('grid').addEventListener('click', e => {
+                const ed = e.target.closest('[data-edit]'), del = e.target.closest('[data-del]');
+                if (ed) open(grid.row(ed.dataset.edit));
+                if (del) {
+                    const x = grid.row(del.dataset.del);
+                    if (confirm(`Delete the exam "${x.name}"? This cannot be undone.`)) { $('delId').value = x.id; $('delForm').submit(); }
+                }
+            });
+            $('examForm').addEventListener('submit', e => {
+                const total = +$('totalQuestions').value || 0, s = Object.values(counts).reduce((a, b) => a + (+b || 0), 0);
+                let err = '';
+                if (!Object.keys(counts).length) err = 'Tick at least one category.';
+                else if (s !== total) err = `The questions per category add up to ${s}, but the total is ${total}.`;
+                else if (!document.querySelector('#langBox input:checked')) err = 'Choose at least one language.';
+                if (err) { e.preventDefault(); alert(err); return; }
+                setTimeout(() => { $('saveExamBtn').disabled = true; $('saveExamBtn').innerHTML = '<span class="spinner-border spinner-border-sm"></span> Saving…'; }, 0);
+            });
+
+            /* ---------- Bulk ---------- */
+            const bulkModal = new bootstrap.Modal($('bulkModal'));
+            $('bulkGroup').addEventListener('change', () => {
+                const g = $('bulkGroup').value;
+                $('bulkMaster').innerHTML = opt('', 'No change') + (g ? MASTERS.filter(m => m.is_active && String(m.group_id) === g).map(m => opt(m.id, m.name)).join('') : '');
+            });
+            $('bulkClear').addEventListener('change', e => { $('bulkMastery').disabled = e.target.checked; if (e.target.checked) $('bulkMastery').value = ''; });
+            $('bulkBtn').addEventListener('click', () => {
+                $('bulkForm').reset();
+                $('bulkMastery').disabled = false;
+                $('bulkGroup').innerHTML = opt('', 'No change') + GROUPS.filter(g => g.is_active).map(g => opt(g.id, g.name)).join('');
+                $('bulkMaster').innerHTML = opt('', 'No change');
+                const rows = grid.chosen();
+                $('bulkN').textContent = rows.length;
+                $('bulkList').innerHTML = rows.map(r => `<li>#${r.id} ${esc(r.name)}</li>`).join('');
+                $('bulkSubmit').disabled = false;
+                $('bulkSubmit').textContent = 'Apply to selected exams';
+                bulkModal.show();
+            });
+            $('bulkForm').addEventListener('submit', e => {
+                const ch = [];
+                const pick = (el, lab) => { if (el.value !== '') ch.push(lab + ': ' + el.options[el.selectedIndex].text); };
+                pick($('bulkMaster'), 'Exam master');
+                pick($('bulkStatus'), 'Status');
+                document.querySelectorAll('#bulkForm select[data-lab]').forEach(s => pick(s, s.dataset.lab));
+                if ($('bulkDuration').value.trim()) ch.push('Duration: ' + $('bulkDuration').value + ' min');
+                const cert = document.querySelector('[name=bulk_is_certification_course]').value;
+                if ($('bulkClear').checked) {
+                    if (cert === '1') { e.preventDefault(); alert('Certification courses need a mastery score, so it cannot be removed.'); return; }
+                    ch.push('Mastery score: removed');
+                } else if ($('bulkMastery').value.trim()) {
+                    const v = +$('bulkMastery').value;
+                    if (isNaN(v) || v < 0 || v > 100) { e.preventDefault(); alert('Mastery score must be between 0 and 100.'); return; }
+                    ch.push('Mastery score: ' + v + '%');
+                }
+                const langs = [...document.querySelectorAll('#bulkLangs input:checked')].map(i => i.value);
+                if (langs.length) ch.push('Languages: ' + langs.join(', '));
+                if (!ch.length) { e.preventDefault(); alert('Change at least one field.'); return; }
+                const n = grid.selected.size;
+                if (!confirm(`Update ${n} exam(s)?\n\n${ch.join('\n')}\n\nAll other fields stay as they are.`)) { e.preventDefault(); return; }
+                $('bulkIds').innerHTML = [...grid.selected].map(id => `<input type="hidden" name="exam_ids[]" value="${esc(id)}">`).join('');
+                setTimeout(() => { $('bulkSubmit').disabled = true; $('bulkSubmit').textContent = 'Updating…'; }, 0);
+            });
+        })();
     </script>
 </body>
 

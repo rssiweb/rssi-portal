@@ -50,6 +50,13 @@ if (!$row) {
     exit;
 }
 
+// The certificate, like the score, is shown after the candidate gives feedback on the attempt
+require_once __DIR__ . "/feedback_form.php";
+if ($row['session_status'] === 'submitted' && qb_has_table($con, 'test_exam_feedback') && !fb_load($con, $row['attempt_id'])) {
+    header('Location: exam_analysis.php?session_name=' . urlencode($row['session_name']) . '#feedback');
+    exit;
+}
+
 $percentage = certCalculatePercentage($row['score'], $row['total_questions']);
 $eligible = certIsEligible(
     $row['session_status'],

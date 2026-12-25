@@ -173,6 +173,96 @@ usort($catMap, function ($a, $b) {
 ksort($langMap);
 
 $totalExams = count($exams);
+
+/* =====================================================================
+ * Who has taken each test (social proof)
+ * Counts use finished attempts only. Faces: only photos people uploaded on iExplore AND chose to show;
+ * everyone else is a coloured circle with initials. Names are never shown.
+ * ===================================================================== */
+require_once __DIR__ . '/../../util/iexplore_media.php';
+$xpStats = [];      // exam id -> attempts, takers, passPct, rating, ratings, faces[]
+$xpLearners = 0;
+$xpAttempts = 0;
+$photoCol = qb_has_col($con, 'test_users', 'photo');
+$sr = @pg_query($con, "
+    SELECT ue.exam_id, COUNT(*) AS attempts, COUNT(DISTINCT ue.user_id) AS takers,
+           COUNT(*) FILTER (WHERE e.mastery_score IS NOT NULL) AS judged,
+           COUNT(*) FILTER (WHERE e.mastery_score IS NOT NULL AND e.total_questions > 0
+                            AND ue.score * 100.0 / e.total_questions >= e.mastery_score) AS passed
+    FROM test_user_exams ue
+    JOIN test_user_sessions s ON s.user_exam_id = ue.id AND s.status = 'submitted'
+    JOIN test_exams e ON e.id = ue.exam_id AND e.is_active = true
+    GROUP BY ue.exam_id");
+foreach (($sr ? pg_fetch_all($sr) : []) ?: [] as $r) {
+    $xpStats[(int)$r['exam_id']] = [
+        'attempts' => (int)$r['attempts'],
+        'takers'   => (int)$r['takers'],
+        'passPct'  => (int)$r['judged'] >= 5 ? (int)round($r['passed'] * 100 / $r['judged']) : null,
+        'rating'   => null,
+        'ratings'  => 0,
+        'faces'    => [],
+    ];
+}
+$sr = @pg_query($con, "
+    SELECT COUNT(DISTINCT ue.user_id) AS learners, COUNT(*) AS attempts
+    FROM test_user_exams ue JOIN test_user_sessions s ON s.user_exam_id = ue.id AND s.status = 'submitted'");
+if ($sr && ($r = pg_fetch_assoc($sr))) {
+    $xpLearners = (int)$r['learners'];
+    $xpAttempts = (int)$r['attempts'];
+}
+if ($xpStats && qb_has_table($con, 'test_exam_feedback')) {
+    $sr = @pg_query($con, "SELECT exam_id, ROUND(AVG(rating)::numeric, 1) AS avg, COUNT(*) AS n FROM test_exam_feedback WHERE rating IS NOT NULL GROUP BY exam_id");
+    foreach (($sr ? pg_fetch_all($sr) : []) ?: [] as $r) {
+        if (!isset($xpStats[(int)$r['exam_id']]) || (int)$r['n'] < 3) continue;   // too few ratings to be useful
+        $xpStats[(int)$r['exam_id']]['rating'] = (float)$r['avg'];
+        $xpStats[(int)$r['exam_id']]['ratings'] = (int)$r['n'];
+    }
+}
+if ($xpStats) {
+    $photoSql = $photoCol ? "CASE WHEN COALESCE(u.show_photo, true) THEN u.photo END" : "NULL";
+    $sr = @pg_query($con, "
+        SELECT exam_id, name, photo FROM (
+            SELECT ue.exam_id, u.name, $photoSql AS photo,
+                   ROW_NUMBER() OVER (PARTITION BY ue.exam_id ORDER BY ($photoSql) IS NULL, MAX(s.session_end) DESC NULLS LAST) AS rn
+            FROM test_user_exams ue
+            JOIN test_user_sessions s ON s.user_exam_id = ue.id AND s.status = 'submitted'
+            JOIN test_users u ON u.id::text = ue.user_id::text
+            GROUP BY ue.exam_id, u.id, u.name" . ($photoCol ? ", u.photo, u.show_photo" : "") . "
+        ) x WHERE rn <= 4 ORDER BY exam_id, rn");
+    foreach (($sr ? pg_fetch_all($sr) : []) ?: [] as $r) {
+        if (!isset($xpStats[(int)$r['exam_id']])) continue;
+        $xpStats[(int)$r['exam_id']]['faces'][] = [
+            'img' => $r['photo'] ? qb_image_url($r['photo'], '../', 64, 64) : '',
+            'ini' => iex_initials((string)$r['name']),
+            'bg'  => iex_avatar_color((string)$r['name']),
+        ];
+    }
+}
+$popular = array_filter(array_map(fn($st) => $st['takers'], $xpStats), fn($n) => $n >= 5);
+arsort($popular);
+$popular = array_flip(array_slice(array_keys($popular), 0, 5));   // the five most taken tests
+foreach ($exams as &$e) {
+    $e['stats'] = $xpStats[$e['id']] ?? ['attempts' => 0, 'takers' => 0, 'passPct' => null, 'rating' => null, 'ratings' => 0, 'faces' => []];
+    $e['popular'] = isset($popular[$e['id']]);
+}
+unset($e);
+
+/** The row of faces + "N learners" (HTML). */
+function xp_people(array $st, string $cls = ''): string
+{
+    if ($st['takers'] < 1) return '<div class="xp-people ' . $cls . ' none"><i class="bi bi-stars"></i> Be one of the first to take this test</div>';
+    $h = '<div class="xp-people ' . $cls . '"><span class="xp-faces" aria-hidden="true">';
+    foreach ($st['faces'] as $f) {
+        $h .= $f['img']
+            ? '<span class="xp-face" style="background:' . $f['bg'] . '"><img src="' . xp_h($f['img']) . '" alt="" loading="lazy" onerror="this.remove()">' . xp_h($f['ini']) . '</span>'
+            : '<span class="xp-face" style="background:' . $f['bg'] . '">' . xp_h($f['ini']) . '</span>';
+    }
+    $more = $st['takers'] - count($st['faces']);
+    if ($more > 0) $h .= '<span class="xp-face more">+' . ($more > 999 ? round($more / 1000, 1) . 'k' : $more) . '</span>';
+    $h .= '</span><span class="xp-people-txt"><strong>' . number_format($st['takers']) . '</strong> learner' . ($st['takers'] === 1 ? '' : 's') . ($cls === 'in-modal' ? ' took this test' : '') . '</span>';
+    if ($st['rating'] !== null) $h .= '<span class="xp-rate" title="' . $st['ratings'] . ' ratings"><i class="bi bi-star-fill"></i>' . number_format($st['rating'], 1) . '</span>';
+    return $h . '</div>';
+}
 $masterTotal = 0;
 foreach ($groupList as $g) {
     if ($g['id'] !== 0) {
@@ -302,6 +392,12 @@ foreach ($exams as $e) {
         'masteryScore' => $e['masteryScore'],
         'isCertification' => $e['isCertification'],
         'created' => $e['created'],
+        'takers' => $e['stats']['takers'],
+        'attempts' => $e['stats']['attempts'],
+        'passPct' => $e['stats']['passPct'],
+        'rating' => $e['stats']['rating'],
+        'ratings' => $e['stats']['ratings'],
+        'people' => xp_people($e['stats'], 'in-modal'),
     ];
 }
 $jsFlags = JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES;
@@ -317,145 +413,103 @@ function generateUserId()
     return str_pad(mt_rand(0, 999999999999), 12, '0', STR_PAD_LEFT);
 }
 
-// Function to handle post-login actions
-function afterLogin($con, $date)
+require_once __DIR__ . "/../../util/auth_guard.php";
+
+// After login, and on each visit while logged in: send the person to change their password when it is due.
+// $justLoggedIn records the login once (it used to be written on every visit).
+function afterLogin($con, $date, bool $justLoggedIn = false)
 {
     if (!isset($_SESSION['eid']) || !isset($_SESSION['user_type'])) {
         header("Location: index.php");
         exit;
     }
 
-    $user_id = $_SESSION['eid'];
-    $user_type = $_SESSION['user_type'];
-
-    // Fetch password-related details based on user type
-    $query = match ($user_type) {
-        'iexplore' => "SELECT password_updated_by, password_updated_on, default_pass_updated_on FROM test_users WHERE email='$user_id'",
-        'rssi-member' => "SELECT password_updated_by, password_updated_on, default_pass_updated_on FROM rssimyaccount_members WHERE email='$user_id'",
-        'tap' => "SELECT password_updated_by, password_updated_on, default_pass_updated_on FROM signup WHERE email='$user_id' AND is_active=true",
+    $user_id = (string) $_SESSION['eid'];
+    $table = match ($_SESSION['user_type']) {
+        'iexplore' => "test_users WHERE email = $1",
+        'rssi-member' => "rssimyaccount_members WHERE email = $1",
+        'tap' => "signup WHERE email = $1 AND is_active = true",
         default => null,
     };
-
-    if (!$query) {
+    if (!$table) {
         header("Location: error.php?message=Invalid user type");
         exit;
     }
 
-    $result = pg_query($con, $query);
+    $result = pg_query_params($con, "SELECT password_updated_by, password_updated_on, default_pass_updated_on FROM $table", [$user_id]);
     if (!$result) {
         header("Location: error.php?message=Database query failed");
         exit;
     }
-
     $row = pg_fetch_row($result);
     if (!$row) {
         header("Location: error.php?message=No data found");
         exit;
     }
 
-    // Store password-related details in the session
-    $password_updated_by = $row[0];
-    $password_updated_on = $row[1];
-    $default_pass_updated_on = $row[2];
+    if ($justLoggedIn) ag_log_login($con, $user_id);
 
     // Check if password reset is required
-    passwordCheck($password_updated_by, $password_updated_on, $default_pass_updated_on);
-
-    // Log the login attempt
-    $user_ip = $_SERVER['REMOTE_ADDR'];
-    pg_query($con, "INSERT INTO userlog_member VALUES (DEFAULT, '$user_id', '$user_ip', '$date')");
-
-    // Redirect to the appropriate page
-    // if (isset($_SESSION["login_redirect"])) {
-    //     $params = http_build_query($_SESSION["login_redirect_params"] ?? []);
-    //     header("Location: " . $_SESSION["login_redirect"] . '?' . $params);
-    //     unset($_SESSION["login_redirect"], $_SESSION["login_redirect_params"]);
-    // } else {
-    //     header("Location: home.php");
-    // }
-    // exit;
+    passwordCheck($row[0], $row[1], $row[2]);
 }
+
+// Keep the iExplore copy of a staff member or applicant (test_users) up to date
+function syncTestUser($con, string $email, string $name, string $type, ?string $contact, string $date): void
+{
+    $r = pg_query_params($con, "SELECT id FROM test_users WHERE email = $1", [$email]);
+    $tu = $r ? pg_fetch_assoc($r) : null;
+    if (!$tu) {
+        pg_query_params($con, "INSERT INTO test_users (id, name, email, user_type, contact, created_at) VALUES ($1, $2, $3, $4, $5, $6)",
+            [generateUserId(), $name, $email, $type, $contact, $date]);
+    } else {
+        pg_query_params($con, "UPDATE test_users SET name = $1, user_type = $2, contact = $3 WHERE id = $4", [$name, $type, $contact, $tu['id']]);
+    }
+}
+
 // Function to handle login
 function checkLogin($con, $date)
 {
     global $login_failed_dialog;
 
-    $username = $_POST['eid'];
-    $password = $_POST['pass'];
+    $username = trim((string) ($_POST['eid'] ?? ''));
+    $password = (string) ($_POST['pass'] ?? '');
+    $account = 'iexplore:' . strtolower($username);
 
-    // Check in rssi-member (rssimyaccount_members table)
-    $query = "SELECT password, absconding, fullname, email, phone FROM rssimyaccount_members WHERE email='$username'";
-    $result = pg_query($con, $query);
-    if ($result && $user = pg_fetch_assoc($result)) {
-        if ($user['password'] !== null && password_verify($password, $user['password'])) {
-            if (!empty($user['absconding'])) {
-                $login_failed_dialog = "Your account has been flagged as inactive. Please contact support.";
-            } else {
-                $_SESSION['eid'] = $user['email'];
-                $_SESSION['user_type'] = 'rssi-member';
-
-                // Insert or update user in test_users table
-                $test_user_query = pg_query($con, "SELECT id, name, email, user_type, contact FROM test_users WHERE email='{$user['email']}'");
-                $test_user = pg_fetch_assoc($test_user_query);
-
-                if (!$test_user) {
-                    $new_user_id = generateUserId();
-                    pg_query($con, "INSERT INTO test_users (id, name, email, user_type, contact, created_at) VALUES ('$new_user_id', '{$user['fullname']}', '{$user['email']}', 'rssi-member', '{$user['phone']}', '$date')");
-                } else {
-                    pg_query($con, "UPDATE test_users SET name='{$user['fullname']}', email='{$user['email']}', user_type='rssi-member', contact='{$user['phone']}' WHERE id='{$test_user['id']}'");
-                }
-
-                afterLogin($con, $date);
-                return; // Exit the function after successful login
-            }
-        }
+    if ($username === '' || $password === '') {
+        $login_failed_dialog = "Enter your email and password.";
+        return;
+    }
+    if ($msg = ag_login_blocked($con, $account)) {
+        $login_failed_dialog = $msg;
+        return;
     }
 
-    // Check in tap (signup table)
-    $query = "SELECT password, absconding, applicant_name, email, telephone FROM signup WHERE email='$username' AND is_active=true";
-    $result = pg_query($con, $query);
-    if ($result && $user = pg_fetch_assoc($result)) {
-        if ($user['password'] !== null && password_verify($password, $user['password'])) {
-            if (!empty($user['absconding'])) {
-                $login_failed_dialog = "Your account has been flagged as inactive. Please contact support.";
-            } else {
-                $_SESSION['eid'] = $username;
-                $_SESSION['user_type'] = 'tap';
+    // Who this is: RSSI staff first, then applicants, then people who signed up on iExplore
+    $sources = [
+        ['rssi-member', "SELECT password, absconding, fullname AS name, email, phone AS contact FROM rssimyaccount_members WHERE email = $1"],
+        ['tap', "SELECT password, absconding, applicant_name AS name, email, telephone AS contact FROM signup WHERE email = $1 AND is_active = true"],
+        ['iexplore', "SELECT password, absconding, name, email, contact FROM test_users WHERE email = $1"],
+    ];
+    foreach ($sources as [$type, $sql]) {
+        $result = pg_query_params($con, $sql, [$username]);
+        $user = $result ? pg_fetch_assoc($result) : null;
+        if (!$user || $user['password'] === null || !password_verify($password, $user['password'])) continue;
 
-                // Insert or update user in test_users table
-                $test_user_query = pg_query($con, "SELECT id, name, email, user_type, contact FROM test_users WHERE email='{$user['email']}'");
-                $test_user = pg_fetch_assoc($test_user_query);
-
-                if (!$test_user) {
-                    $new_user_id = generateUserId();
-                    pg_query($con, "INSERT INTO test_users (id, name, email, user_type, contact, created_at) VALUES ('$new_user_id', '{$user['applicant_name']}', '{$user['email']}', 'tap', '{$user['telephone']}', '$date')");
-                } else {
-                    pg_query($con, "UPDATE test_users SET name='{$user['applicant_name']}', email='{$user['email']}', user_type='tap', contact='{$user['telephone']}' WHERE id='{$test_user['id']}'");
-                }
-
-                afterLogin($con, $date);
-                return; // Exit the function after successful login
-            }
+        if (!empty($user['absconding'])) {
+            $login_failed_dialog = "Your account has been flagged as inactive. Please contact support.";
+            return;
         }
+        if ($type !== 'iexplore') syncTestUser($con, $user['email'], (string) $user['name'], $type, $user['contact'], $date);
+
+        ag_clear($con, $account, 'password');
+        session_regenerate_id(true);
+        $_SESSION['eid'] = $type === 'rssi-member' ? $user['email'] : $username;
+        $_SESSION['user_type'] = $type;
+        afterLogin($con, $date, true);
+        return;
     }
 
-    // Check in iexplore (test_users table)
-    $query = "SELECT password, absconding FROM test_users WHERE email='$username'";
-    $result = pg_query($con, $query);
-    if ($result && $user = pg_fetch_assoc($result)) {
-        if ($user['password'] !== null && password_verify($password, $user['password'])) {
-            if (!empty($user['absconding'])) {
-                $login_failed_dialog = "Your account has been flagged as inactive. Please contact support.";
-            } else {
-                $_SESSION['eid'] = $username;
-                $_SESSION['user_type'] = 'iexplore';
-                afterLogin($con, $date);
-                return; // Exit the function after successful login
-            }
-        }
-    }
-
-    // If no match found
+    ag_login_failed($con, $account);
     $login_failed_dialog = "Incorrect username or password.";
 }
 
@@ -904,6 +958,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['form_identifier']) &&
             color: #b91c1c;
         }
 
+        .xp-pill.popular {
+            background: #fff7ed;
+            color: #c2410c;
+        }
+
         .xp-pill.lang {
             background: #f3f4f6;
             color: #374151;
@@ -931,6 +990,21 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['form_identifier']) &&
             color: var(--xp-primary);
             margin-right: .3rem;
         }
+
+        .xp-people { display: flex; align-items: center; flex-wrap: nowrap; white-space: nowrap; gap: .5rem; font-size: .82rem; color: #4b5563; margin: 0 0 .85rem; min-height: 30px; }
+        .xp-people.none { color: var(--xp-muted); }
+        .xp-people.none i { color: #d97706; }
+        .xp-faces { display: inline-flex; }
+        .xp-face { position: relative; width: 28px; height: 28px; border-radius: 50%; border: 2px solid #fff; margin-left: -8px; display: inline-flex; align-items: center; justify-content: center; font-size: .62rem; font-weight: 700; color: #334155; overflow: hidden; box-shadow: 0 0 0 1px #e5e7eb; }
+        .xp-face:first-child { margin-left: 0; }
+        .xp-face img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+        .xp-face.more { background: #eef2ff; color: #3730a3; font-size: .6rem; }
+        .xp-people-txt strong { color: #111827; }
+        .xp-rate { margin-left: auto; color: #92400e; background: #fef3c7; border-radius: 20px; padding: 1px 8px; font-weight: 600; }
+        .xp-rate i { color: #f59e0b; margin-right: 3px; font-size: .75rem; }
+        .xp-people.in-modal { margin: 0; font-size: .9rem; }
+        .xp-people.in-modal .xp-face { width: 34px; height: 34px; font-size: .7rem; }
+        .xp-people-facts { font-size: .8rem; color: var(--xp-muted); margin-top: .35rem; }
 
         .xp-topics {
             font-size: .8rem;
@@ -1052,6 +1126,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['form_identifier']) &&
                 <span><strong><?= (int)$masterTotal ?></strong>exams</span>
                 <span><strong><?= (int)$groupTotal ?></strong>exam groups</span>
                 <span><strong><?= number_format($totalQuestions) ?></strong>questions</span>
+                <?php if ($xpLearners > 0) : ?><span><strong><?= number_format($xpLearners) ?></strong>learners</span><?php endif; ?>
+                <?php if ($xpAttempts > 0) : ?><span><strong><?= number_format($xpAttempts) ?></strong>tests taken</span><?php endif; ?>
             </div>
 
             <?php if ($groupList) : ?>
@@ -1197,6 +1273,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['form_identifier']) &&
                         </div>
                         <select id="xpSort" class="form-select form-select-sm" style="width:auto;" aria-label="Sort tests">
                             <option value="new">Newest first</option>
+                            <option value="pop">Most taken</option>
                             <option value="name">Name A - Z</option>
                             <option value="dur">Shortest first</option>
                             <option value="qs">Most questions</option>
@@ -1230,6 +1307,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['form_identifier']) &&
                             data-duration="<?= $e['duration'] ?>"
                             data-questions="<?= $e['questions'] ?>"
                             data-created="<?= $e['ts'] ?>"
+                            data-takers="<?= (int)$e['stats']['takers'] ?>"
                             data-name="<?= xp_h(mb_strtolower($e['name'], 'UTF-8')) ?>"
                             data-search="<?= xp_h($search) ?>">
                             <div class="xp-card">
@@ -1239,6 +1317,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['form_identifier']) &&
                                     <span class="xp-pill <?= $e['paid'] ? 'paid' : 'free' ?>"><?= $e['paid'] ? 'Paid' : 'Free' ?></span>
                                     <?php if ($e['isCertification']) : ?><span class="xp-pill cert"><i class="bi bi-award me-1"></i>Certification</span><?php endif; ?>
                                     <?php if ($e['sectionWise']) : ?><span class="xp-pill section">Section-wise</span><?php endif; ?>
+                                    <?php if ($e['popular']) : ?><span class="xp-pill popular"><i class="bi bi-fire me-1"></i>Popular</span><?php endif; ?>
                                     <?php if ($e['isNew']) : ?><span class="xp-pill new">New</span><?php endif; ?>
                                 </div>
 
@@ -1258,6 +1337,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['form_identifier']) &&
                                         &nbsp;
                                     <?php endif; ?>
                                 </p>
+
+                                <?= xp_people($e['stats']) ?>
 
                                 <button type="button" class="btn btn-xp w-100 xp-open" data-exam-id="<?= $e['id'] ?>">
                                     View details &amp; start <i class="bi bi-arrow-right ms-1"></i>
@@ -1318,6 +1399,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['form_identifier']) &&
                 </div>
                 <div class="modal-body">
                     <div class="row g-2 mb-3" id="xpFacts"></div>
+                    <div id="xpPeople" class="mb-3"></div>
 
                     <div id="xpNotes"></div>
 
@@ -1473,6 +1555,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['form_identifier']) &&
                         return (a, b) => a.dataset.duration - b.dataset.duration || a.dataset.name.localeCompare(b.dataset.name);
                     case 'qs':
                         return (a, b) => b.dataset.questions - a.dataset.questions;
+                    case 'pop':
+                        return (a, b) => b.dataset.takers - a.dataset.takers || b.dataset.created - a.dataset.created;
                     default:
                         return (a, b) => b.dataset.created - a.dataset.created;
                 }
@@ -1626,7 +1710,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['form_identifier']) &&
                 state.section = p.get('section') === '1';
                 state.dur = DUR_LABEL[p.get('dur')] ? p.get('dur') : '';
                 state.q = p.get('q') || '';
-                state.sort = ['new', 'name', 'dur', 'qs'].includes(p.get('sort')) ? p.get('sort') : 'new';
+                state.sort = ['new', 'pop', 'name', 'dur', 'qs'].includes(p.get('sort')) ? p.get('sort') : 'new';
             }
 
             function syncInputs() {
@@ -1810,6 +1894,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['form_identifier']) &&
                     fact('Language', e.langs.length ? esc(e.langs.join(', ')) : '-', 'bi-translate') +
                     fact('Price', e.paid ? 'Paid' : 'Free', 'bi-tag') +
                     (e.masteryScore !== null ? fact('Mastery score', esc(formatScore(e.masteryScore)), 'bi-trophy') : '');
+                $('#xpPeople').innerHTML = e.people +
+                    (e.attempts ? `<div class="xp-people-facts">${e.attempts.toLocaleString('en-IN')} attempt${e.attempts === 1 ? '' : 's'} so far` +
+                        (e.passPct !== null ? ` · ${e.passPct}% passed` : '') +
+                        (e.rating !== null ? ` · rated ${e.rating.toFixed(1)} / 5 by ${e.ratings} learners` : '') + '</div>' : '');
 
                 const notes = [];
                 if (e.isCertification) {
@@ -2060,4 +2148,4 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['form_identifier']) &&
     </script>
 </body>
 
-</html>
+</html>

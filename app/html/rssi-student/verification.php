@@ -4,8 +4,8 @@ require_once __DIR__ . "/../../bootstrap.php";
 include("../../util/login_util.php");
 // @$id = strtoupper($_POST['get_id']);
 @$id = strtoupper($_GET['get_id']);
-$view_users_query = "select * from rssimyprofile_student WHERE student_id='$id'"; //select query for viewing users.  
-$run = pg_query($con, $view_users_query); //here run the sql query.  
+// the ID comes from a QR code anyone can scan, so it is passed as a parameter, never pasted into the SQL
+$run = pg_query_params($con, "select * from rssimyprofile_student WHERE student_id = $1", [(string)$id]);
 
 while ($row = pg_fetch_array($run)) //while look to fetch the result and store in a array $row.  
 {
@@ -166,4 +166,4 @@ while ($row = pg_fetch_array($run)) //while look to fetch the result and store i
     </script>
 </body>
 
-</html>
+</html>

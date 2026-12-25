@@ -153,7 +153,7 @@ function checkPageAccess()
             // Split the page string into an array, remove ".php" and add to the role access control
             $pages = explode(",", trim($row['pages'], "{}"));
             $roleAccessControl[$row['role_name']] = array_map(function ($page) {
-                return rtrim($page, ".php"); // Remove ".php" from page name
+                return preg_replace('/\.php$/', '', trim($page, '" ')); // Remove only the ".php" ending (rtrim also cut letters like p/h)
             }, $pages);
         }
     } else {

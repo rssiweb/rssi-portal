@@ -244,7 +244,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['form_identifier']) &&
                                         </div>
 
                                         <div class="col-12">
-                                            <button class="btn btn-primary w-100" type="submit" name="login">Login</button>
+                                            <input type="hidden" name="login" value="1"><button class="btn btn-primary w-100" type="submit" name="login" id="loginBtn">Login</button>
                                         </div>
 
                                         <div class="col-12">
@@ -370,6 +370,22 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['form_identifier']) &&
         }
     </script>
 
+    <script>
+        // Sign-in: once the form is sent, the button shows that it is working (useful on a slow connection)
+        (function () {
+            const form = document.querySelector('form[name="login"]'), btn = document.getElementById('loginBtn');
+            if (!form || !btn) return;
+            form.addEventListener('submit', function (e) {
+                if (e.defaultPrevented || !form.checkValidity()) return;
+                setTimeout(function () {
+                    btn.disabled = true;
+                    btn.innerHTML = '<span class="spinner-border spinner-border-sm me-1" role="status" aria-hidden="true"></span> Signing in…';
+                }, 0);
+            });
+            // coming back with the browser's Back button: make the button usable again
+            window.addEventListener('pageshow', function () { btn.disabled = false; btn.textContent = 'Login'; });
+        })();
+    </script>
 </body>
 
 </html>

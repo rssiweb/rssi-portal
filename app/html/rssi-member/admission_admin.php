@@ -1168,6 +1168,10 @@ foreach ($card_access_levels as $card => $required_level) {
                     <div class="contact-info hr-contact">
                         <div><i class="bi bi-telephone"></i><?= htmlspecialchars($array['contact'] ?? '') ?: 'No contact' ?></div>
                         <div><i class="bi bi-envelope"></i><?= htmlspecialchars($array['emailaddress'] ?? '') ?: 'No email' ?></div>
+                        <?php require_once __DIR__ . '/../../util/student_portal.php';
+                        if (srl_can_create($con, (string)$associatenumber, $role ?? null, $filterstatus ?? null)): ?>
+                            <div><i class="bi bi-key"></i><a href="student_password_links.php?q=<?= urlencode((string)$array['student_id']) ?>">Password reset link</a></div>
+                        <?php endif; ?>
                         <div><i class="bi bi-geo-alt"></i><?= $displayLocation !== null ? htmlspecialchars($displayLocation) : 'No location found' ?></div>
                     </div>
                 </div>

@@ -1,471 +1,153 @@
 <?php
-require_once __DIR__ . "/../../bootstrap.php";
+require_once __DIR__ . '/includes/sp_core.php';
+require_once __DIR__ . '/includes/sp_data.php';
+sp_start('library');
+$s = $SP['student'];
+$sid = (string)$s['student_id'];
 
-include("../../util/login_util.php");
-
-if (!isLoggedIn("sid")) {
-    $_SESSION["login_redirect"] = $_SERVER["PHP_SELF"];
-    header("Location: index.php");
-    exit;
+/* A request is the same as when a teacher orders a book for a student (rssi-member/books.php):
+   one copy is set aside (pending) and the centre in-charge issues it. */
+if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST' && isset($_POST['request_book'])) {
+    $back = function ($ok, $msg) {
+        $_SESSION['lib_flash'] = [$ok, $msg];
+        header('Location: library.php' . (isset($_GET['q']) ? '?' . http_build_query(['q' => $_GET['q']]) : ''));
+        exit;
+    };
+    $bookId = (int)($_POST['book_id'] ?? 0);
+    pg_query($con, 'BEGIN');
+    $open = pg_query_params($con, "SELECT COUNT(*) FROM book_orders WHERE user_id = $1 AND book_id = $2 AND status IN ('pending','issued')", [$sid, $bookId]);
+    if ($open && (int)pg_fetch_result($open, 0, 0) > 0) { pg_query($con, 'ROLLBACK'); $back(false, 'You already have this book, or a request for it.'); }
+    $take = pg_query_params($con, "UPDATE books SET available_copies = available_copies - 1 WHERE book_id = $1 AND status = 'available' AND available_copies > 0 RETURNING title", [$bookId]);
+    if (!$take || pg_num_rows($take) === 0) { pg_query($con, 'ROLLBACK'); $back(false, 'Sorry, no copy of this book is free right now.'); }
+    $title = pg_fetch_result($take, 0, 0);
+    $ins = pg_query_params($con, "INSERT INTO book_orders (book_id, user_id, user_type, status, ordered_by) VALUES ($1, $2, 'student', 'pending', $2)", [$bookId, $sid]);
+    if (!$ins) { pg_query($con, 'ROLLBACK'); $back(false, 'Your request could not be saved. Please try again.'); }
+    pg_query($con, 'COMMIT');
+    try {
+        require_once __DIR__ . '/../../util/email.php';
+        $ci = pg_query($con, "SELECT alt_email, fullname FROM rssimyaccount_members WHERE position = 'Centre Incharge' AND filterstatus = 'Active' AND COALESCE(alt_email, '') <> ''");
+        while ($ci && ($row = pg_fetch_assoc($ci))) {
+            sendEmail("book_order_placed", ["name" => $row['fullname'] ?: 'Centre Incharge', "book_id" => $bookId, "current_datetime" => date("d/m/Y g:i a")], $row['alt_email']);
+        }
+    } catch (Throwable $e) {
+        error_log('[student library] email: ' . $e->getMessage());
+    }
+    $back(true, "Requested \"$title\". Collect it from your centre once it is issued.");
 }
+$flash = $_SESSION['lib_flash'] ?? null;
+unset($_SESSION['lib_flash']);
 
-if ($password_updated_by == null || $password_updated_on < $default_pass_updated_on) {
+$q = trim((string)($_GET['q'] ?? ''));
+$cat = trim((string)($_GET['cat'] ?? ''));
+$cats = array_column(spd_rows($con, "SELECT DISTINCT category FROM books WHERE COALESCE(category, '') <> '' AND COALESCE(status, 'available') <> 'removed' ORDER BY 1"), 'category');
+$params = [];
+$where = ["COALESCE(b.status, 'available') <> 'removed'"];
+if ($q !== '') { $params[] = '%' . addcslashes($q, '%_\\') . '%'; $where[] = "CONCAT_WS(' ', b.title, b.author, b.isbn, b.publisher) ILIKE $" . count($params); }
+if ($cat !== '') { $params[] = $cat; $where[] = 'b.category = $' . count($params); }
+$books = spd_rows($con, "SELECT b.book_id, b.title, b.author, b.category, b.publisher, b.available_copies, b.total_copies, b.cover_image, b.status, b.location
+                         FROM books b WHERE " . implode(' AND ', $where) . " ORDER BY (b.available_copies > 0) DESC, b.title LIMIT 120", $params);
+$mine = spd_books($con, $sid);
+$openIds = array_column(array_filter($mine, fn($o) => in_array($o['status'], ['pending', 'issued'], true)), 'book_id');
+$fines = array_sum(array_map(fn($o) => $o['status'] === 'returned' && $o['fine_settled'] !== 't' ? (float)$o['fine_amount'] : 0, $mine));
+$cover = function ($url) {
+    $url = (string)$url;
+    if ($url === '') return '';
+    if (preg_match('~/d/([a-zA-Z0-9_-]+)~', $url, $m) || preg_match('~[?&]id=([a-zA-Z0-9_-]+)~', $url, $m)) return '../proxy_image.php?id=' . $m[1] . '&w=300&h=400';
+    return $url;
+};
 
-    echo '<script type="text/javascript">';
-    echo 'window.location.href = "defaultpasswordreset.php";';
-    echo '</script>';
-}
-
-if ($filterstatus != 'Active') {
-
-    echo '<script type="text/javascript">';
-    echo 'alert("Access Denied. You are not authorized to access this web page.");';
-    echo 'window.location.href = "home.php";';
-    echo '</script>';
-}
+sp_header('Library', 'library');
 ?>
-
-<!DOCTYPE html>
-<html lang="en">
-
-<head>
-<!-- Google tag (gtag.js) -->
-<script async src="https://www.googletagmanager.com/gtag/js?id=AW-11316670180"></script>
-<script>
-  window.dataLayer = window.dataLayer || [];
-  function gtag(){dataLayer.push(arguments);}
-  gtag('js', new Date());
-
-  gtag('config', 'AW-11316670180');
-</script>
-    <meta name="description" content="">
-    <meta name="author" content="">
-    <meta charset="UTF-8">
-    <meta http-equiv="X-UA-Compatible" content="IE=Edge">
-    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
-    <title>Library</title>
-    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap@3.3.7/dist/css/bootstrap.min.css" integrity="sha384-BVYiiSIFeK1dGmJRAkycuHAHRg32OmUcww7on3RYdg4Va+PmSTsz/K68vbdEjh4u" crossorigin="anonymous">
-    <link rel="shortcut icon" href="../img/favicon.ico" type="image/x-icon" />
-    <link rel="stylesheet" href="https://stackpath.bootstrapcdn.com/bootstrap/4.3.1/css/bootstrap.min.css" integrity="sha384-ggOyR0iXCbMQv3Xipma34MD+dH/1fQ784/j6cY/iJTQUOhcWr7x9JvoRxT2MZw1T" crossorigin="anonymous">
-    <!-- Main css -->
-<link rel="stylesheet" href="/css/style.css" />
-    <script src="//cdnjs.cloudflare.com/ajax/libs/jquery/3.2.1/jquery.min.js"></script>
-    <script src="https://cdn.jsdelivr.net/npm/bootstrap@3.3.7/dist/js/bootstrap.min.js" integrity="sha384-Tc5IQib027qvyjSMfHjOMaLkfuWVxZxUPnCJA7l2mCWNIpG9mGCD8wGNIcPD7Txa" crossorigin="anonymous"></script>
-    <script src="https://kit.fontawesome.com/58c4cdb942.js" crossorigin="anonymous"></script>
-    <!------ Include the above in your HEAD tag ---------->
-
-    <script src="https://cdn.jsdelivr.net/gh/manucaralmo/GlowCookies@3.0.1/src/glowCookies.min.js"></script>
-    <!-- Glow Cookies v3.0.1 -->
-    <script>
-        glowCookies.start('en', {
-            analytics: 'G-S25QWTFJ2S',
-            //facebookPixel: '',
-            policyLink: 'https://www.rssi.in/disclaimer'
-        });
-    </script>
-
-</head>
-
-
-
-
 <style>
-    body {
-        line-height: unset;
-    }
-
-    body,
-    h1,
-    h2,
-    h3,
-    h4,
-    h5,
-    h6 {
-        font-weight: unset;
-    }
-
-    .text-center {
-        text-align: left !important;
-    }
-
-    .table-striped tbody tr:nth-of-type(odd) {
-        background-color: #fff;
-    }
-
-    .table-striped tbody tr {
-        background-color: #FAFAFB
-    }
-
-    input,
-    select {
-        width: 150px;
-    }
-
-    input:focus,
-    textarea:focus,
-    select:focus {
-        outline: none;
-    }
-
-    .exam_btn:hover {
-        background: #90BAA4;
-        border: 1px solid #90BAA4;
-    }
-
-    .columnExam2 {
-        float: left;
-        width: unset !important;
-        padding-top: 1%;
-    }
-
-    table.table a {
-        margin: 0;
-        color: whitesmoke;
-    }
-
-    .col2ass {
-        margin-left: 5%;
-    }
-
-    .col2 {
-        width: unset;
-        margin-top: 4%;
-        margin-left: 5%;
-    }
-
-    .table-striped>tbody>tr:nth-child(odd)>td,
-    .table-striped>tbody>tr:nth-child(odd)>th {
-        background-color: unset;
-    }
-
-    h1,
-    h2,
-    h3,
-    h4,
-    h5,
-    h6 {
-        font-family: Roboto;
-    }
-
-    .profile-info .profile-details .profile-title {
-        color: rgba(174, 178, 183, 1.0);
-        font-size: 13px !important;
-        margin: 0px 0px 6px 14px !important;
-        line-height: unset !important;
-    }
-
-    .profile-info .profile-details h3 {
-        margin: 19px 0px 5px 14px;
-        line-height: 1.7;
-    }
-
-    #main-menu-wrapper ul {
-        margin-top: 2px;
-    }
-
-    .dropdown-toggle::after {
-        display: none;
-    }
-
-    .col2ass {
-        width: 15%;
-        margin-top: 25px;
-    }
-
-    @media screen and (max-width: 800px) {
-
-        .col1,
-        .col2,
-        .col2ass {
-            width: 100%;
-            padding-left: 3%;
-            margin-top: 10px;
-        }
-    }
-
-    .btn {
-        background-color: DodgerBlue;
-        border: none;
-        cursor: pointer;
-    }
-
-    /* Darker background on mouse-over */
-    .btn:hover {
-        background-color: #90BAA4;
-    }
-
-    .visited {
-        background-color: #90BAA4;
-    }
-
-    a.disabled {
-        pointer-events: none;
-        cursor: default;
-    }
+    .lb-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 14px; }
+    .lb-book { border: 1px solid var(--rm-line); border-radius: 12px; overflow: hidden; background: #fff; display: flex; flex-direction: column; }
+    .lb-cover { aspect-ratio: 3 / 4; background: var(--rm-soft); position: relative; display: flex; align-items: center; justify-content: center; color: var(--rm-sub); font-size: 2rem; }
+    .lb-cover img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+    .lb-body { padding: 10px 12px; display: flex; flex-direction: column; gap: 4px; flex: 1; }
+    .lb-body b { font-size: .92rem; line-height: 1.25; }
+    .lb-body small { color: var(--rm-sub); }
+    .lb-body form, .lb-body .lb-act { margin-top: auto; padding-top: 6px; }
 </style>
-<!-- =========================
-     NAVIGATION LINKS     
-============================== -->
+<div class="sp-title mb-3">
+    <h1>Library</h1>
+    <p>Find a book and request it. Your centre in-charge issues it and tells you the return date.</p>
+</div>
+<?php if ($flash): ?>
+    <div class="alert alert-<?php echo $flash[0] ? 'success' : 'warning'; ?> alert-dismissible"><i class="bi <?php echo $flash[0] ? 'bi-check2-circle' : 'bi-exclamation-triangle'; ?>"></i> <?php echo sp_e($flash[1]); ?><button type="button" class="btn-close" data-bs-dismiss="alert"></button></div>
+<?php endif; ?>
 
-<body>
-    <?php $library_active = 'active'; ?>
-    <?php include 'header.php'; ?>
-
-    <section id="main-content">
-        <section class="wrapper main-wrapper row">
-            <div class="col-md-12">
-
-                
-
-                    <div class="container">
-                        <!--<span style="color: #F2545F; display: inline;"></span>
-                        <p style="display: inline;">You have to enter at least one value to get the question paper.</p>-->
-                        <div class="row" style="background-color: rgb(255, 245,
-                194);height: 110%; padding-top: 0; padding-bottom:
-                1.5%;padding-left: 1.5%">
-
-
-                            <div class="col2ass">
-                                <label for="name">Class<span style="color: #F2545F"></span>&nbsp;</label>
-                                <select name="name" id="name" class="notranslate">
-                                    <option value="--" selected>ALL</option>
-                                    <option>1</option>
-                                    <option>2</option>
-                                    <option>3</option>
-                                    <option>4</option>
-                                    <option>5</option>
-                                    <option>6</option>
-                                    <option>7</option>
-                                    <option>8</option>
-                                    <option>9</option>
-                                    <option>10</option>
-                                    <option>11</option>
-                                    <option>12</option>
-                                    <option>Other</option>
-                                </select>
-                            </div>
-                            <div class="col2ass">
-                                <label for="name1">Subject<span style="color: #F2545F"></span>&nbsp;</label>
-                                <select name="name1" id="name1" class="notranslate">
-                                    <option value="--" selected>ALL</option>
-                                    <option>English</option>
-                                    <option>Hindi</option>
-                                    <option>Bengali</option>
-                                    <option>Sanskrit</option>
-                                    <option>Physics</option>
-                                    <option>Chemistry</option>
-                                    <option>Mathematics</option>
-                                    <option>Biology</option>
-                                    <option>Science</option>
-                                    <option>Social Science</option>
-                                    <option>Computer</option>
-                                    <option>GK/Current Affairs</option>
-                                    <option>Accountancy</option>
-                                    <option>Business Studies</option>
-                                    <option>Other</option>
-                                </select>
-                            </div>
-                            <div class="col2ass">
-                                <label for="name2">Language<span style="color: #F2545F"></span>&nbsp;</label>
-                                <select name="name2" id="name2" class="notranslate">
-                                    <option value="--" selected>ALL</option>
-                                    <option>Hindi</option>
-                                    <option>English</option>
-                                    <option>Bengali</option>
-                                </select>
-                            </div>
-                            <div class="col2">
-                                <button id=search type="button1" class="exam_btn" onclick="loaddata()"><i class="bi bi-search"></i>
-                                    search</button>
-                                <a href="library_status.php"><button type="button" class="exam_btn"><i class="fas fa-shopping-bag"></i>
-                                        My Book</button></a>
-                            </div>
-
-
-                        </div>
-                    </div>
-
-
-                    <div class="container">
-                        <div class="row">
-                            <div class="col">
-
-                                <body>
-                                    <div class="container text-center my-4" style="overflow-x:
-                            auto;">
-                                        <!-- Table  -->
-                                        <table class="table bordered table-striped" id="testTable">
-                                            <!-- Table head -->
-                                            <thead style="background-color: whitesmoke;
-                                    font-style: oblique;">
-                                                <tr>
-                                                    <th><b>Book Reg. No</b></th>
-                                                    <th><b>Name of the book</b></th>
-                                                    <th><b>Author</b></th>
-                                                    <!--<th><b>ISBN</b></th>-->
-                                                    <!--<th><b>Price (₹)</b></th>-->
-                                                    <th><b>Subject</b></th>
-                                                    <th><b>Class</b></th>
-                                                    <th><b>Board</b></th>
-                                                    <th><b>Language</b></th>
-                                                    <!--<th><b>Availability</b></th>-->
-                                                    <th><b>Order Now</b></th>
-
-
-
-                                                </tr>
-                                            </thead>
-                                            <!-- Table head -->
-
-                                            <!-- Table body -->
-                                            <tbody id="demo">
-
-
-                                            </tbody>
-                                            <!-- Table body -->
-                                        </table>
-                                        <!-- Table  -->
-
-                                    </div>
-
-                            </div>
-                        </div>
-                    </div>
-
-                </section>
+<div class="card">
+    <div class="card-body">
+        <h5 class="card-title">My books</h5>
+        <?php if ($fines > 0.5): ?>
+            <div class="sp-note warn mb-2"><i class="bi bi-cash-coin ic"></i><div><p>You have a late-return fine of <b><?php echo sp_money($fines); ?></b>. Please pay it at your centre.</p></div></div>
+        <?php endif; ?>
+        <?php if (!$mine): ?>
+            <div class="sp-empty">You have not borrowed any books yet.</div>
+        <?php else: ?>
+            <div class="table-responsive">
+                <table class="table sp-table mb-0">
+                    <thead><tr><th>Book</th><th>Status</th><th>Issued</th><th>Return by</th><th>Returned</th></tr></thead>
+                    <tbody>
+                        <?php foreach ($mine as $o):
+                            $pill = $o['status'] === 'pending' ? ['info', 'Requested'] : ($o['status'] === 'issued' ? ($o['overdue'] ? ['bad', 'Overdue'] : ['ok', 'With you']) : ['', 'Returned']); ?>
+                            <tr>
+                                <td><b><?php echo sp_e($o['title']); ?></b><?php echo $o['author'] ? '<br><small class="text-muted">' . sp_e($o['author']) . '</small>' : ''; ?></td>
+                                <td><span class="sp-pill <?php echo $pill[0]; ?>"><?php echo $pill[1]; ?></span><?php echo $o['status'] === 'pending' ? '<br><small class="text-muted">Collect from your centre</small>' : ''; ?></td>
+                                <td><?php echo sp_e(sp_date($o['issue_date']) ?: '—'); ?></td>
+                                <td class="<?php echo $o['overdue'] ? 'text-danger fw-semibold' : ''; ?>"><?php echo sp_e(sp_date($o['due_date']) ?: '—'); ?></td>
+                                <td><?php echo sp_e(sp_date($o['return_date']) ?: '—'); ?><?php echo (float)$o['fine_amount'] > 0 ? '<br><small class="text-danger">Fine ' . sp_money($o['fine_amount']) . ($o['fine_settled'] === 't' ? ' (paid)' : '') . '</small>' : ''; ?></td>
+                            </tr>
+                        <?php endforeach; ?>
+                    </tbody>
+                </table>
             </div>
-        </section>
-    </section>
-    <!-- =========================
-     SCRIPTS   
-============================== -->
-    <script type="text/javascript">
-        var clicks = 0;
+        <?php endif; ?>
+    </div>
+</div>
 
-        function onClick(event) {
-            event.className = "btn visited";
-        };
-    </script>
-    <script>
-        // Initiate an Ajax request on button click
-        $(document).on("click", "button1", function() {
-            // Adding timestamp to set cache false
-            $.get("library.php?v=" + $.now(), function(data) {
-                $("body").html(data);
-            });
-        });
-
-        // Add remove loading class on body element depending on Ajax request status
-        $(document).on({
-            ajaxStart: function() {
-                $("body").addClass("loading");
-            },
-            ajaxStop: function() {
-                $("body").removeClass("loading");
-            }
-        });
-    </script>
-    <script>
-        function loaddata() {
-            var class1 = document.getElementById('name').value
-            var subject = document.getElementById('name1').value
-            var language = document.getElementById('name2').value
-
-            $.getJSON("https://sheets.googleapis.com/v4/spreadsheets/1iwtUG3z5orDmOhgN_gIEIA7yf1waA3jrgMO9pDUHnbE/values/booklist?alt=json&key=AIzaSyAO7Z3VLtKImi3UGFE6n6QKhDqfDBBCT3o",
-                function(data) {
-                    document.getElementById('demo').innerHTML = ""
-                    var sheetData = data.values;
-                    var i;
-                    var records = []
-                    for (i = 0; i < sheetData.length; i++) {
-                        var Bookregistrationnumber = sheetData[i][1];
-                        var Nameofthebook = sheetData[i][2];
-                        var Author = sheetData[i][3];
-                        var Isbn = sheetData[i][4];
-                        var Price = sheetData[i][5];
-                        var Subject = sheetData[i][6];
-                        var Class = sheetData[i][7];
-                        var Board = sheetData[i][8];
-                        var Language = sheetData[i][9];
-                        var Status = sheetData[i][10];
-                        var Availability = sheetData[i][11];
-
-
-                        if ((Class === class1 && Subject === subject && Language === language) ||
-                            (Class === class1 && subject === '--' && language === '--') ||
-                            (Class === class1 && subject === '--' && Language === language) ||
-                            (Class === class1 && Subject === subject && language === '--') ||
-
-                            (class1 === '--' && Subject === subject && language === '--') ||
-                            (class1 === '--' && Subject === subject && Language === language) ||
-
-                            (class1 === '--' && subject === '--' && Language === language) ||
-                            (class1 === '--' && subject === '--' && language === '--')) {
-                            // sort records
-                            records.push({
-                                Availability: Availability,
-                                Status: Status,
-                                Bookregistrationnumber: Bookregistrationnumber,
-                                Nameofthebook: Nameofthebook,
-                                Author: Author,
-                                Isbn: Isbn,
-                                Price: Price,
-                                Subject: Subject,
-                                Class: Class,
-                                Board: Board,
-                                Language: Language
-                            })
-                        }
-
-                        // else {document.getElementById('demo').innerHTML= "no record2";}
-                    }
-                    if (records.length == 0) {
-                        document.getElementById('demo').innerHTML += ('<tr>' + '<td>' + '<p style="color:#F2545F">No record found.</p>' + '</td></tr>');
-                    } else {
-                        var order = ["English", "Hindi", "Bengali", "Sanskrit", "Physics", "Chemistry", "Mathematics", "Biology",
-                            "Science", "Social Science", "Computer", "GK/Current Affairs", "Accountancy", "Business Studies", "Other"
-                        ]
-                        // var order = ["1/CT01", "1/CT02", "QT1", "2/CT01", "2/CT02", "QT2", "3/CT01", "3/CT02", "QT3"]
-                        order.forEach(sub => {
-                            records.forEach(item => {
-                                if (sub === item.Subject) {
-                                    document.getElementById('demo').innerHTML += ('<tr>' + '<td>' + item.Bookregistrationnumber + '</td>' + '<td>' + item.Nameofthebook + '</td>' + '<td>' + item.Author + '</td>' + '<!--<td>' + item.Isbn + '</td>-->' + '<!--<td>' + item.Price + '</td>-->' + '<td>' + item.Subject + '</td>' + '<td>' + item.Class + '</td>' + '<td>' + item.Board + '</td>' + '<td>' + item.Language + '</td>' +
-                                        '<td><a href="https://docs.google.com/forms/d/e/1FAIpQLScq95SXdR4fAhebTDykJKd-76AyvWlkkDlsUuKICvIWk98KmA/formResponse?entry.1000027=' + item.Bookregistrationnumber + '&entry.1929545355=' + item.Nameofthebook + '&entry.1000022=<?php echo $student_id ?>&entry.1000020=<?php echo $studentname ?>&entry.1000025=<?php echo $emailaddress ?>" target="_blank" class="' + item.Status + '"><button type="button" onClick="setTimeout(function(){window.location.reload();},10);" class="btn ' + item.Status + '" style="color:#fff" onclick="onClick(this)"><i class="fas fa-cart-plus" style="font-size:16px;"></i> &nbsp;Order Now</button></a></td>' + '</tr>');
-                                }
-                            })
-                        })
-
-                    }
-                });
-        }
-        window.onload = function() {
-            document.getElementById('search').click();
-        }
-    </script>
-    <!-- =========================
-     FOOTER   
-============================== -->
-    <!-- Back top -->
-    <script>
-        $(document).ready(function() {
-            $(window).scroll(function() {
-                if ($(this).scrollTop() > 50) {
-                    $('#back-to-top').fadeIn();
-                } else {
-                    $('#back-to-top').fadeOut();
-                }
-            });
-            // scroll body to 0px on click
-            $('#back-to-top').click(function() {
-                $('body,html').animate({
-                    scrollTop: 0
-                }, 400);
-                return false;
-            });
-        });
-    </script>
-    <a id="back-to-top" href="#" class="go-top" role="button"><i class="fa fa-angle-up"></i></a>
-    <div class="overlay"></div>
-</body>
-
-</html>
+<div class="card">
+    <div class="card-body">
+        <h5 class="card-title">Find a book <span>· <?php echo count($books); ?> shown</span></h5>
+        <form class="row g-2 mb-3" method="get">
+            <div class="col-md-6"><input class="form-control" type="search" name="q" value="<?php echo sp_e($q); ?>" placeholder="Title, author or ISBN"></div>
+            <div class="col-md-4">
+                <select class="form-select" name="cat" onchange="this.form.submit()">
+                    <option value="">All categories</option>
+                    <?php foreach ($cats as $c): ?><option <?php echo $c === $cat ? 'selected' : ''; ?>><?php echo sp_e($c); ?></option><?php endforeach; ?>
+                </select>
+            </div>
+            <div class="col-md-2"><button class="btn btn-outline-primary w-100"><i class="bi bi-search"></i> Search</button></div>
+        </form>
+        <?php if (!$books): ?>
+            <div class="sp-empty">No books found<?php echo $q !== '' || $cat !== '' ? ' for this search' : ''; ?>.</div>
+        <?php else: ?>
+            <div class="lb-grid">
+                <?php foreach ($books as $b): $free = (int)$b['available_copies'] > 0 && ($b['status'] ?? 'available') === 'available'; $img = $cover($b['cover_image']); ?>
+                    <div class="lb-book">
+                        <div class="lb-cover"><i class="bi bi-book"></i><?php if ($img): ?><img src="<?php echo sp_e($img); ?>" alt="" loading="lazy" onerror="this.remove()"><?php endif; ?></div>
+                        <div class="lb-body">
+                            <b><?php echo sp_e($b['title']); ?></b>
+                            <small><?php echo sp_e($b['author'] ?: ''); ?></small>
+                            <small><?php echo sp_e(trim(($b['category'] ?: '') . ($b['location'] ? ' · ' . $b['location'] : ''), ' ·')); ?></small>
+                            <?php if (in_array($b['book_id'], $openIds)): ?>
+                                <div class="lb-act"><span class="sp-pill ok">Already yours / requested</span></div>
+                            <?php elseif ($free): ?>
+                                <form method="post" onsubmit="const b = this.querySelector('button'); setTimeout(() => b.disabled = true, 0);">
+                                    <input type="hidden" name="request_book" value="1">
+                                    <input type="hidden" name="book_id" value="<?php echo (int)$b['book_id']; ?>">
+                                    <button class="btn btn-sm btn-primary w-100"><i class="bi bi-bookmark-plus"></i> Request</button>
+                                    <small class="d-block text-center mt-1"><?php echo (int)$b['available_copies']; ?> of <?php echo (int)$b['total_copies']; ?> free</small>
+                                </form>
+                            <?php else: ?>
+                                <div class="lb-act"><span class="sp-pill">Not available now</span></div>
+                            <?php endif; ?>
+                        </div>
+                    </div>
+                <?php endforeach; ?>
+            </div>
+        <?php endif; ?>
+    </div>
+</div>
+<?php
+sp_footer();

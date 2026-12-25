@@ -1,211 +1,107 @@
 <?php
-require_once __DIR__ . "/../../bootstrap.php";
+require_once __DIR__ . '/includes/sp_core.php';
+sp_start('profile');
+$s = $SP['student'];
+$ctx = $SP['ctx'];
+$can = sp_allowed_pages();
+$v = fn($k) => trim((string)($s[$k] ?? ''));
+$mask = fn($n) => strlen(preg_replace('/\D/', '', $n)) >= 8 ? 'XXXX XXXX ' . substr(preg_replace('/\D/', '', $n), -4) : $n;
+$age = $v('dateofbirth') && strtotime($v('dateofbirth')) ? (int)date_diff(date_create($v('dateofbirth')), date_create('today'))->y : null;
+$sections = [
+    'About you' => [
+        'Student ID' => $v('student_id'),
+        'Name' => $v('studentname'),
+        'Date of birth' => $v('dateofbirth') ? sp_date($v('dateofbirth')) . ($age !== null ? " ($age years)" : '') : '',
+        'Gender' => $v('gender'),
+        'Aadhaar number' => $v('studentaadhar') ? $mask($v('studentaadhar')) : '',
+    ],
+    'At RSSI' => [
+        'Status' => $v('filterstatus'),
+        'Class' => $ctx['class'],
+        'Category' => $ctx['category'],
+        'Branch' => $ctx['branch_name'],
+        'Admission date' => sp_date($v('doa')),
+        'Type of admission' => $v('type_of_admission'),
+        'Medium' => $v('medium'),
+        'Roll number' => $v('roll_number'),
+    ],
+    'School' => [
+        'School' => $v('nameoftheschool'),
+        'Board' => $v('nameoftheboard'),
+        'Subjects' => $v('nameofthesubjects'),
+    ],
+    'Family and contact' => [
+        'Guardian' => trim($v('guardiansname') . ($v('relationwithstudent') ? ' (' . $v('relationwithstudent') . ')' : '')),
+        'Phone' => $v('contact'),
+        'Alternate phone' => $v('alternate_number'),
+        'Email' => $v('emailaddress'),
+        'Emergency contact' => trim($v('emergency_contact_name') . ($v('emergency_contact_relation') ? ' (' . $v('emergency_contact_relation') . ')' : '') . ($v('emergency_contact_number') ? ', ' . $v('emergency_contact_number') : '')),
+        'Address' => $v('postaladdress'),
+        'Permanent address' => $v('permanentaddress') !== $v('postaladdress') ? $v('permanentaddress') : '',
+    ],
+];
+$docs = array_filter([
+    'Aadhaar card' => $v('upload_aadhar_card'),
+    'Caste certificate' => $v('caste_document'),
+    'Supporting document' => $v('supporting_doc'),
+], fn($x) => $x !== '');
 
-include("../../util/login_util.php");
-
-if (!isLoggedIn("sid")) {
-    $_SESSION["login_redirect"] = $_SERVER["PHP_SELF"];
-    header("Location: index.php");
-    exit;
-}
-
-if ($password_updated_by == null || $password_updated_on < $default_pass_updated_on) {
-
-    echo '<script type="text/javascript">';
-    echo 'window.location.href = "defaultpasswordreset.php";';
-    echo '</script>';
-}
-
-date_default_timezone_set('Asia/Kolkata');
-$date = date('Y-m-d H:i:s');
-
-$result = pg_query($con, "select * from rssimyprofile_student WHERE student_id='$user_check'"); //select query for viewing users.    
-$resultArr = pg_fetch_all($result);
-
-if (!$result) {
-    echo "An error occurred.\n";
-    exit;
-}
-
+sp_header('My profile', 'profile');
 ?>
-
-<!DOCTYPE html>
-<html>
-
-<head>
-<!-- Google tag (gtag.js) -->
-<script async src="https://www.googletagmanager.com/gtag/js?id=AW-11316670180"></script>
-<script>
-  window.dataLayer = window.dataLayer || [];
-  function gtag(){dataLayer.push(arguments);}
-  gtag('js', new Date());
-
-  gtag('config', 'AW-11316670180');
-</script>
-    <meta name="description" content="">
-    <meta name="author" content="">
-    <meta charset="UTF-8">
-    <meta http-equiv="X-UA-Compatible" content="IE=Edge">
-    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
-    <title><?php echo $user_check ?></title>
-    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap@3.3.7/dist/css/bootstrap.min.css" integrity="sha384-BVYiiSIFeK1dGmJRAkycuHAHRg32OmUcww7on3RYdg4Va+PmSTsz/K68vbdEjh4u" crossorigin="anonymous">
-    <link rel="shortcut icon" href="../img/favicon.ico" type="image/x-icon" />
-    <link rel="stylesheet" href="/css/style.css">
-    <!-- Main css -->
-    <style>
-
-        table {
-            page-break-inside: avoid;
-        }
-
-        @media screen {
-            .no-display {
-                display: none;
-            }
-        }
-
-        @media print {
-            .footer {
-                position: fixed;
-                bottom: 0;
-            }
-        }
-    </style>
-    <script src="//cdnjs.cloudflare.com/ajax/libs/jquery/3.2.1/jquery.min.js"></script>
-    <script src="https://cdn.jsdelivr.net/npm/bootstrap@3.3.7/dist/js/bootstrap.min.js" integrity="sha384-Tc5IQib027qvyjSMfHjOMaLkfuWVxZxUPnCJA7l2mCWNIpG9mGCD8wGNIcPD7Txa" crossorigin="anonymous"></script>
-    <script src="https://kit.fontawesome.com/58c4cdb942.js" crossorigin="anonymous"></script>
-    <!------ Include the above in your HEAD tag ---------->
-
-    <script src="https://cdn.jsdelivr.net/gh/manucaralmo/GlowCookies@3.0.1/src/glowCookies.min.js"></script>
-    <!-- Glow Cookies v3.0.1 -->
-    <script>
-        glowCookies.start('en', {
-            analytics: 'G-S25QWTFJ2S',
-            //facebookPixel: '',
-            policyLink: 'https://www.rssi.in/disclaimer'
-        });
-    </script>
-
-</head>
-
-<body>
-    <div class="col-md-12">
-
-        
-
-            <div class="col no-print" style="width:99%;margin-left:1.5%;text-align:right;">
-                <button type="button" onclick="window.print()" name="print" class="btn btn-danger btn-sm" style="outline: none;"><i class="bi bi-save"></i>&nbsp;Save</button><br><br>
-            </div>
-
-            <?php foreach ($resultArr as $array) {
-
-                echo '
-    <table class="table" border="0">
-        <thead class="no-display">
-            <tr>
-            <td colspan=8>
-            <div class="col" style="display: inline-block; width:55%; text-align:left;">
-
-            <p><b>Rina Shiksha Sahayak Foundation (RSSI)</b></p>
-            <p>1074/801, Jhapetapur, Backside of Municipality, West Midnapore, West Bengal 721301</p>
-            </div>
-            <div class="col" style="display: inline-block; width:42%;margin-left:1.5%;text-align:right;">
-                <img class="qrimage" src="https://qrcode.tec-it.com/API/QRCode?data=https://login.rssi.in/rssi-member/verification.php?get_id=<?php echo $id ?>" width="74px" />
-            </div>
-            </td>
-            </tr>
-        </thead>
-                        <tr>
-                            <th >Photo</th>
-                            <th  colspan=4>Student Details</th>
-                            <th>Profile Status</th>
-                            <th colspan=2>Badge</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                    <tr>
-                            <td><img src= ' . $array['photourl'] . ' width=75px /></td>
-                            <td colspan=4 style="line-height: 1.7;"><b>' . $array['studentname'] . '</b><br>Student ID - <b>' . $array['student_id'] . '</b>, Roll No - <b>' . $array['roll_number'] . '</b><br>
-                                <span style="line-height: 3;">' . $array['gender'] . '&nbsp;(' . $array['age'] . '&nbsp;Years)</span>
-                            </td>
-                            <td>' . $array['filterstatus'] . '<br><br>' . $array['remarks'] . '</td>
-                            <td colspan=2>' . $array['badge'] . '</td>
-                        </tr>
-                    
-                        <tr>
-                            <th >Admission Date</th>
-                            <th>Preferred Branch</th>
-                            <th>Class/Category</th>
-                            <th >Date of Birth</th>
-                            <th>Student Aadhaar</th>
-                            <th colspan=3>Aadhaar Card</th>
-                        </tr>
-                    
-                        <tr>
-                            <td>' . $array['doa'] . '</td>
-                            <td>' . $array['preferredbranch'] . '</td>
-                            <td>' . $array['class'] . '/' . $array['category'] . '</td>
-                            <td>' . $array['dateofbirth'] . '</td>
-                            <td>' . substr_replace($array['studentaadhar'], str_repeat("X", 4), 4, 4) . '</td>' ?>
-
-                <?php if ($array['upload_aadhar_card'] != null) {
-
-                    echo '<td  colspan=3><iframe sandbox="allow-forms allow-modals allow-orientation-lock allow-pointer-lock allow-presentation allow-same-origin allow-scripts allow-top-navigation allow-top-navigation-by-user-activation" src="https://drive.google.com/file/d/' . substr(@$array['upload_aadhar_card'], strpos(@$array['upload_aadhar_card'], "=") + 1) . '/preview" width="300px" height="200px"/></iframe></td>' ?>
-                    <?php  } else {
-                    echo '<td colspan=3>No document uploaded.</td>'
-                    ?><?php }
-                    echo '</tr></tbody>
-                
-                        <tr>
-                            <th colspan=2>Guardians Details</th>
-                            <th colspan=3>Postal Address</th>
-                            <th >Contact/Email Address</th>
-                            <th>Family monthly income</th>
-                            <th >Family members</th>
-                        </tr>
-
-                        <tr>
-                            <td colspan=2>' . $array['guardiansname'] . ' - ' . $array['relationwithstudent'] ?>
-                    <?php if ($array['guardianaadhar'] != null) {
-                        echo '<br>' . substr_replace($array['guardianaadhar'], str_repeat("X", 4), 4, 4) ?>
-                    <?php  } else {
-                    } ?>
-
-                    <?php echo '</td>
-                            <td colspan=3>' . $array['postaladdress'] . '</td>
-                            <td style="line-height: 1.5;">' . $array['contact'] . '<br>' . $array['emailaddress'] . '</td>
-                            <td>' . $array['familymonthlyincome'] . '</td>
-                            <td>' . $array['totalnumberoffamilymembers'] . '</td>
-                        </tr>
-
-                        <tr>
-                            <th  colspan=5>Name Of The Subjects</th>
-                            <th  colspan=3>School Admission Required</th>    
-                        </tr>
-                
-                        <tr>
-                            <td colspan=5>' . $array['nameofthesubjects'] . '</td>
-                            <td colspan=3>' . $array['schooladmissionrequired'] . '</td>    
-                        </tr>
-
-                        <tr>    
-                            <th  colspan=5>School Name</th>
-                            <th  colspan=2>Name Of The Board</th>
-                            <th >Medium</th>
-                        </tr>
-                    
-                        <tr> 
-                            <td colspan=5>' . $array['nameoftheschool'] . '</td>
-                            <td colspan=2>' . $array['nameoftheboard'] . '</td>
-                            <td>' . $array['medium'] . '</td>
-                        </tr>
-                        </table>
-                         
-                        <div class="footer no-display">
-                        <p style="text-align:right;">Admission form generated on:&nbsp;' ?><?php echo @date("d/m/Y g:i a", strtotime($date)) ?><?php echo '</p>
-                        </div>' ?> <?php } ?>
-        </section>
+<style>
+    .pf-dl { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 12px 24px; margin: 0; }
+    .pf-dl dt { font-size: .76rem; text-transform: uppercase; letter-spacing: .04em; color: var(--rm-sub); font-weight: 600; }
+    .pf-dl dd { margin: 2px 0 0; font-weight: 500; overflow-wrap: anywhere; }
+</style>
+<div class="card">
+    <div class="card-body pt-4 d-flex gap-3 align-items-center flex-wrap">
+        <?php echo sp_avatar($s, 72); ?>
+        <div class="flex-grow-1">
+            <h1 class="h4 fw-bold mb-1" style="color:#012970"><?php echo sp_e($s['studentname']); ?></h1>
+            <div class="text-muted"><?php echo sp_e($s['student_id'] . ($ctx['class'] ? ' · ' . $ctx['class'] : '') . ($ctx['branch_name'] ? ' · ' . $ctx['branch_name'] : '')); ?></div>
+        </div>
+        <div class="d-flex gap-2 no-print">
+            <?php if (isset($can['idcard'])): ?><a class="btn btn-outline-primary btn-sm" href="idcard.php"><i class="bi bi-person-vcard"></i> ID card</a><?php endif; ?>
+            <button class="btn btn-outline-secondary btn-sm" onclick="window.print()"><i class="bi bi-printer"></i> Print</button>
+        </div>
     </div>
-</body>
+</div>
 
-</html>
+<div class="row">
+    <div class="col-lg-8">
+        <?php foreach ($sections as $title => $rows): $rows = array_filter($rows, fn($x) => trim((string)$x) !== ''); if (!$rows) continue; ?>
+            <div class="card">
+                <div class="card-body">
+                    <h5 class="card-title"><?php echo sp_e($title); ?></h5>
+                    <dl class="pf-dl">
+                        <?php foreach ($rows as $k => $val): ?><div><dt><?php echo sp_e($k); ?></dt><dd><?php echo sp_e($val); ?></dd></div><?php endforeach; ?>
+                    </dl>
+                </div>
+            </div>
+        <?php endforeach; ?>
+    </div>
+    <div class="col-lg-4">
+        <div class="card" id="documents">
+            <div class="card-body">
+                <h5 class="card-title">My documents</h5>
+                <ul class="sp-list">
+                    <?php foreach ($docs as $name => $url): ?>
+                        <li><span class="ic"><i class="bi bi-file-earmark-check"></i></span><div class="flex-grow-1"><div class="t"><?php echo sp_e($name); ?></div><small>Uploaded</small></div><a class="small fw-semibold" href="<?php echo sp_e($url); ?>" target="_blank" rel="noopener">Open</a></li>
+                    <?php endforeach; ?>
+                    <?php if (isset($can['idcard'])): ?><li><span class="ic"><i class="bi bi-person-vcard"></i></span><div class="flex-grow-1"><div class="t">Student ID card</div><small>Print or save as PDF</small></div><a class="small fw-semibold" href="idcard.php">Open</a></li><?php endif; ?>
+                    <?php if (isset($can['certificates'])): ?><li><span class="ic"><i class="bi bi-award"></i></span><div class="flex-grow-1"><div class="t">Certificates</div><small>Awards and gems</small></div><a class="small fw-semibold" href="my_certificate.php">Open</a></li><?php endif; ?>
+                    <?php if (!$docs && !isset($can['idcard']) && !isset($can['certificates'])): ?><li class="sp-empty">No documents uploaded.</li><?php endif; ?>
+                </ul>
+            </div>
+        </div>
+        <div class="card">
+            <div class="card-body">
+                <h5 class="card-title">Something wrong?</h5>
+                <p class="small text-muted mb-2">If any detail here is wrong or has changed (phone number, address, school), please tell your centre in-charge so they can update it.</p>
+                <?php echo sp_help(); ?>
+            </div>
+        </div>
+    </div>
+</div>
+<?php
+sp_footer();

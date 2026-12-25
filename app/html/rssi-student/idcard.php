@@ -1,175 +1,68 @@
 <?php
-require_once __DIR__ . "/../../bootstrap.php";
+require_once __DIR__ . '/includes/sp_core.php';
+sp_start('idcard');
+$s = $SP['student'];
+$ctx = $SP['ctx'];
+$verify = srl_base() . 'verification.php?get_id=' . rawurlencode((string)$s['student_id']);
+$ay = (int)date('n') >= 4 ? date('Y') . '–' . substr((string)(date('Y') + 1), 2) : (date('Y') - 1) . '–' . date('y');
 
-include("../../util/login_util.php");
-
-if (!isLoggedIn("sid")) {
-    $_SESSION["login_redirect"] = $_SERVER["PHP_SELF"];
-    header("Location: index.php");
-    exit;
-}
-
-if ($password_updated_by == null || $password_updated_on < $default_pass_updated_on) {
-
-    echo '<script type="text/javascript">';
-    echo 'window.location.href = "defaultpasswordreset.php";';
-    echo '</script>';
-}
-
-if ($filterstatus != 'Active') {
-
-    echo '<script type="text/javascript">';
-    echo 'alert("Access Denied. You are not authorized to access this web page.");';
-    echo 'window.location.href = "home.php";';
-    echo '</script>';
-}
+sp_header('ID card', 'idcard');
 ?>
-
-<!DOCTYPE html>
-<html>
-
-<head>
-<!-- Google tag (gtag.js) -->
-<script async src="https://www.googletagmanager.com/gtag/js?id=AW-11316670180"></script>
-<script>
-  window.dataLayer = window.dataLayer || [];
-  function gtag(){dataLayer.push(arguments);}
-  gtag('js', new Date());
-
-  gtag('config', 'AW-11316670180');
-</script>
-    <meta name="description" content="">
-    <meta name="author" content="">
-    <meta charset="UTF-8">
-    <meta http-equiv="X-UA-Compatible" content="IE=Edge">
-    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
-    <title>ID Card_<?php echo $studentname ?></title>
-    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap@3.3.7/dist/css/bootstrap.min.css" integrity="sha384-BVYiiSIFeK1dGmJRAkycuHAHRg32OmUcww7on3RYdg4Va+PmSTsz/K68vbdEjh4u" crossorigin="anonymous">
-    <link rel="shortcut icon" href="../img/favicon.ico" type="image/x-icon" />
-    <link href="https://fonts.googleapis.com/css2?family=Ubuntu&family=Ubuntu+Condensed&display=swap" rel="stylesheet">
-    <!-- Main css -->
-    <link rel="stylesheet" href="/css/style.css">
-    <style>
-        @media (min-width:767px) {
-            .left {
-                margin-left: 2%;
-            }
-        }
-
-        @media print {
-            .noprint {
-                visibility: hidden;
-                position: absolute;
-                left: 0;
-                top: 0;
-            }
-        }
-
-        .first-txt {
-            position: absolute;
-            top: 70%;
-            width: 235px !important;
-            text-align: center;
-            font-family: "Ubuntu";
-            font-style: normal;
-            font-size: 14.5px;
-            font-weight: bold;
-            color: black;
-            z-index: 2;
-        }
-
-        .second-txt {
-            position: absolute;
-            top: 75%;
-            width: 235px !important;
-            text-align: center;
-            font-family: "Ubuntu";
-            font-size: 13.5px;
-            font-weight: bold;
-            color: black;
-            z-index: 2;
-        }
-
-        .third-txt {
-            position: absolute;
-            top: 80%;
-            width: 235px !important;
-            text-align: center;
-            font-family: "Ubuntu";
-            font-size: 13.5px;
-            font-weight: bold;
-            color: black;
-            z-index: 2;
-        }
-
-        .containerdiv {
-            border: 0;
-            float: left;
-            position: relative;
-        }
-
-        .cornerimage {
-            border: 0;
-            position: absolute;
-            top: 42%;
-            right: 37%;
-        }
-
-        .qrimage {
-            border: 0;
-            position: absolute;
-            top: 77%;
-            right: 1%;
-            z-index: 1;
-        }
-    </style>
-    
-    <script src="//cdnjs.cloudflare.com/ajax/libs/jquery/3.2.1/jquery.min.js"></script>
-    <script src="https://kit.fontawesome.com/58c4cdb942.js" crossorigin="anonymous"></script>
-    <script src="https://maxcdn.bootstrapcdn.com/bootstrap/3.4.1/js/bootstrap.min.js"></script>
-    <!------ Include the above in your HEAD tag ---------->
-
-    <script src="https://cdn.jsdelivr.net/gh/manucaralmo/GlowCookies@3.0.1/src/glowCookies.min.js"></script>
-    <!-- Glow Cookies v3.0.1 -->
-    <script>
-        glowCookies.start('en', {
-            analytics: 'G-S25QWTFJ2S',
-            //facebookPixel: '',
-            policyLink: 'https://www.rssi.in/disclaimer'
-        });
-    </script>
-
-</head>
-
-<body>
-
-    <div class="col2 left noprint" style="display: inline;">
-        <div class="col-md-12">
-            <div class="row">
-                <div class="col noprint" style="display: inline-block; width:100%;margin-left:10%; margin-top:2%">
-
-                    <button type="button" onclick="window.print()" name="print" class="btn btn-success btn-sm" style="outline: none;">
-                        <i class="bi bi-save"></i>&nbsp;Save</button>
-                </div>
-            </div>
+<style>
+    .idc-wrap { display: flex; gap: 24px; flex-wrap: wrap; align-items: flex-start; }
+    .idc { width: 54mm; height: 85.6mm; border-radius: 3mm; background: #fff; box-shadow: 0 6px 24px rgba(15, 23, 42, .15); overflow: hidden; position: relative; font-family: Arial, Helvetica, sans-serif; color: #1f2937; display: flex; flex-direction: column; align-items: center; text-align: center; }
+    .idc .top { width: 100%; background: linear-gradient(135deg, #3567d6, #2848a8); color: #fff; padding: 3mm 2mm 9mm; }
+    .idc .top img { height: 8mm; background: #fff; border-radius: 1.5mm; padding: .6mm 1.2mm; }
+    .idc .top div { font-size: 2.3mm; margin-top: 1mm; letter-spacing: .2mm; }
+    .idc .ph { width: 20mm; height: 24mm; border-radius: 2mm; margin-top: -7mm; border: .7mm solid #fff; box-shadow: 0 1px 4px rgba(0, 0, 0, .2); background: #eef3fd; overflow: hidden; position: relative; display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 6mm; color: #3567d6; }
+    .idc .ph img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+    .idc .nm { font-weight: 700; font-size: 3.4mm; margin: 2mm 2mm 0; line-height: 1.15; }
+    .idc .id { font-size: 2.8mm; color: #3567d6; font-weight: 700; margin-top: .6mm; }
+    .idc .meta { font-size: 2.3mm; color: #4b5563; margin-top: 1mm; line-height: 1.35; padding: 0 2mm; }
+    .idc .qr { margin-top: auto; margin-bottom: 1.5mm; }
+    .idc .qr canvas, .idc .qr img { width: 15mm !important; height: 15mm !important; }
+    .idc .ft { width: 100%; background: #f1f5fb; font-size: 2mm; color: #6b7280; padding: 1mm; }
+    @media print {
+        @page { size: auto; margin: 10mm; }
+        body { background: #fff !important; }
+        .card { border: 0 !important; box-shadow: none !important; }
+        .idc { box-shadow: none; border: .2mm solid #cbd5e1; }
+        .idc .top { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+    }
+</style>
+<div class="sp-title mb-3 no-print">
+    <h1>ID card</h1>
+    <p>Print it or save it as a PDF. Anyone can scan the QR code to check that the card is real.</p>
+</div>
+<div class="card">
+    <div class="card-body pt-4 idc-wrap">
+        <div class="idc">
+            <div class="top"><img src="../img/logo_bg.png" alt="RSSI"><div>STUDENT IDENTITY CARD</div></div>
+            <div class="ph"><?php echo sp_e(sp_initials((string)$s['studentname'])); ?><?php
+                $photo = (string)($s['photourl'] ?? '');
+                if ($photo !== '') {
+                    $src = preg_match('~/d/([a-zA-Z0-9_-]+)~', $photo, $m) || preg_match('~[?&]id=([a-zA-Z0-9_-]+)~', $photo, $m) ? '../proxy_image.php?id=' . $m[1] . '&w=300&h=360' : $photo;
+                    echo '<img src="' . sp_e($src) . '" alt="" onerror="this.remove()">';
+                } ?></div>
+            <div class="nm"><?php echo sp_e($s['studentname']); ?></div>
+            <div class="id"><?php echo sp_e($s['student_id']); ?></div>
+            <div class="meta"><?php echo sp_e(trim($ctx['class'] . ($ctx['category'] ? ' · ' . $ctx['category'] : ''))); ?><br><?php echo sp_e($ctx['branch_name'] ? 'RSSI ' . $ctx['branch_name'] : ''); ?><br>Session <?php echo sp_e($ay); ?></div>
+            <div class="qr" id="qr"></div>
+            <div class="ft">Rina Shiksha Sahayak Foundation · www.rssi.in</div>
+        </div>
+        <div class="no-print" style="max-width:360px">
+            <?php if ($ctx['status'] !== 'Active'): ?>
+                <div class="sp-note warn mb-3"><i class="bi bi-exclamation-circle ic"></i><div><p>Your status is <?php echo sp_e($ctx['status']); ?>. Scanning the card shows this status.</p></div></div>
+            <?php endif; ?>
+            <button class="btn btn-primary" onclick="window.print()"><i class="bi bi-printer"></i> Print or save as PDF</button>
+            <ul class="small text-muted mt-3 ps-3">
+                <li>Print on thick paper and cut along the edge, or ask your centre for a printed card.</li>
+                <li>No photo on the card? Ask your centre in-charge to add one.</li>
+                <li>Report a lost card to your centre.</li>
+            </ul>
         </div>
     </div>
-
-    <div class="col2 left" style="display: inline;">
-        <div class="col-md-12">
-            <div class="row">
-                <div class="col containerdiv" style="display: inline-block; width:246px;margin-left:10%; margin-top:2%">
-
-                    <img src="https://res.cloudinary.com/hs4stt5kg/image/upload/v1647837724/ID%20Card/ID_Card_FINAL_php.jpg" width="100%" />
-                    <img class="cornerimage" src=<?php echo $photourl ?> width="75px" />
-                    <p class="first-txt"><?php echo $studentname ?></p>
-                    <p class="second-txt"><?php echo $student_id ?></p>
-                    <p class="third-txt">Student</p>
-                    <img class="qrimage" src="https://qrcode.tec-it.com/API/QRCode?data=https://login.rssi.in/rssi-student/verification.php?get_id=<?php echo $student_id ?>" width="74px" />
-                </div>
-            </div>
-        </div>
-    </div>
-</body>
-
-</html>
+</div>
+<?php
+sp_footer('<script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.min.js"></script>
+<script>(function () { try { const q = qrcode(0, "M"); q.addData(' . json_encode($verify) . '); q.make(); document.getElementById("qr").innerHTML = q.createImgTag(3, 0); } catch (e) { document.getElementById("qr").textContent = ""; } })();</script>');

@@ -186,14 +186,21 @@
                 <div class="dropdown">
                     <?php
                     // Get user details from database
-                    $email = $_SESSION['eid'];
-                    $user_query = pg_query($con, "SELECT name FROM test_users WHERE email='$email'");
-                    $user = pg_fetch_assoc($user_query);
-                    $displayName = $user['name'] ?? explode('@', $email)[0];
+                    $hdrEmail = (string) $_SESSION['eid'];
+                    $email = $hdrEmail;
+                    $hdrUser = pg_fetch_assoc(pg_query_params($con, "SELECT name FROM test_users WHERE email = $1", [$hdrEmail]) ?: null) ?: [];
+                    $displayName = $hdrUser['name'] ?? explode('@', $hdrEmail)[0];
+                    require_once __DIR__ . '/../../util/iexplore_media.php';
+                    $hdrPhoto = iex_user_photo($con, $hdrEmail, 96);
                     ?>
 
-                    <a class="btn btn-light btn-sm dropdown-toggle" href="#" role="button" data-bs-toggle="dropdown">
-                        <i class="bi bi-person-circle me-2"></i><?= htmlspecialchars($displayName) ?>
+                    <a class="btn btn-light btn-sm dropdown-toggle d-inline-flex align-items-center" href="#" role="button" data-bs-toggle="dropdown">
+                        <?php if ($hdrPhoto['url']): ?>
+                            <img src="<?= htmlspecialchars($hdrPhoto['url']) ?>" alt="" style="width:22px;height:22px;border-radius:50%;object-fit:cover;margin-right:8px" onerror="this.remove()">
+                        <?php else: ?>
+                            <i class="bi bi-person-circle me-2"></i>
+                        <?php endif; ?>
+                        <?= htmlspecialchars($displayName) ?>
                     </a>
                     <ul class="dropdown-menu dropdown-menu-end">
                         <li><a class="dropdown-item" href="my_profile.php"><i class="bi bi-person me-2"></i>Profile</a></li>
@@ -212,4 +219,4 @@
             <?php endif; ?>
         </div>
     </div>
-</nav>
+</nav>

@@ -1,6 +1,7 @@
 <?php
 require_once __DIR__ . "/../../bootstrap.php";
 include("../../util/login_util_iexplore.php");
+require_once __DIR__ . "/feedback_form.php";
 
 if (!isLoggedIn("eid")) {
     $_SESSION["login_redirect"] = $_SERVER["PHP_SELF"];
@@ -136,8 +137,9 @@ if (!$show_form) {
 
         // Fetch existing questions, category/section info, and user responses
         $order_by = $section_wise ? "ORDER BY c.name NULLS LAST, q.id, o.option_key" : "ORDER BY q.id, o.option_key";
+        $imgSel = qb_has_col($con, 'test_questions', 'question_image') ? 'q.question_image' : 'NULL';
         $question_query = "
-        SELECT q.id AS question_id, q.question_text, q.category_id, COALESCE(c.name, 'General') AS category_name,
+        SELECT q.id AS question_id, q.question_text, $imgSel AS question_image, q.category_id, COALESCE(c.name, 'General') AS category_name,
                o.option_key, o.option_text, ua.selected_option, ua.marked_for_review
         FROM test_user_answers ua
         JOIN test_questions q ON ua.question_id = q.id
@@ -151,6 +153,7 @@ if (!$show_form) {
             if (!isset($questions[$row['question_id']])) {
                 $questions[$row['question_id']] = [
                     'question_text' => $row['question_text'],
+                    'question_image' => qb_image_url($row['question_image'] ?? '', '../', 1200, 900),
                     'category_id' => (int) ($row['category_id'] ?? 0),
                     'category_name' => $row['category_name'],
                     'selected_option' => $row['selected_option'],
@@ -331,6 +334,16 @@ $email = $_SESSION['eid'];
 $user_query = pg_query_params($con, "SELECT name FROM test_users WHERE email = $1", [$email]);
 $user = $user_query ? pg_fetch_assoc($user_query) : null;
 $displayName = $user['name'] ?? explode('@', $email)[0];
+// Candidate photo (uploaded on iExplore, else staff record, else application), shown like an admit card
+if (!function_exists('iex_user_photo')) require_once __DIR__ . '/../../util/iexplore_media.php';
+$candPhoto = iex_user_photo($con, (string) $email, 240)['url'];
+$candInitials = iex_initials((string) $displayName);
+$avatarHtml = function (string $cls) use ($candPhoto, $candInitials) {
+    $ini = htmlspecialchars($candInitials);
+    if ($candPhoto === '') return '<div class="' . $cls . ' is-ini">' . $ini . '</div>';
+    return '<div class="' . $cls . ' has-pic"><img src="' . htmlspecialchars($candPhoto) . '" alt="Candidate photo" draggable="false"'
+        . ' onerror="this.parentNode.classList.replace(\'has-pic\',\'is-ini\');this.parentNode.textContent=\'' . $ini . '\'"></div>';
+};
 
 // Determine whether the user already has progress in this session (skip pre-exam screens on reload)
 $hasProgress = false;
@@ -648,6 +661,11 @@ function renderGeneralInstructions($total_duration, $totalQuestions)
             border-bottom: 1px solid #ccc;
         }
 
+        .candidate-avatar-circle.has-pic, .mini-avatar.has-pic { overflow: hidden; padding: 0; background: #e9edf2; }
+        .candidate-avatar-circle.has-pic img, .mini-avatar.has-pic img { width: 100%; height: 100%; object-fit: cover; display: block; pointer-events: none; }
+        .candidate-avatar-circle.is-ini { font-size: 30px; font-weight: 700; }
+        .mini-avatar.is-ini { font-size: 20px; font-weight: 700; }
+
         .candidate-avatar-box {
             margin-top: 22px;
             text-align: center;
@@ -947,6 +965,84 @@ function renderGeneralInstructions($total_duration, $totalQuestions)
             position: relative;
             z-index: 1;
         }
+
+        .question-image { margin: 4px 0 14px; }
+        .question-image img { max-width: 100%; max-height: 420px; border: 1px solid #e3e6ea; border-radius: 8px; background: #fff; cursor: zoom-in; }
+        /* Result screens (after submitting) */
+        body.result-mode { overflow: auto; height: auto; background: #f4f6fa; min-height: 100vh; }
+        .rs-card .fbx, .rs-card .fbx-done { max-width: none !important; }
+        .rs-hide { display: none !important; }
+        .rs-wrap { max-width: 760px; margin: 0 auto; padding: 28px 16px 48px; font-size: 15px; }
+        .rs-top { margin-bottom: 18px; }
+        .rs-examname { text-align: center; font-size: .85rem; color: #6b7280; text-transform: uppercase; letter-spacing: .05em; margin-bottom: 14px; }
+        .rs-tl { list-style: none; display: flex; padding: 0; margin: 0; }
+        .rs-tl li { flex: 1; position: relative; display: flex; flex-direction: column; align-items: center; text-align: center; gap: 6px; }
+        .rs-tl li::before { content: ''; position: absolute; top: 17px; left: -50%; right: 50%; height: 3px; background: #dfe4ec; z-index: 0; }
+        .rs-tl li:first-child::before { display: none; }
+        .rs-tl li.done::before, .rs-tl li.now::before { background: #2f6fed; }
+        .rs-tl .dot { position: relative; z-index: 1; width: 36px; height: 36px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-weight: 700; background: #fff; border: 3px solid #dfe4ec; color: #9aa3b2; transition: all .3s; }
+        .rs-tl li.done .dot { background: #2f6fed; border-color: #2f6fed; color: #fff; }
+        .rs-tl li.now .dot { border-color: #2f6fed; color: #2f6fed; box-shadow: 0 0 0 5px rgba(47, 111, 237, .15); }
+        .rs-tl b { display: block; font-size: .88rem; color: #1f2937; }
+        .rs-tl small { display: block; font-size: .76rem; color: #8a93a3; }
+        .rs-tl li:not(.done):not(.now) b { color: #9aa3b2; }
+        .rs-card { background: #fff; border: 1px solid #e3e8ef; border-radius: 14px; padding: 26px 28px; box-shadow: 0 6px 24px rgba(20, 40, 80, .06); }
+        .rs-intro { display: flex; gap: 16px; align-items: flex-start; padding-bottom: 18px; margin-bottom: 18px; border-bottom: 1px solid #eef1f5; }
+        .rs-intro h4 { margin: 0 0 4px; font-size: 1.2rem; }
+        .rs-intro p { margin: 0; color: #5b6472; font-size: .92rem; }
+        .rs-icon { flex: none; width: 50px; height: 50px; border-radius: 14px; background: #eef3ff; color: #2f6fed; display: flex; align-items: center; justify-content: center; font-size: 1.5rem; }
+        .rs-thanks { text-align: center; color: #5b6472; font-size: .92rem; margin-bottom: 18px; }
+        .rs-thanks i { color: #2f6fed; }
+        .rs-result { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 28px; }
+        .rs-ring { position: relative; width: 150px; height: 150px; }
+        .rs-ring svg { width: 100%; height: 100%; transform: rotate(-90deg); }
+        .rs-ring circle { fill: none; stroke-width: 11; }
+        .rs-ring .bg { stroke: #edf0f5; }
+        .rs-ring .fg { stroke: #2f6fed; stroke-linecap: round; stroke-dasharray: 326.73; stroke-dashoffset: 326.73; transition: stroke-dashoffset 1.1s ease; }
+        .rs-ring.pass .fg { stroke: #1f9d61; }
+        .rs-ring.fail .fg { stroke: #e08a2e; }
+        .rs-pct { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; }
+        .rs-pct b { font-size: 2rem; line-height: 1; color: #1f2937; }
+        .rs-pct small { color: #8a93a3; font-size: .78rem; margin-top: 4px; }
+        .rs-big { font-size: 2.4rem; font-weight: 700; color: #1f2937; line-height: 1.1; }
+        .rs-big small { font-size: 1.3rem; color: #8a93a3; font-weight: 600; }
+        .rs-sub { color: #6b7280; font-size: .9rem; margin-bottom: 10px; }
+        .rs-chips { display: flex; flex-wrap: wrap; gap: 8px; }
+        .rs-chips span { border-radius: 20px; padding: 4px 12px; font-size: .84rem; background: #f4f6fa; color: #4b5563; }
+        .rs-chips .ok i { color: #1f9d61; }
+        .rs-chips .no i { color: #d9534f; }
+        .rs-chips .skip i { color: #9aa3b2; }
+        .rs-pass { margin: 20px 0 0; padding: 12px 16px; border-radius: 10px; font-size: .92rem; display: flex; gap: 10px; align-items: center; }
+        .rs-pass.yes { background: #e8f6ef; color: #17734a; }
+        .rs-pass.notyet { background: #fff5e8; color: #9a5a12; }
+        .rs-pass i { font-size: 1.3rem; }
+        .rs-actions { display: flex; flex-wrap: wrap; gap: 10px; justify-content: center; margin-top: 24px; padding-top: 20px; border-top: 1px solid #eef1f5; }
+        .rs-btn { display: inline-flex; align-items: center; gap: 8px; padding: 10px 18px; border-radius: 10px; border: 1px solid #d5dbe4; color: #1f2937; text-decoration: none; font-weight: 600; font-size: .92rem; background: #fff; }
+        .rs-btn:hover { background: #f4f6fa; color: #1f2937; }
+        .rs-btn.primary { background: #2f6fed; border-color: #2f6fed; color: #fff; }
+        .rs-btn.primary:hover { background: #255fd0; color: #fff; }
+        .rs-btn.cert { background: #1f9d61; border-color: #1f9d61; color: #fff; }
+        .rs-fbsaved { margin-top: 20px; padding-top: 18px; border-top: 1px solid #eef1f5; }
+        @media (max-width: 560px) { .rs-card { padding: 20px 16px; } .rs-tl small { display: none; } .rs-result { gap: 18px; } }
+
+        /* Picture placeholder with a loader (slow connections) */
+        .img-ph { position: relative; display: inline-block; vertical-align: top; max-width: 100%; }
+        .img-ph.loading, .img-ph.failed { min-width: 220px; min-height: 140px; background: #f3f5f8; border-radius: 8px; }
+        .img-ph.loading img, .img-ph.failed img { opacity: 0; }
+        .img-ph.loading::after { content: ''; position: absolute; top: 50%; left: 50%; width: 30px; height: 30px; margin: -24px 0 0 -15px; border: 3px solid #d5dbe4; border-top-color: #2f6fed; border-radius: 50%; animation: imgph-spin .8s linear infinite; }
+        .img-ph.loading::before { content: 'Loading picture…'; position: absolute; left: 0; right: 0; top: 50%; margin-top: 14px; text-align: center; font-size: .8rem; color: #6b7280; }
+        .img-ph.failed::before { content: 'The picture did not load. Tap here to try again.'; position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; text-align: center; padding: 10px; font-size: .82rem; color: #9a3412; cursor: pointer; }
+        @keyframes imgph-spin { to { transform: rotate(360deg); } }
+        .zoom-spin { position: absolute; top: 50%; left: 50%; width: 40px; height: 40px; margin: -20px 0 0 -20px; border: 4px solid rgba(255, 255, 255, .25); border-top-color: #fff; border-radius: 50%; animation: imgph-spin .8s linear infinite; display: none; }
+        .img-zoom.busy .zoom-spin { display: block; }
+        .img-zoom.busy img { visibility: hidden; }
+        /* Enlarged picture on the same page (candidates must not leave the exam tab) */
+        .img-zoom { position: fixed; inset: 0; z-index: 3000; background: rgba(15, 20, 30, .88); display: none; align-items: center; justify-content: center; padding: 24px; }
+        .img-zoom.open { display: flex; }
+        .img-zoom img { max-width: 100%; max-height: 100%; background: #fff; border-radius: 6px; box-shadow: 0 10px 40px rgba(0, 0, 0, .4); cursor: zoom-out; touch-action: pinch-zoom; }
+        .img-zoom .zoom-close { position: absolute; top: 14px; right: 18px; border: 0; background: rgba(255, 255, 255, .15); color: #fff; font-size: 1.6rem; line-height: 1; width: 44px; height: 44px; border-radius: 50%; cursor: pointer; }
+        .img-zoom .zoom-hint { position: absolute; bottom: 14px; left: 0; right: 0; text-align: center; color: rgba(255, 255, 255, .75); font-size: .85rem; }
+        .ion-qp-img { display: block; max-width: 220px; max-height: 140px; margin: 6px 0; border: 1px solid #e3e6ea; border-radius: 6px; }
 
         .question-text {
             font-size: 14.5px;
@@ -1503,7 +1599,7 @@ function renderGeneralInstructions($total_duration, $totalQuestions)
                 <div class="inst-right-col">
                     <div class="inst-right-top-band"></div>
                     <div class="candidate-avatar-box">
-                        <div class="candidate-avatar-circle"><i class="bi bi-person-fill"></i></div>
+                        <?= $avatarHtml('candidate-avatar-circle') ?>
                         <div class="candidate-display-name"><?= htmlspecialchars($displayName) ?></div>
                     </div>
                 </div>
@@ -1563,7 +1659,7 @@ function renderGeneralInstructions($total_duration, $totalQuestions)
                 <div class="inst-right-col">
                     <div class="inst-right-top-band"></div>
                     <div class="candidate-avatar-box">
-                        <div class="candidate-avatar-circle"><i class="bi bi-person-fill"></i></div>
+                        <?= $avatarHtml('candidate-avatar-circle') ?>
                         <div class="candidate-display-name"><?= htmlspecialchars($displayName) ?></div>
                     </div>
                 </div>
@@ -1615,7 +1711,7 @@ function renderGeneralInstructions($total_duration, $totalQuestions)
                 </div>
 
                 <div class="exam-header-right">
-                    <div class="mini-avatar"><i class="bi bi-person-fill"></i></div>
+                    <?= $avatarHtml('mini-avatar') ?>
                     <div class="mini-candidate-info">
                         <div class="mini-candidate-name"><?= htmlspecialchars($displayName) ?></div>
                     </div>
@@ -1651,6 +1747,13 @@ function renderGeneralInstructions($total_duration, $totalQuestions)
                                     data-section-seq="<?= $qMeta['section_seq'] ?>"
                                     style="<?= $sequenceNumber > 1 ? 'display:none;' : '' ?>">
                                     <div class="question-text"><?= nl2br($question['question_text']) ?></div>
+                                    <?php if (!empty($question['question_image'])): ?>
+                                        <div class="question-image"><span class="img-ph">
+                                            <img src="<?= htmlspecialchars($question['question_image']) ?>"
+                                                data-full="<?= htmlspecialchars(str_replace('w=1200&h=900', 'w=1600&h=1600', $question['question_image'])) ?>"
+                                                alt="Picture for this question" title="Click to enlarge" loading="lazy" tabindex="0" role="button"></span>
+                                        </div>
+                                    <?php endif; ?>
 
                                     <div class="options-container">
                                         <?php foreach ($question['options'] as $option): ?>
@@ -1745,25 +1848,126 @@ function renderGeneralInstructions($total_duration, $totalQuestions)
             </div>
         </div>
 
-        <!-- Result Section -->
-        <div id="result-container" class="mt-5 d-none text-center container">
-            <div class="card border-success mx-auto" style="max-width: 500px;">
-                <div class="card-header bg-success text-white">
-                    <h3 class="card-title mb-0">Exam Submitted Successfully!</h3>
+        <!-- After submitting: (1) short feedback, then (2) the result -->
+        <?php
+        $fbGate = !empty($user_exam_id) && qb_has_table($con, 'test_exam_feedback');
+        $fbSaved = $fbGate ? fb_load($con, $user_exam_id) : null;
+        $askFb = $fbGate && !$fbSaved;
+        ?>
+        <div id="result-container" class="rs-wrap rs-hide">
+            <div class="rs-top">
+                <div class="rs-examname"><?= htmlspecialchars($exam_name) ?></div>
+                <ol class="rs-tl" id="rs-tl">
+                    <li class="done"><span class="dot"><i class="bi bi-check-lg"></i></span><div><b>Exam submitted</b><small>Your answers are saved</small></div></li>
+                    <?php if ($fbGate): ?>
+                        <li class="<?= $askFb ? 'now' : 'done' ?>" id="tl-fb"><span class="dot"><?= $askFb ? '2' : '<i class="bi bi-check-lg"></i>' ?></span><div><b>Quick feedback</b><small>Less than a minute</small></div></li>
+                    <?php endif; ?>
+                    <li class="<?= $askFb ? '' : 'now' ?>" id="tl-score"><span class="dot"><?= $fbGate ? '3' : '2' ?></span><div><b>Your result</b><small>Score and analysis</small></div></li>
+                </ol>
+            </div>
+
+            <?php if ($askFb): ?>
+                <div class="rs-card" id="step-feedback">
+                    <div class="rs-intro">
+                        <span class="rs-icon"><i class="bi bi-send-check"></i></span>
+                        <div>
+                            <h4>Your exam has been submitted</h4>
+                            <p>Before you see your result, tell us how the exam went. It takes less than a minute and <b>does not change your score</b>. Feedback cannot be changed after you send it.</p>
+                        </div>
+                    </div>
+                    <?php fb_render($user_exam_id, null, 'How would you rate this exam?', 'Submit feedback and see my result'); ?>
                 </div>
-                <div class="card-body">
-                    <p class="fs-4">
-                        <span id="score" class="text-success fw-bold"></span>
-                    </p>
-                    <div class="mt-4">
-                        <p class="text-muted">
-                            You can view the detailed analysis of your performance in the <strong>My Exam</strong> section.
-                        </p>
-                        <a href="my_exam.php" class="btn btn-outline-success">Go to My Exams</a>
+            <?php endif; ?>
+
+            <div class="rs-card <?= $askFb ? 'rs-hide' : '' ?>" id="step-score">
+                <div class="rs-thanks" id="rs-thanks"><?= $askFb ? '' : '<i class="bi bi-clipboard-check"></i> Your exam has been submitted.' ?></div>
+                <div class="rs-result">
+                    <div class="rs-ring">
+                        <svg viewBox="0 0 120 120" aria-hidden="true">
+                            <circle cx="60" cy="60" r="52" class="bg"></circle>
+                            <circle cx="60" cy="60" r="52" class="fg" id="rs-arc"></circle>
+                        </svg>
+                        <div class="rs-pct"><b id="rs-pct">0%</b><small>score</small></div>
+                    </div>
+                    <div class="rs-nums">
+                        <div class="rs-big"><span id="score">0</span><small> / <span id="rs-total">0</span></small></div>
+                        <div class="rs-sub">questions answered correctly</div>
+                        <div class="rs-chips">
+                            <span class="ok"><i class="bi bi-check-circle"></i> <b id="rs-ok">0</b> right</span>
+                            <span class="no"><i class="bi bi-x-circle"></i> <b id="rs-no">0</b> wrong</span>
+                            <span class="skip"><i class="bi bi-dash-circle"></i> <b id="rs-skip">0</b> not answered</span>
+                        </div>
                     </div>
                 </div>
+                <div class="rs-pass" id="rs-pass" hidden></div>
+                <div class="rs-actions">
+                    <?php if (!empty($session_name)): ?><a href="exam_analysis.php?session_name=<?= urlencode($session_name) ?>" class="rs-btn primary"><i class="bi bi-bar-chart-line"></i> See detailed analysis</a><?php endif; ?>
+                    <?php if (!empty($session_name) && $is_certification_course): ?><a href="certificate.php?session_name=<?= urlencode($session_name) ?>" target="_blank" class="rs-btn cert" id="rs-cert" hidden><i class="bi bi-award"></i> Download certificate</a><?php endif; ?>
+                    <a href="my_exam.php" class="rs-btn"><i class="bi bi-journal-text"></i> Go to My Exams</a>
+                </div>
+                <?php if ($fbSaved): ?><div class="rs-fbsaved"><?php fb_render($user_exam_id, $fbSaved); ?></div><?php endif; ?>
             </div>
         </div>
+
+        <!-- Enlarged question picture (stays on this page) -->
+        <div class="img-zoom" id="img-zoom" aria-hidden="true">
+            <button type="button" class="zoom-close" aria-label="Close">&times;</button>
+            <div class="zoom-spin" aria-hidden="true"></div>
+            <img alt="Enlarged picture for this question">
+            <div class="zoom-hint">Click anywhere or press Esc to go back to the question</div>
+        </div>
+        <script>
+            // Show a loader on each picture until it has loaded; offer a retry if it fails
+            window.imgPh = function(root) {
+                (root || document).querySelectorAll('.img-ph > img:not([data-ph])').forEach(img => {
+                    img.dataset.ph = '1';
+                    const ph = img.parentElement;
+                    const done = () => ph.classList.remove('loading', 'failed');
+                    const fail = () => { ph.classList.remove('loading'); ph.classList.add('failed'); };
+                    img.addEventListener('load', done);
+                    img.addEventListener('error', fail);
+                    if (img.complete) { img.naturalWidth ? done() : fail(); } else ph.classList.add('loading');
+                });
+            };
+            window.imgPhRetry = function(ph) {
+                const img = ph.querySelector('img');
+                const base = img.getAttribute('src').replace(/[?&]r=\d+$/, '');
+                ph.classList.remove('failed');
+                ph.classList.add('loading');
+                img.src = base + (base.includes('?') ? '&' : '?') + 'r=' + Date.now();
+            };
+            imgPh();
+
+            (function() {
+                const box = document.getElementById('img-zoom');
+                const big = box.querySelector('img');
+                big.addEventListener('load', () => box.classList.remove('busy'));
+                big.addEventListener('error', () => { box.classList.remove('busy'); big.alt = 'The picture did not load.'; });
+                const open = img => {
+                    box.classList.add('busy');
+                    big.src = img.dataset.full || img.src;
+                    if (big.complete && big.naturalWidth) box.classList.remove('busy');
+                    box.classList.add('open');
+                    box.setAttribute('aria-hidden', 'false');
+                };
+                const close = () => {
+                    box.classList.remove('open', 'busy');
+                    box.setAttribute('aria-hidden', 'true');
+                    big.removeAttribute('src');
+                };
+                document.addEventListener('click', e => {
+                    const failed = e.target.closest('.img-ph.failed');
+                    if (failed) { e.preventDefault(); imgPhRetry(failed); return; }
+                    const img = e.target.closest('.question-image img, .ion-qp-img');
+                    if (img) { e.preventDefault(); open(img); return; }
+                    if (box.classList.contains('open') && box.contains(e.target)) close();
+                });
+                document.addEventListener('keydown', e => {
+                    if (box.classList.contains('open') && e.key === 'Escape') { e.stopPropagation(); close(); }
+                    else if ((e.key === 'Enter' || e.key === ' ') && e.target.matches && e.target.matches('.question-image img')) { e.preventDefault(); open(e.target); }
+                }, true);
+            })();
+        </script>
 
         <!-- Instructions Modal (Top Bar) -->
         <div class="modal fade" id="instructionsModal" tabindex="-1" aria-hidden="true">
@@ -1807,6 +2011,7 @@ function renderGeneralInstructions($total_duration, $totalQuestions)
                                 <div class="ion-qp-num">Q.<?= $qMeta['section_seq'] ?>)</div>
                                 <div class="ion-qp-content">
                                     <div class="ion-qp-qtext"><?= nl2br($question['question_text']) ?></div>
+                                    <?php if (!empty($question['question_image'])): ?><span class="img-ph"><img class="ion-qp-img" src="<?= htmlspecialchars($question['question_image']) ?>" alt="Picture for this question" loading="lazy"></span><?php endif; ?>
                                     <div class="ion-qp-meta">Question Type: <strong>MCQ</strong></div>
                                 </div>
                             </div>
@@ -2408,25 +2613,63 @@ function renderGeneralInstructions($total_duration, $totalQuestions)
                             }
                             if (result.score !== undefined) {
                                 sessionStorage.removeItem(storageKeyStarted);
+                                // A fast reply can arrive while the "submitting" box is still opening: close it once it has opened
+                                const lm = document.getElementById('myModal');
+                                if (lm) lm.addEventListener('shown.bs.modal', () => loadingModal.hide(), { once: true });
                                 screenExam.classList.add('hidden-screen');
-                                const resultContainer = document.getElementById('result-container');
-                                resultContainer.classList.remove('d-none');
-                                document.getElementById('score').textContent = `Your score is: ${result.score}`;
+                                document.body.classList.add('result-mode');
+                                document.getElementById('result-container').classList.remove('rs-hide');
+                                window.scrollTo(0, 0);
 
-                                let countdown = 5;
-                                const countdownMessage = document.createElement('p');
-                                countdownMessage.className = 'mt-3 text-muted';
-                                countdownMessage.textContent = `Redirecting to My Exams in ${countdown} seconds...`;
-                                resultContainer.appendChild(countdownMessage);
+                                // Result numbers
+                                const total = Number(result.total) || questionContainers.length;
+                                const score = Number(result.score) || 0;
+                                const answered = questionContainers.filter(c => savedState[c.dataset.questionId] && savedState[c.dataset.questionId].selected_option).length;
+                                const pct = total ? Math.round(score * 1000 / total) / 10 : 0;
+                                const MASTERY = <?= json_encode($mastery_score) ?>;
+                                const IS_CERT = <?= $is_certification_course ? 'true' : 'false' ?>;
+                                document.getElementById('score').textContent = score;
+                                document.getElementById('rs-total').textContent = total;
+                                document.getElementById('rs-ok').textContent = score;
+                                document.getElementById('rs-no').textContent = Math.max(0, answered - score);
+                                document.getElementById('rs-skip').textContent = Math.max(0, total - Math.max(answered, score));
+                                document.getElementById('rs-pct').textContent = pct + '%';
+                                const ring = document.querySelector('.rs-ring');
+                                if (MASTERY !== null) {
+                                    const passed = pct >= MASTERY;
+                                    ring.classList.add(passed ? 'pass' : 'fail');
+                                    const box = document.getElementById('rs-pass');
+                                    box.hidden = false;
+                                    box.className = 'rs-pass ' + (passed ? 'yes' : 'notyet');
+                                    box.innerHTML = passed ?
+                                        `<i class="bi bi-trophy"></i><div><b>You passed.</b> The pass mark is ${MASTERY}%.${IS_CERT ? ' Your certificate is ready to download.' : ''}</div>` :
+                                        `<i class="bi bi-flag"></i><div><b>Not passed this time.</b> The pass mark is ${MASTERY}%. Look at the detailed analysis to see what to practise.</div>`;
+                                    const cert = document.getElementById('rs-cert');
+                                    if (cert && passed) cert.hidden = false;
+                                }
+                                const showScore = () => {
+                                    document.getElementById('step-score').classList.remove('rs-hide');
+                                    setTimeout(() => { document.getElementById('rs-arc').style.strokeDashoffset = 326.73 * (1 - Math.min(100, pct) / 100); }, 80);
+                                };
 
-                                const redirectTimer = setInterval(() => {
-                                    countdown--;
-                                    countdownMessage.textContent = `Redirecting to My Exams in ${countdown} seconds...`;
-                                    if (countdown <= 0) {
-                                        clearInterval(redirectTimer);
-                                        window.location.href = 'my_exam.php';
-                                    }
-                                }, 1000);
+                                // Feedback first (when asked for), then the result
+                                const fbStep = document.getElementById('step-feedback');
+                                if (fbStep) {
+                                    document.getElementById('fbForm').addEventListener('fb:saved', () => {
+                                        setTimeout(() => {
+                                            fbStep.classList.add('rs-hide');
+                                            const tf = document.getElementById('tl-fb'), ts = document.getElementById('tl-score');
+                                            tf.className = 'done';
+                                            tf.querySelector('.dot').innerHTML = '<i class="bi bi-check-lg"></i>';
+                                            ts.className = 'now';
+                                            document.getElementById('rs-thanks').innerHTML = '<i class="bi bi-heart"></i> Thank you for your feedback. Here is your result.';
+                                            showScore();
+                                            window.scrollTo({ top: 0, behavior: 'smooth' });
+                                        }, 700);
+                                    });
+                                } else {
+                                    showScore();
+                                }
                             }
                         })
                         .catch(err => {
@@ -2454,4 +2697,4 @@ function renderGeneralInstructions($total_duration, $totalQuestions)
     <?php endif; ?>
 </body>
 
-</html>
+</html>

@@ -1,213 +1,87 @@
 <?php
-require_once __DIR__ . "/../../bootstrap.php";
+require_once __DIR__ . '/includes/sp_core.php';
+sp_start('payment');
+$s = $SP['student'];
+$can = sp_allowed_pages();
+$f = sp_fees($con, $s);
+$due = ($f && empty($f['no_active_plan'])) ? (float)$f['due_amount'] : null;
 
-include("../../util/login_util.php");
+/* Registered-user payment links, the same as on https://www.rssi.in/payment */
+const SP_PAY_LINKS = [
+    ['Paytm', 'https://paytm.me/Mwn0-MRE', 'UPI, cards, wallets and net banking through Paytm'],
+    ['ICICI Bank (Eazypay)', 'https://eazypay.icicibank.com/eazypayLink?P1=O4KjQWpga/LCysq20YV2yg==', 'UPI, cards and net banking through ICICI Bank'],
+];
 
-if (!isLoggedIn("sid")) {
-    $_SESSION["login_redirect"] = $_SERVER["PHP_SELF"];
-    header("Location: index.php");
-    exit;
-}
-
-if ($password_updated_by == null || $password_updated_on < $default_pass_updated_on) {
-
-    echo '<script type="text/javascript">';
-    echo 'window.location.href = "defaultpasswordreset.php";';
-    echo '</script>';
-}
-$url = ""
+sp_header('Pay fees', 'payment');
 ?>
-<!DOCTYPE html>
-<html>
+<style>
+    .py-opt { border: 1px solid var(--rm-line); border-radius: var(--rm-radius); padding: 16px; display: flex; gap: 14px; align-items: center; flex-wrap: wrap; background: #fff; }
+    .py-opt + .py-opt { margin-top: 12px; }
+    .py-opt .ic { width: 44px; height: 44px; border-radius: 12px; background: var(--rm-brand-soft); color: var(--rm-brand); display: flex; align-items: center; justify-content: center; font-size: 1.3rem; flex: none; }
+    .py-steps { counter-reset: s; list-style: none; padding: 0; margin: 0; }
+    .py-steps li { counter-increment: s; display: flex; gap: 10px; padding: 7px 0; }
+    .py-steps li::before { content: counter(s); width: 24px; height: 24px; border-radius: 50%; background: var(--rm-brand-soft); color: var(--rm-brand); font-weight: 700; font-size: .8rem; display: flex; align-items: center; justify-content: center; flex: none; }
+    .py-copy { border: 1px dashed var(--rm-line); border-radius: 8px; padding: 2px 8px; font-family: ui-monospace, monospace; background: var(--rm-soft); }
+</style>
+<div class="sp-title mb-3">
+    <h1>Pay fees</h1>
+    <p>Pay online in a few steps. Your payment is matched to you by your Student ID.</p>
+</div>
 
-<head>
-<!-- Google tag (gtag.js) -->
-<script async src="https://www.googletagmanager.com/gtag/js?id=AW-11316670180"></script>
-<script>
-  window.dataLayer = window.dataLayer || [];
-  function gtag(){dataLayer.push(arguments);}
-  gtag('js', new Date());
-
-  gtag('config', 'AW-11316670180');
-</script>
-    <title>Payment</title>
-    <meta name="description" content="">
-    <meta name="author" content="">
-    <meta charset="UTF-8">
-    <meta http-equiv="X-UA-Compatible" content="IE=Edge">
-    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
-    <title>My Allocation</title>
-    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap@3.3.7/dist/css/bootstrap.min.css" integrity="sha384-BVYiiSIFeK1dGmJRAkycuHAHRg32OmUcww7on3RYdg4Va+PmSTsz/K68vbdEjh4u" crossorigin="anonymous">
-    <link rel="shortcut icon" href="../img/favicon.ico" type="image/x-icon" />
-    <!-- Main css -->
-    <link rel="stylesheet" href="/css/style.css" />
-    <script src="//cdnjs.cloudflare.com/ajax/libs/jquery/3.2.1/jquery.min.js"></script>
-    <script src="https://cdn.jsdelivr.net/npm/bootstrap@3.3.7/dist/js/bootstrap.min.js" integrity="sha384-Tc5IQib027qvyjSMfHjOMaLkfuWVxZxUPnCJA7l2mCWNIpG9mGCD8wGNIcPD7Txa" crossorigin="anonymous"></script>
-    <script src="https://kit.fontawesome.com/58c4cdb942.js" crossorigin="anonymous"></script>
-    <!------ Include the above in your HEAD tag ---------->
-
-    <script src="https://cdn.jsdelivr.net/gh/manucaralmo/GlowCookies@3.0.1/src/glowCookies.min.js"></script>
-    <!-- Glow Cookies v3.0.1 -->
-    <script>
-        glowCookies.start('en', {
-            analytics: 'G-S25QWTFJ2S',
-            //facebookPixel: '',
-            policyLink: 'https://www.rssi.in/disclaimer'
-        });
-    </script>
-    <style>
-        /*
- CSS for the main interaction
-*/
-        .tabset>input[type="radio"] {
-            position: absolute;
-            left: -200vw;
-        }
-
-        .tabset .tab-panel {
-            display: none;
-        }
-
-        .tabset>input:first-child:checked~.tab-panels>.tab-panel:first-child,
-        .tabset>input:nth-child(3):checked~.tab-panels>.tab-panel:nth-child(2),
-        .tabset>input:nth-child(5):checked~.tab-panels>.tab-panel:nth-child(3),
-        .tabset>input:nth-child(7):checked~.tab-panels>.tab-panel:nth-child(4),
-        .tabset>input:nth-child(9):checked~.tab-panels>.tab-panel:nth-child(5),
-        .tabset>input:nth-child(11):checked~.tab-panels>.tab-panel:nth-child(6) {
-            display: block;
-        }
-
-        .tabset>label {
-            position: relative;
-            display: inline-block;
-            padding: 15px 15px 25px;
-            border: 1px solid transparent;
-            border-bottom: 0;
-            cursor: pointer;
-            font-weight: 600;
-        }
-
-        .tabset>label::after {
-            content: "";
-            position: absolute;
-            left: 15px;
-            bottom: 10px;
-            width: 22px;
-            height: 4px;
-            background: #8d8d8d;
-        }
-
-        .tabset>label:hover,
-        .tabset>input:focus+label {
-            color: #06c;
-        }
-
-        .tabset>label:hover::after,
-        .tabset>input:focus+label::after,
-        .tabset>input:checked+label::after {
-            background: #06c;
-        }
-
-        .tabset>input:checked+label {
-            border-color: #ccc;
-            border-bottom: 1px solid #fff;
-            margin-bottom: -1px;
-        }
-
-        .tab-panel {
-            padding: 30px 0;
-            border-top: 1px solid #ccc;
-        }
-    </style>
-</head>
-
-<body>
-
-    <?php include 'header.php'; ?>
-
-    <section id="main-content">
-        <section class="wrapper main-wrapper row">
-            <div class="col-md-12">
-                <div class="col" style="display: inline-block; width:100%; text-align:right">
-                    <span class="noticea"><a href="home.php" target="_self">Home</a></span> / Fee deposit
-                </div>
-                <!-- <div class="col" style="display: inline-block; width:100%; text-align:right">
-                            <span class="noticea" style="line-height: 2;"><a href="#" onClick="javascript:history.go(-1)">Back to previous page</a></span>
-                        </div> -->
-                
-                    <div class="tabset">
-                        <!-- Tab 1 -->
-                        <input type="radio" name="tabset" id="tab1" aria-controls="marzen" checked>
-                        <label for="tab1">Paytm</label>
-                        <!-- Tab 2 -->
-                        <input type="radio" name="tabset" id="tab2" aria-controls="rauchbier">
-                        <label for="tab2">Razorpay</label>
-                        <!-- Tab 3 -->
-                        <input type="radio" name="tabset" id="tab3" aria-controls="dunkles">
-                        <label for="tab3">Bank transaction</label>
-
-                        <div class="tab-panels">
-                            <section id="marzen" class="tab-panel">
-                                <a href="https://securegw.paytm.in/link/paymentForm/58509/LL_516177374" target='_blank' rel='im-checkout' data-behaviour='remote' data-style='light' data-text="Pay with Paytm" style="border-radius: 2px;display: inline-block;border: 1px solid #e6ebf3;padding: 0 23px;color: #182233;font-size: 12px;text-decoration: none;font-family: 'Nunito Sans', sans-serif;height: 32px;line-height: 28px;background: #00b9f5;color: #ffffff;border: 1px solid #00b9f5;">
-                                    <span>Pay with</span>
-                                    <img style="margin-left: 6px;vertical-align:sub;width: 50px;" src="https://staticgw.paytm.in/1.4/plogo/paytmlogo-white.png" /></a>
-                            </section>
-                            <section id="rauchbier" class="tab-panel">
-                                <form>
-                                    <script src="https://checkout.razorpay.com/v1/payment-button.js" data-payment_button_id="pl_Jkwj2APScBh1eb" async> </script>
-                                </form>
-                            </section>
-                            <section id="dunkles" class="tab-panel">
-                                <div class="row">
-                                    <div class="col-md-6">
-                                        <p>Account Number: <b>201008915512</b></p>
-                                        <p>A/C Name: 52617897 - Rina Shiksha Sahayak Foundation</p>
-                                        <p>Bank Name: Indusind Bank Ltd, 0865 - Chhinhat Lucknow</p>
-                                        <p>IFSC Code: INDB0000865</p>
-
-                                    </div>
-                                    <div class="col-md-6">
-                                        <img src="/images/payment.jpg" alt="Google pay QR" width="100px">
-                                    </div>
-                                </div>
-                                <br>
-                                <p>
-                                    After making the payment you are requested to generate the receipt with the transaction ID generated by your bank after a successful transaction.</p>
-                                <br>
-                                <input type="checkbox" id="termsChkbx" name="termsChkbx" onclick="change_button(this,'sub1')" />
-                                <label for="termsChkbx" style="font-weight: 400;">I have completed the payment and I have the transaction ID.</label><br><br>
-
-                                <!-- <a id="sub1" title="Click here to generate the receipt" style="color:#444; text-decoration:none" disabled>
-                                    <button type="button">Generate receipt</button>
-                                </a> -->
-                                <form target="_blank" action="https://docs.google.com/forms/d/e/1FAIpQLSczI-RQx4kx_i5Qp7sqfQel86WQDxqfuJlBzpxnneYGtbvMSQ/viewform">
-
-                                    <input type="hidden" name="entry.626557897" value="<?php echo $studentname ?>" />
-                                    <input type="hidden" name="entry.832187912" value="<?php echo $student_id ?>" />
-                                    <input type="hidden" name="entry.481876319" value="<?php echo $emailaddress ?>" />
-                                    <input type="hidden" name="entry.2017265393" value="<?php echo $contact ?>" />
-                                    <input type="hidden" name="entry.905294006" value="INR" />
-                                    <input type="submit" id="sub1" value="Generate receipt" disabled />
-                                </form>
-                            </section>
+<div class="row">
+    <div class="col-lg-7">
+        <div class="card">
+            <div class="card-body pt-4">
+                <?php if ($due === null): ?>
+                    <div class="sp-note warn mb-3"><i class="bi bi-exclamation-circle ic"></i><div><h3>We could not work out your amount</h3><p>Your fee plan is not set up yet. Please ask your centre in-charge how much to pay.</p></div></div>
+                <?php elseif ($due > 0.5): ?>
+                    <div class="sp-note warn mb-3"><i class="bi bi-wallet2 ic"></i>
+                        <div>
+                            <h3>Amount due: <?php echo sp_money($due); ?></h3>
+                            <p>For fees up to <?php echo date('F Y'); ?>.<?php if (isset($can['fees'])): ?> <a href="myfees.php">See the details</a><?php endif; ?></p>
                         </div>
-
                     </div>
-                </section>
-            </div>
-        </section>
-    </section>
-    <script>
-        function change_button(checkbx, sub1) {
-            var btn = document.getElementById(sub1);
-            if (checkbx.checked == true) {
-                btn.disabled = false;
-            } else {
-                btn.disabled = true;
-                // btn.children[0].href = "javascript: void(0)";
-            }
-        }
-    </script>
-</body>
+                <?php else: ?>
+                    <div class="sp-note ok mb-3"><i class="bi bi-check-circle-fill ic"></i><div><h3>Nothing due right now</h3><p>You can still pay in advance if your centre has asked you to.</p></div></div>
+                <?php endif; ?>
 
-</html>
+                <h5 class="card-title pb-1">Choose how to pay</h5>
+                <?php foreach (SP_PAY_LINKS as [$name, $url, $note]): ?>
+                    <div class="py-opt">
+                        <span class="ic"><i class="bi bi-credit-card-2-front"></i></span>
+                        <div class="flex-grow-1"><b><?php echo sp_e($name); ?></b><div class="small text-muted"><?php echo sp_e($note); ?></div></div>
+                        <a class="btn btn-primary" href="<?php echo sp_e($url); ?>" target="_blank" rel="noopener">Pay now <i class="bi bi-box-arrow-up-right"></i></a>
+                    </div>
+                <?php endforeach; ?>
+            </div>
+        </div>
+    </div>
+    <div class="col-lg-5">
+        <div class="card">
+            <div class="card-body">
+                <h5 class="card-title">Steps</h5>
+                <ol class="py-steps">
+                    <li><div>Tap <b>Pay now</b> on one of the options.</div></li>
+                    <li><div>Enter the amount<?php echo $due > 0.5 ? ': <b>' . sp_money($due) . '</b>' : ''; ?>.</div></li>
+                    <li><div>Where it asks for a note, name or reference, write your Student ID <span class="py-copy" id="sid"><?php echo sp_e($s['student_id']); ?></span> <button type="button" class="btn btn-link btn-sm p-0" id="copySid">Copy</button></div></li>
+                    <li><div>Finish the payment and keep the receipt or transaction ID.</div></li>
+                    <li><div>Show the receipt to your centre in-charge. Once recorded, it appears under <?php echo isset($can['fees']) ? '<a href="myfees.php">My fees</a>' : 'My fees'; ?>.</div></li>
+                </ol>
+            </div>
+        </div>
+        <div class="card">
+            <div class="card-body">
+                <h5 class="card-title">Good to know</h5>
+                <ul class="small mb-0 ps-3">
+                    <li>Fees are due by the <?php echo FL_ONTIME_DAY; ?>th of each month.</li>
+                    <li>Unpaid amounts carry into the next month.</li>
+                    <li>Results may be held back while fees are due.</li>
+                    <li>Never share your password or OTP with anyone, including RSSI staff.</li>
+                </ul>
+                <div class="mt-3"><?php echo sp_help(); ?></div>
+            </div>
+        </div>
+    </div>
+</div>
+<?php
+sp_footer('<script>document.getElementById("copySid").addEventListener("click", function () { const t = document.getElementById("sid").textContent.trim(); (navigator.clipboard ? navigator.clipboard.writeText(t) : Promise.reject()).then(() => { this.textContent = "Copied"; }).catch(() => { this.textContent = "Select and copy"; }); });</script>');

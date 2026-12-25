@@ -823,6 +823,16 @@ class MenuConfig
                 ]
             ],
 
+            // Student portal (rssi-student): which pages students can open; password links for students (app/util/student_portal.php)
+            'student_portal_access' => [
+                'section' => 'Work',
+                'sidebar_id' => 'work',
+                'pages' => [
+                    'student_portal_access.php' => ['title' => 'Student Portal Access', 'show_in_menu' => true],
+                    'student_password_links.php' => ['title' => 'Student Password Links', 'show_in_menu' => false]
+                ]
+            ],
+
             'student_application_upload' => [
                 'section' => 'Work',
                 'sidebar_id' => 'work',
