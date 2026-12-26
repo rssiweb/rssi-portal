@@ -362,8 +362,16 @@ function yt_alert($con): ?array
         'publish' => $pub, 'days_to_publish' => $daysToPub, 'urgent' => $urgent];
 }
 
+/** Only Admins and Offline Managers see the reminder (on pages and in the bell). */
+function yt_can_see(): bool
+{
+    $role = (string) ($GLOBALS['role'] ?? '');
+    return $role === 'Admin' || $role === 'Offline Manager';
+}
+
 function yt_alert_html($con, bool $withLink = true): string
 {
+    if (!yt_can_see()) return '';
     $a = yt_alert($con);
     if (!$a) return '';
     $e = fn($v) => htmlspecialchars((string) $v, ENT_QUOTES, 'UTF-8');

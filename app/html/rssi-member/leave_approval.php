@@ -346,6 +346,14 @@ $resultArr = $result ? pg_fetch_all($result) : [];
         .lc .mini button.inrange { background: #e8f0fe; border-radius: 0; width: 100%; }
         .lc .mini button.today { color: #fff; background: var(--c-blue); border-radius: 50%; width: 30px; }
         .lc .mini button.sel { box-shadow: inset 0 0 0 2px var(--c-blue); }
+        .lc .mini button.has { font-weight: 700; }
+        .lc .mini .md { position: absolute; left: 50%; bottom: 2px; transform: translateX(-50%); display: flex; gap: 2px; pointer-events: none; }
+        .lc .mini .md i { width: 5px; height: 5px; border-radius: 50%; background: var(--k); }
+        .lc .mini button.today .md i { box-shadow: 0 0 0 1px #fff; }
+        .lc .mini button.out .md { opacity: .45; }
+        .lc .mini-key { display: flex; gap: 10px; justify-content: center; font-size: 11px; color: var(--c-sub); margin-top: 6px; }
+        .lc .mini-key span { display: inline-flex; align-items: center; gap: 4px; }
+        .lc .mini-key i { width: 7px; height: 7px; border-radius: 50%; background: var(--k); }
         .lc .side-box { border-top: 1px solid var(--c-line); padding-top: 12px; font-size: 13px; }
         .lc .side-box h6 { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--c-sub); margin-bottom: 8px; }
         .lc .stat { display: flex; justify-content: space-between; padding: 3px 0; }
@@ -709,6 +717,7 @@ $resultArr = $result ? pg_fetch_all($result) : [];
                                                 <button type="button" id="miniNext" aria-label="Next month"><i class="bi bi-chevron-right"></i></button>
                                             </div>
                                             <div class="mini" id="mini"></div>
+                                            <div class="mini-key"><span class="st-approved"><i></i>Approved</span><span class="st-pending"><i></i>Pending</span><span class="st-rejected"><i></i>Rejected</span></div>
                                         </div>
                                         <div class="side-box">
                                             <h6>Show</h6>
@@ -997,14 +1006,36 @@ $resultArr = $result ? pg_fetch_all($result) : [];
             }
 
             // ---- mini month (click a day to open it in the current view)
+            // Coloured dots under each day show which kinds of leave fall on it (green approved, amber pending,
+            // red rejected), following the Show filters. The mini month loads its own days, so any month can be browsed.
+            const miniCache = {};
+            const miniKey = (m) => m.getFullYear() + '-' + m.getMonth();
+            function loadMini(m) {
+                const key = miniKey(m);
+                if (miniCache[key]) return;
+                const a = startOfWeek(m), b = addDays(a, 41);
+                miniCache[key] = 'loading';
+                fetch('get_calendar_leaves.php', {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ start: iso(a), end: iso(b), month: m.getMonth(), year: m.getFullYear() })
+                })
+                    .then(r => { if (!r.ok) throw new Error(r.status); return r.json(); })
+                    .then(d => { miniCache[key] = d.leaves || {}; if (miniKey(st.mini) === key) drawMini(); })
+                    .catch(() => { delete miniCache[key]; });
+            }
             function drawMini() {
                 const m = st.mini, a = startOfWeek(m), [ra, rb] = range();
+                const cached = miniCache[miniKey(m)], data = (cached && cached !== 'loading') ? cached : st.data;
+                if (!cached) loadMini(m);
                 $('miniTitle').textContent = `${MONTH[m.getMonth()]} ${m.getFullYear()}`;
                 let html = WD.map(w => `<div class="dh">${w[0]}</div>`).join('');
                 for (let i = 0; i < 42; i++) {
                     const d = addDays(a, i), k = iso(d);
-                    const cls = [d.getMonth() !== m.getMonth() ? 'out' : '', k === TODAY ? 'today' : '', k >= iso(ra) && k <= iso(rb) && st.view === 'week' ? 'inrange' : '', k === iso(st.date) && st.view !== 'range' ? 'sel' : ''];
-                    html += `<button type="button" class="${cls.join(' ')}" data-go="${k}">${d.getDate()}</button>`;
+                    const list = (data[k] || []).filter(e => st.show[stKey(e.status)]);
+                    const kinds = ['approved', 'pending', 'rejected', 'other'].filter(s => list.some(e => stKey(e.status) === s));
+                    const cls = [d.getMonth() !== m.getMonth() ? 'out' : '', k === TODAY ? 'today' : '', k >= iso(ra) && k <= iso(rb) && st.view === 'week' ? 'inrange' : '', k === iso(st.date) && st.view !== 'range' ? 'sel' : '', list.length ? 'has' : ''];
+                    const tip = list.length ? ` title="${list.length} leave${list.length === 1 ? '' : 's'}: ${kinds.map(s => list.filter(e => stKey(e.status) === s).length + ' ' + s).join(', ')}"` : '';
+                    html += `<button type="button" class="${cls.join(' ')}" data-go="${k}"${tip}>${d.getDate()}${kinds.length ? `<span class="md">${kinds.map(s => `<i class="st-${s}"></i>`).join('')}</span>` : ''}</button>`;
                 }
                 $('mini').innerHTML = html;
             }
@@ -1067,7 +1098,7 @@ $resultArr = $result ? pg_fetch_all($result) : [];
                     if (!$('rFrom').value || !$('rTo').value) return;
                     st.from = $('rFrom').value; st.to = $('rTo').value; sync();
                 }));
-                document.querySelectorAll('.lc .flt input').forEach(c => c.addEventListener('change', () => { st.show[c.dataset.st] = c.checked; render(); }));
+                document.querySelectorAll('.lc .flt input').forEach(c => c.addEventListener('change', () => { st.show[c.dataset.st] = c.checked; render(); drawMini(); }));
                 $('calView').addEventListener('click', (e) => {
                     const ev = e.target.closest('[data-leave]');
                     if (ev) return openDetails(ev.dataset.day, ev.dataset.leave);

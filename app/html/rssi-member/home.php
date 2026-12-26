@@ -70,6 +70,37 @@ $onLeave = $hmQ("SELECT DISTINCT ON (l.applicantid) l.applicantid, m.fullname, m
     WHERE l.status = 'Approved' AND \$1::date BETWEEN l.fromdate AND l.todate $olScope
     ORDER BY l.applicantid", $olScope ? [$today, $myDepb] : [$today]);
 
+// Admin (all centres) and Offline Manager (their centre): who is due by now but has not punched in.
+// "Due" follows the attendance rules (attendance_issues.php): a schedule for today's weekday with a reporting time
+// that has passed, joined by today, no approved leave, not a centre holiday (unless made a workday), no approved
+// missed-entry exception. Everyone else only sees who is on leave: they are never told everyone is in.
+$canSeeTeam = $isAdmin || ($role ?? '') === 'Offline Manager';
+$notIn = [];
+if ($canSeeTeam) {
+    $niScope = ($isAdmin || $myDepb === '') ? '' : ' AND m.depb::text = $3';
+    $niP = [$today, (new DateTime('now', new DateTimeZone('Asia/Kolkata')))->format('H:i:s')];   // reporting times are India time
+    if ($niScope) $niP[] = $myDepb;
+    $notIn = $hmQ("SELECT m.associatenumber, m.fullname, m.photo, TO_CHAR(s.reporting_time, 'HH12:MI AM') AS rt
+        FROM rssimyaccount_members m
+        JOIN LATERAL (SELECT sc.reporting_time FROM associate_schedule_v2 sc
+                      WHERE sc.associate_number = m.associatenumber
+                        AND sc.workday = (ARRAY['Sun','Mon','Tue','Wed','Thu','Fri','Sat'])[EXTRACT(DOW FROM \$1::date)::int + 1]
+                        AND sc.start_date <= \$1::date AND (sc.end_date IS NULL OR sc.end_date >= \$1::date)
+                      ORDER BY sc.start_date DESC LIMIT 1) s ON s.reporting_time IS NOT NULL
+        WHERE m.filterstatus = 'Active' AND (m.doj IS NULL OR m.doj <= \$1::date)
+          AND s.reporting_time <= \$2::time
+          AND NOT EXISTS (SELECT 1 FROM attendance a WHERE a.user_id = m.associatenumber AND a.punch_in >= \$1::date AND a.punch_in < (\$1::date + 1))
+          AND NOT EXISTS (SELECT 1 FROM leavedb_leavedb l WHERE l.applicantid = m.associatenumber AND l.status = 'Approved' AND \$1::date BETWEEN l.fromdate AND l.todate)
+          AND NOT EXISTS (SELECT 1 FROM exception_requests e WHERE e.submitted_by = m.associatenumber AND e.status = 'Approved'
+                            AND e.exception_type = 'entry' AND e.sub_exception_type = 'missed-entry' AND DATE(e.start_date_time) = \$1::date)
+          AND NOT (EXISTS (SELECT 1 FROM holidays h WHERE h.holiday_date = \$1::date AND h.is_flexi = false AND (h.location IS NULL OR h.location::text = m.depb::text))
+                   AND NOT EXISTS (SELECT 1 FROM workday_exceptions w WHERE w.exception_date = \$1::date AND w.is_workday = TRUE AND (w.location_id IS NULL OR w.location_id::text = m.depb::text)))
+          $niScope
+        ORDER BY s.reporting_time, m.fullname", $niP);
+}
+$teamScope = ($isAdmin || $myDepb === '') ? 'All centres' : 'Your centre';
+$teamLink = class_exists('MenuConfig') && MenuConfig::canAccessPage('in_out_tracker.php') ? 'in_out_tracker.php' : '';
+
 /* ---------------------------------------------------------------- gems leaderboard */
 $fyStart = (date('n') >= 4 ? date('Y') : date('Y') - 1) . '-04-01';
 $boards = [];
@@ -173,6 +204,7 @@ $isSunday = date('w') === '0';
     .yd-tile .k { font-size: 11.5px; text-transform: uppercase; letter-spacing: .05em; color: var(--sub); font-weight: 600; display: flex; align-items: center; gap: 6px; }
     .yd-tile .k i { font-size: 14px; }
     .yd-tile .v { font-size: 17px; font-weight: 600; line-height: 1.3; overflow: hidden; text-overflow: ellipsis; }
+    .yd-tile .v .yd-warn { color: #b54708; }
     .yd-tile .s { font-size: 12.5px; color: var(--sub); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .yd-tile.t-hol { background: #fdeeec; } .yd-tile.t-hol .k { color: #b3261e; }
     .yd-tile.t-ev { background: #e9f5ee; } .yd-tile.t-ev .k { color: #18794e; }
@@ -587,19 +619,34 @@ $isSunday = date('w') === '0';
             <div class="s">Leave year <?php echo $h($lyear); ?></div>
           </a>
 
-          <div class="yd-tile" title="<?php echo $h(implode(', ', array_column($onLeave, 'fullname'))); ?>">
-            <div class="k"><i class="bi bi-people"></i> On leave today</div>
-            <?php if ($onLeave): ?>
-              <div class="yd-stack">
-                <?php foreach (array_slice($onLeave, 0, 4) as $p) echo $hmAvatar($p['fullname'], $p['photo'], 28); ?>
-                <span class="more"><?php echo count($onLeave) . ' ' . (count($onLeave) === 1 ? 'person' : 'people'); ?></span>
-              </div>
-              <div class="s"><?php echo $h(implode(', ', array_map(fn($p) => explode(' ', trim($p['fullname']))[0], array_slice($onLeave, 0, 3)))); ?><?php echo count($onLeave) > 3 ? '…' : ''; ?></div>
-            <?php else: ?>
-              <div class="v">Everyone's in</div>
-              <div class="s"><?php echo $isAdmin || $myDepb === '' ? 'Across all centres' : 'In your centre'; ?></div>
-            <?php endif; ?>
-          </div>
+          <?php if ($canSeeTeam):
+            $tip = 'On leave: ' . ($onLeave ? implode(', ', array_column($onLeave, 'fullname')) : 'no one')
+              . ' | Not in yet: ' . ($notIn ? implode(', ', array_map(fn($p) => $p['fullname'] . ' (due ' . $p['rt'] . ')', $notIn)) : 'no one');
+            $tag = $teamLink ? 'a href="' . $teamLink . '"' : 'div'; ?>
+            <<?php echo $tag; ?> class="yd-tile" title="<?php echo $h($tip); ?>">
+              <div class="k"><i class="bi bi-people"></i> Team today · <?php echo $h($teamScope); ?></div>
+              <div class="v"><span class="<?php echo $notIn ? 'yd-warn' : ''; ?>"><?php echo count($notIn); ?> not in yet</span> · <?php echo count($onLeave); ?> on leave</div>
+              <div class="s"><?php
+                if ($notIn) echo $h(implode(', ', array_map(fn($p) => explode(' ', trim($p['fullname']))[0], array_slice($notIn, 0, 3)))) . (count($notIn) > 3 ? '…' : '') . ' not punched in';
+                elseif ($onLeave) echo 'On leave: ' . $h(implode(', ', array_map(fn($p) => explode(' ', trim($p['fullname']))[0], array_slice($onLeave, 0, 3)))) . (count($onLeave) > 3 ? '…' : '');
+                else echo 'Everyone due by now has punched in';
+              ?></div>
+            </<?php echo $teamLink ? 'a' : 'div'; ?>>
+          <?php else: ?>
+            <div class="yd-tile" title="<?php echo $h(implode(', ', array_column($onLeave, 'fullname'))); ?>">
+              <div class="k"><i class="bi bi-people"></i> On leave today</div>
+              <?php if ($onLeave): ?>
+                <div class="yd-stack">
+                  <?php foreach (array_slice($onLeave, 0, 4) as $p) echo $hmAvatar($p['fullname'], $p['photo'], 28); ?>
+                  <span class="more"><?php echo count($onLeave) . ' ' . (count($onLeave) === 1 ? 'person' : 'people'); ?></span>
+                </div>
+                <div class="s"><?php echo $h(implode(', ', array_map(fn($p) => explode(' ', trim($p['fullname']))[0], array_slice($onLeave, 0, 3)))); ?><?php echo count($onLeave) > 3 ? '…' : ''; ?></div>
+              <?php else: ?>
+                <div class="v">No one on leave</div>
+                <div class="s"><?php echo $isAdmin || $myDepb === '' ? 'Across all centres' : 'In your centre'; ?></div>
+              <?php endif; ?>
+            </div>
+          <?php endif; ?>
         </div>
       </div>
 
