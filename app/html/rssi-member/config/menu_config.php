@@ -168,7 +168,7 @@ class MenuConfig
                     'result-scheduler.php' => ['title' => 'Result Scheduler', 'show_in_menu' => false],
                     'exam_create.php' => ['title' => 'Create Exam', 'show_in_menu' => false],
                     'progress_curve.php' => ['title' => 'Progress Curve', 'show_in_menu' => false],
-                    'exam_allotment.php' => ['title' => 'Exam Allotment', 'show_in_menu' => false],
+                    'exam_allotment.php' => ['title' => 'Marks Entry', 'show_in_menu' => false],
                     'exam_marks_upload.php' => ['title' => 'Upload Exam Marks', 'show_in_menu' => false],
                     'exam_summary_report.php' => ['title' => 'Exam Summary Report', 'show_in_menu' => false],
                     'reexam.php' => ['title' => 'Re-exam', 'show_in_menu' => false],
@@ -179,7 +179,10 @@ class MenuConfig
                     'holistic_card_edit.php' => ['title' => 'Holistic Progress Card', 'show_in_menu' => false],
                     'holistic_reassign.php' => ['title' => 'Reassign Holistic Cards', 'show_in_menu' => false],
                     'holistic_assign.php' => ['title' => 'Assign Holistic Cards', 'show_in_menu' => false],
-                    'print-holistic.php' => ['title' => 'Print Holistic Card', 'show_in_menu' => false]
+                    'print-holistic.php' => ['title' => 'Print Holistic Card', 'show_in_menu' => false],
+                    'print-result-v2.php' => ['title' => 'Holistic Progress Card (HPC)', 'show_in_menu' => false],
+                    'class_teachers.php' => ['title' => 'Class Teachers', 'show_in_menu' => false],
+                    'academic_sessions.php' => ['title' => 'Academic Sessions', 'show_in_menu' => false]
                 ]
             ],
 

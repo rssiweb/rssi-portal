@@ -672,6 +672,17 @@ $page_title = ($student_id === '' || $exam_type === '' || $academic_year === '')
             }
         }
 
+        /* search bar */
+        .rp-bar { display: flex; justify-content: center; margin: 24px 0 12px; }
+        .rp-form { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: center;
+            background: #fff; border: 1px solid #e3e7ee; border-radius: 12px; padding: 12px 14px; box-shadow: 0 2px 10px rgba(30, 50, 90, .05); }
+        .rp-form .form-control { width: auto; height: 38px; border-radius: 8px; box-shadow: none; }
+        .rp-form .rp-id { width: 170px; }
+        .rp-form .btn { height: 38px; border-radius: 8px; padding: 0 16px; }
+        .rp-form .btn[disabled] { opacity: .45; }
+        .rp-welcome h1 { font-size: 30px; text-align: center; margin-top: 70px; font-weight: 600; }
+        .rp-welcome p { font-size: 18px; text-align: center; margin-top: 12px; color: #555; }
+
         .report-footer {
             position: fixed;
             bottom: 0;
@@ -725,10 +736,10 @@ $page_title = ($student_id === '' || $exam_type === '' || $academic_year === '')
 <body>
     <div class="col-md-12">
         <?php if (!$print) { ?>
-            <div class="noprint" style="display: flex; justify-content: flex-end; margin-top: 2%;">
-                <form action="" method="GET" id="formid">
-                    <input name="student_id" class="form-control" style="width: max-content; display: inline-block;" required placeholder="Student ID" value="<?php echo e($student_id); ?>">
-                    <select name="exam_type" class="form-control" style="width: max-content; display: inline-block;" required>
+            <div class="noprint rp-bar">
+                <form action="" method="GET" id="formid" class="rp-form">
+                    <input name="student_id" class="form-control rp-id" required placeholder="Student ID" value="<?php echo e($student_id); ?>" aria-label="Student ID">
+                    <select name="exam_type" class="form-control" required aria-label="Exam">
                         <?php if ($exam_type === '') { ?>
                             <option disabled selected hidden value="">Select Exam Name</option>
                         <?php } else { ?>
@@ -738,25 +749,23 @@ $page_title = ($student_id === '' || $exam_type === '' || $academic_year === '')
                         <option>Half Yearly</option>
                         <option>Annual</option>
                     </select>
-                    <select name="academic_year" id="academic_year" class="form-control" style="width: max-content; display: inline-block;" required>
+                    <select name="academic_year" id="academic_year" class="form-control" required aria-label="Academic year">
                         <?php if ($academic_year === '') { ?>
                             <option disabled selected hidden value="">Select Year</option>
                         <?php } else { ?>
                             <option hidden selected><?php echo e($academic_year); ?></option>
                         <?php } ?>
                     </select>
-                    <select name="show_rank" class="form-control" style="width: max-content; display: inline-block;">
+                    <select name="show_rank" class="form-control" aria-label="Print rank">
                         <option value="yes" <?php echo $show_rank === 'yes' ? 'selected' : ''; ?>>Print Rank: Yes</option>
                         <option value="no" <?php echo $show_rank === 'no' ? 'selected' : ''; ?>>Print Rank: No</option>
                     </select>
-                    <div class="col topbutton" style="display: inline-block;">
-                        <button type="submit" name="search_by_id" class="btn btn-success btn-sm" style="outline: none;">
-                            <i class="bi bi-search"></i>&nbsp;Search</button>
-                        <button type="button" onclick="window.print()" name="print" class="btn btn-danger btn-sm" style="outline: none;">
-                            <i class="fa-solid fa-print"></i>&nbsp;Print</button>
-                    </div>
+                    <button type="submit" name="search_by_id" class="btn btn-success">
+                        <i class="fa-solid fa-magnifying-glass"></i>&nbsp;Search</button>
+                    <button type="button" onclick="window.print()" name="print" class="btn btn-danger" <?php echo ($student_exists && !empty($ordered_marks_data)) ? '' : 'disabled'; ?>>
+                        <i class="fa-solid fa-print"></i>&nbsp;Print</button>
+                    <a href="print-result-v2.php<?php echo $student_id !== '' ? '?student_id=' . urlencode($student_id) . ($academic_year !== '' ? '&academic_year=' . urlencode($academic_year) : '') : ''; ?>" class="btn btn-default" title="Holistic Progress Card: all three exams and the holistic cards of the year">HPC (all terms)</a>
                 </form>
-                <br>
             </div>
 
             <script>
@@ -1011,29 +1020,7 @@ $page_title = ($student_id === '' || $exam_type === '' || $academic_year === '')
             </div>
 
         <?php } elseif ($student_id === '' && $exam_type === '') { ?>
-            <div class="noprint">
-                <style>
-                    h1 {
-                        font-size: 36px;
-                        text-align: center;
-                        margin-top: 50px;
-                    }
-
-                    p {
-                        font-size: 24px;
-                        text-align: center;
-                        margin-top: 20px;
-                    }
-
-                    form {
-                        margin: 50px auto;
-                        width: 400px;
-                        border: 2px solid #ccc;
-                        padding: 20px;
-                        border-radius: 10px;
-                    }
-                </style>
-
+            <div class="noprint rp-welcome">
                 <h1>Welcome to the Online Result Portal of RSSI NGO</h1>
                 <p>Please enter your Student ID, Exam Name, and Year to view your result.</p>
             </div>
@@ -1043,4 +1030,4 @@ $page_title = ($student_id === '' || $exam_type === '' || $academic_year === '')
     <script type="text/javascript" src="https://translate.google.com/translate_a/element.js?cb=googleTranslateElementInit"></script>
 </body>
 
-</html>
+</html>

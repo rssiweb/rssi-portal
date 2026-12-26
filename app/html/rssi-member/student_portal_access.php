@@ -35,16 +35,18 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         pg_query_params($con, "DELETE FROM student_portal_access WHERE page_key = $1", [$key]);
         $flash = ['success', (SP_PAGES[$key][0] ?? $key) . ' is back to its default setting.'];
     } elseif ($act === 'add_staff') {
-        $who = strtoupper(trim((string)($_POST['associatenumber'] ?? '')));
-        if (preg_match('/\(([A-Z0-9]+)\)\s*$/', $who, $m)) $who = $m[1];   // "Name (ID)" from the list
-        $r = pg_query_params($con, "SELECT fullname FROM rssimyaccount_members WHERE associatenumber = $1 AND filterstatus = 'Active'", [$who]);
-        $row = $r ? pg_fetch_assoc($r) : null;
-        if (!$row) {
-            $flash = ['danger', 'Please choose an active associate from the list.'];
-        } else {
+        // one or more associate numbers from the search box
+        $added = [];
+        foreach (array_unique(array_map(fn($v) => trim((string)$v), (array)($_POST['associatenumber'] ?? []))) as $who) {
+            if ($who === '') continue;
+            $r = pg_query_params($con, "SELECT fullname FROM rssimyaccount_members WHERE associatenumber = $1 AND filterstatus = 'Active'", [$who]);
+            $row = $r ? pg_fetch_assoc($r) : null;
+            if (!$row) continue;
             pg_query_params($con, "INSERT INTO student_reset_link_staff (associatenumber, added_by) VALUES ($1, $2) ON CONFLICT (associatenumber) DO NOTHING", [$who, $me]);
-            $flash = ['success', $row['fullname'] . ' can now create password reset links.'];
+            $added[] = $row['fullname'];
         }
+        $flash = $added ? ['success', implode(', ', $added) . (count($added) === 1 ? ' can' : ' can each') . ' now create password reset links.']
+            : ['danger', 'Please choose active associates from the list.'];
     } elseif ($act === 'remove_staff') {
         pg_query_params($con, "DELETE FROM student_reset_link_staff WHERE associatenumber = $1", [(string)($_POST['associatenumber'] ?? '')]);
         $flash = ['success', 'Removed. They can no longer create links.'];
@@ -59,7 +61,6 @@ unset($_SESSION['spa_flash']);
 $rules = sp_rules($con);
 $choices = sp_choices($con);
 $staff = srl_staff($con);
-$members = $ready ? (pg_fetch_all(pg_query($con, "SELECT associatenumber, fullname FROM rssimyaccount_members WHERE filterstatus = 'Active' ORDER BY fullname")) ?: []) : [];
 $staffIds = array_column($staff, 'associatenumber');
 
 // Check one student
@@ -114,6 +115,8 @@ $linkState = function (array $l) {
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css">
     <link href="../assets_new/css/style.css?v=1.1.0" rel="stylesheet">
     <link href="../assets_new/css/rssi-modern.css" rel="stylesheet">
+    <link href="https://cdn.jsdelivr.net/npm/select2@4.1.0-rc.0/dist/css/select2.min.css" rel="stylesheet">
+    <link href="https://cdn.jsdelivr.net/npm/select2-bootstrap-5-theme@1.3.0/dist/select2-bootstrap-5-theme.min.css" rel="stylesheet">
     <style>
         .spa-tbl td { vertical-align: middle; }
         .spa-pg { display: flex; gap: 10px; align-items: center; }
@@ -128,6 +131,7 @@ $linkState = function (array $l) {
         .spa-chk .scroll { max-height: 150px; overflow-y: auto; display: flex; flex-wrap: wrap; gap: 6px; }
         .spa-res li { display: flex; justify-content: space-between; gap: 10px; padding: 7px 0; border-top: 1px solid var(--rm-line); font-size: .9rem; }
         .spa-res li:first-child { border-top: 0; }
+        #links .select2-selection__choice { background: var(--rm-brand-soft) !important; border-color: #cfdcf8 !important; color: #1d4ab0 !important; }
     </style>
 </head>
 
@@ -192,8 +196,7 @@ $linkState = function (array $l) {
                             <form method="post" class="row g-2 mb-3" autocomplete="off">
                                 <input type="hidden" name="action" value="add_staff"><input type="hidden" name="tab" value="links">
                                 <div class="col-md-8">
-                                    <input class="form-control" name="associatenumber" list="memberList" placeholder="Type a name or associate number" required <?php echo $ready ? '' : 'disabled'; ?>>
-                                    <datalist id="memberList"><?php foreach ($members as $m) if (!in_array($m['associatenumber'], $staffIds, true)) echo '<option value="' . $h($m['fullname'] . ' (' . $m['associatenumber'] . ')') . '">'; ?></datalist>
+                                    <select class="form-select" name="associatenumber[]" id="staffPick" multiple data-placeholder="Search by name or associate number" data-taken="<?php echo $h(implode(',', $staffIds)); ?>" <?php echo $ready ? '' : 'disabled'; ?>></select>
                                 </div>
                                 <div class="col-md-4"><button class="btn btn-primary w-100" <?php echo $ready ? '' : 'disabled'; ?>><i class="bi bi-person-plus"></i> Allow</button></div>
                             </form>
@@ -329,6 +332,26 @@ $linkState = function (array $l) {
     <a href="#" class="back-to-top d-flex align-items-center justify-content-center"><i class="bi bi-arrow-up-short"></i></a>
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.2.3/dist/js/bootstrap.bundle.min.js" integrity="sha384-kenU1KFdBIe4zVF0s0G1M5b4hcpxyD9F7jL+jjXkk+Q2h455rYXK/7HAuoJl+0I4" crossorigin="anonymous"></script>
     <script src="../assets_new/js/main.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/jquery@3.7.1/dist/jquery.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/select2@4.1.0-rc.0/dist/js/select2.min.js"></script>
+    <script>
+        // associates who may create reset links: search active associates by name or number; already chosen ones are left out
+        (() => {
+            const pick = $('#staffPick');
+            if (!pick.length) return;
+            const taken = new Set(String(pick.data('taken') || '').split(',').filter(Boolean));
+            pick.select2({
+                theme: 'bootstrap-5', width: '100%', placeholder: pick.data('placeholder'), minimumInputLength: 1,
+                ajax: { url: 'fetch_associates.php', dataType: 'json', delay: 250, data: p => ({ q: p.term, isActive: true }),
+                    // leave out people already allowed and people already picked in this box
+                    processResults: d => { const picked = new Set(pick.val() || []);
+                        return { results: (d.results || []).filter(r => !taken.has(String(r.id)) && !picked.has(String(r.id))) }; } }
+            });
+            // after picking a name, clear the typed text so the next search starts fresh
+            pick.on('select2:select', () => { pick.next('.select2-container').find('.select2-search__field').val('').trigger('input'); pick.select2('close'); });
+            pick.closest('form').on('submit', e => { if (!(pick.val() || []).length) { e.preventDefault(); pick.select2('open'); } });
+        })();
+    </script>
 </body>
 
 </html>

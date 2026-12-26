@@ -112,9 +112,9 @@ require_once __DIR__ . '/config/menu_config.php';
                                             <a href="exam_allotment.php" class="card-link">
                                                 <div class="card text-center">
                                                     <div class="card-body">
-                                                        <i class="bi bi-person-check icon"></i>
-                                                        <h5 class="card-title mt-3">Exam Allotment</h5>
-                                                        <p class="text-muted text-center small mt-2">Assign invigilators and manage exam responsibilities</p>
+                                                        <i class="bi bi-pencil-square icon"></i>
+                                                        <h5 class="card-title mt-3">Marks Entry</h5>
+                                                        <p class="text-muted text-center small mt-2">Find the papers allotted to you and enter written and viva marks</p>
                                                     </div>
                                                 </div>
                                             </a>
@@ -129,6 +129,36 @@ require_once __DIR__ . '/config/menu_config.php';
                                                         <h5 class="card-title mt-3">Holistic Card Assignment</h5>
                                                         <p class="text-muted text-center small mt-2">
                                                             Assign Holistic Progress Cards to teachers and manage responsibilities
+                                                        </p>
+                                                    </div>
+                                                </div>
+                                            </a>
+                                        </div>
+                                    <?php endif; ?>
+                                    <?php if (MenuConfig::canAccessPage('class_teachers.php')): ?>
+                                        <div class="col-md-4">
+                                            <a href="class_teachers.php" class="card-link">
+                                                <div class="card text-center">
+                                                    <div class="card-body">
+                                                        <i class="bi bi-person-video3 icon"></i>
+                                                        <h5 class="card-title mt-3">Class Teachers</h5>
+                                                        <p class="text-muted text-center small mt-2">
+                                                            Set the class teacher for each centre and class by date; shown on the HPC
+                                                        </p>
+                                                    </div>
+                                                </div>
+                                            </a>
+                                        </div>
+                                    <?php endif; ?>
+                                    <?php if (MenuConfig::canAccessPage('academic_sessions.php')): ?>
+                                        <div class="col-md-4">
+                                            <a href="academic_sessions.php" class="card-link">
+                                                <div class="card text-center">
+                                                    <div class="card-body">
+                                                        <i class="bi bi-calendar-range icon"></i>
+                                                        <h5 class="card-title mt-3">Academic Sessions</h5>
+                                                        <p class="text-muted text-center small mt-2">
+                                                            Set when each session starts and ends; the HPC prints the next start date
                                                         </p>
                                                     </div>
                                                 </div>
