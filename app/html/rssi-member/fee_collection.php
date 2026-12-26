@@ -37,8 +37,13 @@ $hasFilters = !empty($class) || !empty($studentIds) || !empty($category) || $loc
 $processedStudents = [];
 if ($hasFilters) {
     $students = fl_fetch_students($con, [
-        'status' => $status, 'year' => $year, 'month' => $monthNumber, 'category' => $category,
-        'class' => $class, 'student_ids' => $studentIds, 'location' => $location,
+        'status' => $status,
+        'year' => $year,
+        'month' => $monthNumber,
+        'category' => $category,
+        'class' => $class,
+        'student_ids' => $studentIds,
+        'location' => $location,
     ]);
     $processedStudents = fl_compute($con, $students, $year, $monthNumber);
 }
@@ -119,177 +124,1117 @@ $filterQs = $_SERVER['QUERY_STRING'] ?? '';
     <script src="https://cdn.jsdelivr.net/npm/select2@4.1.0-rc.0/dist/js/select2.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
     <style>
-        .fc, .fc-modal { --line: #eceff4; --sub: #6b7280; --soft: #f6f8fb; --blue: #1a73e8; --green: #137333; --red: #b3261e; --amber: #8a5a00; }
-        .fc-card { background: #fff; border-radius: 16px; box-shadow: 0 1px 2px rgba(15, 23, 42, .04), 0 6px 18px rgba(15, 23, 42, .05); padding: 18px 20px; margin-bottom: 18px; }
-        .fc-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }
-        .fc-monthnav { display: flex; align-items: center; position: relative; height: 38px; background: #fff; border: 1px solid #dee2e6; border-radius: 6px; }
-        .fc-arrow { width: 32px; height: 100%; display: inline-flex; align-items: center; justify-content: center; color: #6b7280; text-decoration: none; font-size: 14px; flex: none; }
-        .fc-arrow:first-child { border-right: 1px solid #eef0f3; border-radius: 6px 0 0 6px; }
-        .fc-arrow:nth-of-type(2) { border-left: 1px solid #eef0f3; border-radius: 0 6px 6px 0; }
-        .fc-arrow:hover { background: #f6f8fb; color: var(--blue); }
-        #mpToggle { flex: 1; height: 100%; padding: 0 8px; border: 0; background: none; font-size: 14px; font-weight: 500; color: #212529; white-space: nowrap; }
-        #mpToggle:hover, #mpToggle.on { background: #f6f8fb; color: var(--blue); }
-        .fc-mp { display: none; position: absolute; top: calc(100% + 6px); left: 0; z-index: 50; width: 290px; background: #fff; border-radius: 12px; box-shadow: 0 1px 3px rgba(60, 64, 67, .25), 0 6px 16px rgba(60, 64, 67, .12); padding: 12px 14px 8px; }
-        .fc-mp.on { display: block; }
-        .fc-mp-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
-        .fc-mp-head b { font-size: 17px; font-weight: 600; color: #3c4043; }
-        .fc-mp button { border: 0; background: none; cursor: pointer; }
-        .fc-mp-head button { width: 32px; height: 32px; border-radius: 50%; color: #3c4043; font-size: 16px; }
-        .fc-mp-head button:hover { background: #f1f3f4; }
-        .fc-mp-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px 0; }
-        .fc-mp-grid button { height: 40px; margin: 0 10px; border-radius: 20px; font-size: 15px; color: #3c4043; position: relative; }
-        .fc-mp-grid button:hover { background: #f1f3f4; }
-        .fc-mp-grid button.today::after { content: ''; position: absolute; left: 50%; bottom: 4px; width: 5px; height: 5px; margin-left: -2.5px; border-radius: 50%; background: var(--blue); }
-        .fc-mp-grid button.cur { background: #1a73e8; color: #fff; }
-        .fc-mp-grid button.cur::after { background: #fff; }
-        .fc-mp-grid button.cur:hover { background: #1765cc; }
-        .fc-mp-foot { border-top: 1px solid #eceff1; margin-top: 10px; padding-top: 6px; text-align: center; }
-        .fc-mp-foot button { color: var(--blue); font-size: 13px; font-weight: 500; padding: 5px 12px; border-radius: 16px; }
-        .fc-mp-foot button:hover { background: #e8f0fe; }
-        .fc-sub { color: var(--sub); font-size: 13px; }
-        .fc-btn { border: 0; border-radius: 9px; padding: 7px 14px; font-size: 13px; font-weight: 600; display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; text-decoration: none; cursor: pointer; }
-        .fc-btn.soft { background: var(--soft); color: #374151; }
-        .fc-btn.soft:hover { background: #eceff4; color: #111827; }
-        .fc-btn.blue { background: var(--blue); color: #fff; }
-        .fc-btn.blue:hover { background: #1557b0; }
-        .fc-btn.green { background: #e6f4ea; color: var(--green); }
-        .fc-btn.green:hover { background: var(--green); color: #fff; }
-        .fc-btn.amber { background: #fef7e0; color: var(--amber); }
-        .fc-btn.amber:hover { background: #f9e3a3; }
-        .fc-btn.wa { background: #e7f8ee; color: #0b7a3e; }
-        .fc-btn.wa:hover { background: #128c4b; color: #fff; }
-        .fc-btn.sm { padding: 4px 10px; font-size: 12px; }
-        .fc-btn:disabled { opacity: .45; cursor: not-allowed; }
-        .fc-chip { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; font-weight: 600; border-radius: 20px; padding: 2px 10px; white-space: nowrap; }
-        .fc-chip.ok { background: #e6f4ea; color: var(--green); }
-        .fc-chip.bad { background: #fdecea; color: var(--red); }
-        .fc-chip.warn { background: #fef7e0; color: var(--amber); }
-        .fc-chip.grey { background: #f1f3f4; color: #5f6368; }
-        .fc-chip.blue { background: #e8f0fe; color: #1a56c4; }
-        .fc-filters { display: grid; grid-template-columns: 180px 110px 150px minmax(0, 1fr) minmax(0, 1.2fr) minmax(0, 1.3fr) auto; gap: 12px; align-items: start; }
-        .fc-filters > div:last-child { padding-top: 22px; }
-        .fc-filters label { display: block; font-size: 12px; font-weight: 600; color: var(--sub); margin-bottom: 4px; }
-        .fc-filters .form-select, .fc-filters .form-control { font-size: 14px; }
-        .fc-filters .select2-container { width: 100% !important; font-size: 14px; }
-        .fc-filters .select2-container--default .select2-selection--multiple { min-height: 38px; padding: 4px 10px; border: 1px solid #dee2e6; border-radius: 6px; display: flex; flex-wrap: wrap; gap: 4px; align-items: center; cursor: text; background: #fff; }
-        .fc-filters .select2-container--default.select2-container--focus .select2-selection--multiple { border-color: #86b7fe; box-shadow: 0 0 0 .2rem rgba(13, 110, 253, .15); }
-        .fc-filters .select2-selection--multiple .select2-selection__rendered { display: contents !important; }
-        .fc-filters .select2-selection--multiple .select2-selection__choice { display: inline-flex !important; align-items: center; float: none !important; margin: 0 !important; background: #e8f0fe !important; border: 0 !important; color: #1a56c4; border-radius: 12px !important; padding: 0 8px 0 4px !important; font-size: 13px; font-weight: 600; line-height: 22px; }
-        .fc-filters .select2-selection--multiple .select2-selection__choice__remove { position: static !important; order: 0; border: 0 !important; background: none !important; color: #5f8fd6 !important; margin: 0 2px 0 0 !important; padding: 0 2px !important; font-size: 14px; line-height: 1; }
-        .fc-filters .select2-selection--multiple .select2-selection__choice__remove:hover { color: #b3261e !important; }
-        .fc-filters .select2-selection--multiple .select2-selection__choice__display { padding: 0 !important; }
-        .fc-filters .select2-search--inline { display: inline-flex !important; float: none !important; flex: 1 1 30px; min-width: 30px; }
-        .fc-filters .select2-search--inline .select2-search__field { margin: 0 !important; padding: 0 !important; height: 22px !important; line-height: 22px; font-size: 14px !important; font-family: inherit !important; color: #212529; resize: none; overflow: hidden; vertical-align: middle; width: 100% !important; }
-        .fc-filters .select2-search--inline .select2-search__field::placeholder { color: #6c757d; opacity: 1; }
-        .fc-kpis { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; margin-bottom: 18px; }
-        .fc-kpi { background: #fff; border-radius: 14px; padding: 14px 16px; box-shadow: 0 1px 2px rgba(15, 23, 42, .04), 0 6px 18px rgba(15, 23, 42, .05); }
-        .fc-kpi .k { font-size: 12px; color: var(--sub); font-weight: 600; display: flex; gap: 6px; align-items: center; }
-        .fc-kpi .v { font-size: 24px; font-weight: 700; color: #111827; margin-top: 2px; line-height: 1.2; }
-        .fc-kpi .s { font-size: 12px; color: var(--sub); margin-top: 2px; }
-        .fc-kpi .bar { height: 6px; border-radius: 4px; background: #eef1f5; margin-top: 8px; overflow: hidden; }
-        .fc-kpi .bar i { display: block; height: 100%; background: var(--green); border-radius: 4px; }
-        .fc-panels { display: grid; grid-template-columns: 1fr 1.7fr 1fr; gap: 12px; margin-bottom: 18px; }
-        .fc-panels .fc-card { margin-bottom: 0; }
-        .fc-panel-title { font-size: 14px; font-weight: 700; color: #111827; margin-bottom: 10px; display: flex; justify-content: space-between; align-items: center; }
-        .fc-stack { display: flex; height: 12px; border-radius: 6px; overflow: hidden; background: #eef1f5; }
-        .fc-stack i { display: block; height: 100%; }
-        .b-excellent, .s-ontime { background: #34a853; }
-        .b-good, .s-late { background: #a8dab5; }
-        .b-irregular, .s-cleared { background: #fbbc04; }
-        .s-partial { background: #f6ad55; }
-        .b-risk, .s-unpaid { background: #ea4335; }
-        .b-new, .s-open { background: #dadce0; }
-        .fc-legend { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 12px; margin-top: 10px; font-size: 13px; }
-        .fc-legend span { display: flex; align-items: center; gap: 6px; }
-        .fc-legend em { width: 10px; height: 10px; border-radius: 3px; display: inline-block; }
-        .fc-legend b { margin-left: auto; }
-        .fc-months { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 8px; align-items: end; height: 120px; }
-        .fc-month { display: flex; flex-direction: column; align-items: center; gap: 4px; height: 100%; }
-        .fc-month .col { flex: 1; width: 26px; display: flex; flex-direction: column-reverse; border-radius: 5px; overflow: hidden; background: #eef1f5; }
-        .fc-month .col i { display: block; width: 100%; }
-        .fc-month small { font-size: 11px; color: var(--sub); }
-        .fc-month b { font-size: 11px; color: #111827; }
-        .fc-seg { display: inline-flex; background: #f1f3f4; border-radius: 8px; padding: 2px; }
-        .fc-seg button { white-space: nowrap; border: 0; background: none; font-size: 12px; font-weight: 600; color: #5f6368; padding: 3px 10px; border-radius: 6px; }
-        .fc-seg button.on { background: #fff; color: #1a56c4; box-shadow: 0 1px 2px rgba(60, 64, 67, .2); }
-        .fc-list { list-style: none; padding: 0; margin: 0; }
-        .fc-list li { display: flex; justify-content: space-between; align-items: center; padding: 6px 0; border-bottom: 1px solid var(--line); font-size: 13px; gap: 8px; }
-        .fc-list li:last-child { border-bottom: 0; }
-        .fc-toolbar { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; }
-        .fc-pills { display: flex; gap: 6px; flex-wrap: wrap; }
-        .fc-pill { border: 1px solid var(--line); background: #fff; border-radius: 20px; padding: 4px 12px; font-size: 13px; font-weight: 600; color: #374151; cursor: pointer; }
-        .fc-pill:hover { background: var(--soft); }
-        .fc-pill.on { background: #e8f0fe; border-color: #c6dafc; color: #1a56c4; }
-        .fc-pill .n { color: var(--sub); font-weight: 500; margin-left: 3px; }
-        .fc-search { width: 240px; font-size: 14px; }
-        .fc-bulk { display: none; align-items: center; gap: 10px; background: #e8f0fe; border-radius: 10px; padding: 8px 12px; margin-bottom: 12px; font-size: 14px; color: #1a56c4; font-weight: 600; }
-        .fc-bulk.on { display: flex; }
-        .fc-tablewrap { overflow-x: auto; }
-        .fc-table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
-        .fc-table th { color: var(--sub); font-weight: 600; font-size: 11.5px; text-transform: uppercase; letter-spacing: .03em; padding: 8px; border-bottom: 1px solid var(--line); white-space: nowrap; background: #fff; position: sticky; top: 0; z-index: 1; }
-        .fc-table th.num, .fc-table td.num { text-align: right; }
-        .fc-table th[data-sort] { cursor: pointer; }
-        .fc-table th[data-sort]::after { content: ' ↕'; color: #c3cfe2; }
-        .fc-table td { padding: 9px 8px; border-bottom: 1px solid var(--line); vertical-align: middle; white-space: nowrap; }
-        .fc-table tbody tr:hover { background: #fafbfd; }
-        .fc-table tr.sel { background: #f3f7fe; }
-        .fc-table .nm { font-weight: 600; color: #111827; }
-        .fc-table .muted { color: var(--sub); font-size: 12px; }
-        .fc-table .due { font-weight: 700; color: var(--red); }
-        .fc-table .cr { font-weight: 700; color: var(--green); }
-        .fc-score { display: inline-flex; align-items: center; gap: 6px; cursor: help; }
-        .fc-score .num { font-weight: 700; width: 30px; text-align: right; }
-        .fc-trend { font-size: 13px; }
-        .fc-trend.up { color: var(--green); }
-        .fc-trend.down { color: var(--red); }
-        .fc-trend.flat { color: #9aa0a6; }
-        .fc-empty { text-align: center; color: var(--sub); padding: 40px 10px; }
-        .fc-empty i { font-size: 34px; display: block; margin-bottom: 8px; color: #c3cfe2; }
-        .fc-note { border-radius: 12px; padding: 10px 14px; font-size: 13px; margin-bottom: 14px; display: flex; gap: 10px; align-items: flex-start; }
-        .fc-note.warn { background: #fef7e0; color: #6b4a00; }
-        .fc-note.info { background: #e8f0fe; color: #1a3f8a; }
-        .fc-note.lock { background: #fdecea; color: #8c1d18; }
-        .fc-modal .modal-content { border: 0; border-radius: 16px; }
-        .fc-modal .modal-header { border-bottom: 1px solid var(--line); }
-        .fc-modal .modal-footer { border-top: 1px solid var(--line); }
-        .fc-sumgrid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; margin-bottom: 14px; }
-        .fc-sumgrid div { background: var(--soft); border-radius: 10px; padding: 6px 10px; }
-        .fc-sumgrid small { display: block; font-size: 11px; color: var(--sub); font-weight: 600; }
-        .fc-sumgrid b { font-size: 15px; }
-        .fc-payrow { display: grid; grid-template-columns: 1.3fr 100px 140px 1.2fr 28px; gap: 8px; align-items: center; padding: 5px 0; border-bottom: 1px solid var(--line); }
-        .fc-payrow .reference-number:disabled { visibility: hidden; }
-        .fc-row-x { border: 0; background: none; color: #9aa0a6; width: 28px; height: 28px; border-radius: 50%; }
-        .fc-row-x:hover { background: #fdecea; color: #b3261e; }
-        .fc-payrow .cat { font-weight: 600; font-size: 14px; }
-        .fc-payhead { font-size: 12px; color: var(--sub); font-weight: 600; text-transform: uppercase; letter-spacing: .03em; }
-        .fc-other-toggle { font-size: 13px; font-weight: 600; color: var(--blue); cursor: pointer; background: none; border: 0; padding: 8px 0; }
-        .fc-totals { display: flex; gap: 16px; flex-wrap: wrap; justify-content: flex-end; font-size: 14px; margin-top: 10px; }
-        .fc-selchips { display: flex; flex-wrap: wrap; gap: 6px; max-height: 110px; overflow: auto; }
-        .fc-modal .select2-container--default .select2-selection--multiple { min-height: 38px; padding: 4px 8px; border: 1px solid #dee2e6; border-radius: 8px; display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
-        .fc-modal .select2-selection--multiple .select2-selection__rendered { display: contents !important; }
-        .fc-modal .select2-selection--multiple .select2-selection__choice { display: inline-flex !important; align-items: center; float: none !important; margin: 0 !important; background: #e8f0fe !important; border: 0 !important; color: #1a56c4; border-radius: 12px !important; padding: 0 9px 0 4px !important; font-size: 12.5px; font-weight: 600; line-height: 22px; }
-        .fc-modal .select2-selection--multiple .select2-selection__choice__remove { position: static !important; border: 0 !important; background: none !important; color: #5f8fd6 !important; margin: 0 2px 0 0 !important; padding: 0 2px !important; }
-        .fc-modal .select2-selection--multiple .select2-selection__choice__remove:hover { color: #b3261e !important; }
-        .fc-modal .select2-search--inline { display: inline-flex !important; float: none !important; flex: 1 1 60px; }
-        .fc-modal .select2-search--inline .select2-search__field { margin: 0 !important; height: 24px !important; font-size: 14px !important; font-family: inherit !important; resize: none; width: 100% !important; }
-        .fc-chip-x { border: 0; background: none; color: inherit; padding: 0 0 0 2px; font-size: 15px; line-height: 1; opacity: .7; }
-        .fc-chip-x:hover { opacity: 1; color: #b3261e; }
-        .fc-concone { background: var(--soft); border-radius: 10px; padding: 9px 12px; font-size: 14px; }
+        .fc,
+        .fc-modal {
+            --line: #eceff4;
+            --sub: #6b7280;
+            --soft: #f6f8fb;
+            --blue: #1a73e8;
+            --green: #137333;
+            --red: #b3261e;
+            --amber: #8a5a00;
+        }
+
+        .fc-card {
+            background: #fff;
+            border-radius: 16px;
+            box-shadow: 0 1px 2px rgba(15, 23, 42, .04), 0 6px 18px rgba(15, 23, 42, .05);
+            padding: 18px 20px;
+            margin-bottom: 18px;
+        }
+
+        .fc-head {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            gap: 12px;
+            flex-wrap: wrap;
+            margin-bottom: 14px;
+        }
+
+        .fc-monthnav {
+            display: flex;
+            align-items: center;
+            position: relative;
+            height: 38px;
+            background: #fff;
+            border: 1px solid #dee2e6;
+            border-radius: 6px;
+        }
+
+        .fc-arrow {
+            width: 32px;
+            height: 100%;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            color: #6b7280;
+            text-decoration: none;
+            font-size: 14px;
+            flex: none;
+        }
+
+        .fc-arrow:first-child {
+            border-right: 1px solid #eef0f3;
+            border-radius: 6px 0 0 6px;
+        }
+
+        .fc-arrow:nth-of-type(2) {
+            border-left: 1px solid #eef0f3;
+            border-radius: 0 6px 6px 0;
+        }
+
+        .fc-arrow:hover {
+            background: #f6f8fb;
+            color: var(--blue);
+        }
+
+        #mpToggle {
+            flex: 1;
+            height: 100%;
+            padding: 0 8px;
+            border: 0;
+            background: none;
+            font-size: 14px;
+            font-weight: 500;
+            color: #212529;
+            white-space: nowrap;
+        }
+
+        #mpToggle:hover,
+        #mpToggle.on {
+            background: #f6f8fb;
+            color: var(--blue);
+        }
+
+        .fc-mp {
+            display: none;
+            position: absolute;
+            top: calc(100% + 6px);
+            left: 0;
+            z-index: 50;
+            width: 290px;
+            background: #fff;
+            border-radius: 12px;
+            box-shadow: 0 1px 3px rgba(60, 64, 67, .25), 0 6px 16px rgba(60, 64, 67, .12);
+            padding: 12px 14px 8px;
+        }
+
+        .fc-mp.on {
+            display: block;
+        }
+
+        .fc-mp-head {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 10px;
+        }
+
+        .fc-mp-head b {
+            font-size: 17px;
+            font-weight: 600;
+            color: #3c4043;
+        }
+
+        .fc-mp button {
+            border: 0;
+            background: none;
+            cursor: pointer;
+        }
+
+        .fc-mp-head button {
+            width: 32px;
+            height: 32px;
+            border-radius: 50%;
+            color: #3c4043;
+            font-size: 16px;
+        }
+
+        .fc-mp-head button:hover {
+            background: #f1f3f4;
+        }
+
+        .fc-mp-grid {
+            display: grid;
+            grid-template-columns: repeat(3, 1fr);
+            gap: 4px 0;
+        }
+
+        .fc-mp-grid button {
+            height: 40px;
+            margin: 0 10px;
+            border-radius: 20px;
+            font-size: 15px;
+            color: #3c4043;
+            position: relative;
+        }
+
+        .fc-mp-grid button:hover {
+            background: #f1f3f4;
+        }
+
+        .fc-mp-grid button.today::after {
+            content: '';
+            position: absolute;
+            left: 50%;
+            bottom: 4px;
+            width: 5px;
+            height: 5px;
+            margin-left: -2.5px;
+            border-radius: 50%;
+            background: var(--blue);
+        }
+
+        .fc-mp-grid button.cur {
+            background: #1a73e8;
+            color: #fff;
+        }
+
+        .fc-mp-grid button.cur::after {
+            background: #fff;
+        }
+
+        .fc-mp-grid button.cur:hover {
+            background: #1765cc;
+        }
+
+        .fc-mp-foot {
+            border-top: 1px solid #eceff1;
+            margin-top: 10px;
+            padding-top: 6px;
+            text-align: center;
+        }
+
+        .fc-mp-foot button {
+            color: var(--blue);
+            font-size: 13px;
+            font-weight: 500;
+            padding: 5px 12px;
+            border-radius: 16px;
+        }
+
+        .fc-mp-foot button:hover {
+            background: #e8f0fe;
+        }
+
+        .fc-sub {
+            color: var(--sub);
+            font-size: 13px;
+        }
+
+        .fc-btn {
+            border: 0;
+            border-radius: 9px;
+            padding: 7px 14px;
+            font-size: 13px;
+            font-weight: 600;
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            white-space: nowrap;
+            text-decoration: none;
+            cursor: pointer;
+        }
+
+        .fc-btn.soft {
+            background: var(--soft);
+            color: #374151;
+        }
+
+        .fc-btn.soft:hover {
+            background: #eceff4;
+            color: #111827;
+        }
+
+        .fc-btn.blue {
+            background: var(--blue);
+            color: #fff;
+        }
+
+        .fc-btn.blue:hover {
+            background: #1557b0;
+        }
+
+        .fc-btn.green {
+            background: #e6f4ea;
+            color: var(--green);
+        }
+
+        .fc-btn.green:hover {
+            background: var(--green);
+            color: #fff;
+        }
+
+        .fc-btn.amber {
+            background: #fef7e0;
+            color: var(--amber);
+        }
+
+        .fc-btn.amber:hover {
+            background: #f9e3a3;
+        }
+
+        .fc-btn.wa {
+            background: #e7f8ee;
+            color: #0b7a3e;
+        }
+
+        .fc-btn.wa:hover {
+            background: #128c4b;
+            color: #fff;
+        }
+
+        .fc-btn.sm {
+            padding: 4px 10px;
+            font-size: 12px;
+        }
+
+        .fc-btn:disabled {
+            opacity: .45;
+            cursor: not-allowed;
+        }
+
+        .fc-chip {
+            display: inline-flex;
+            align-items: center;
+            gap: 5px;
+            font-size: 12px;
+            font-weight: 600;
+            border-radius: 20px;
+            padding: 2px 10px;
+            white-space: nowrap;
+        }
+
+        .fc-chip.ok {
+            background: #e6f4ea;
+            color: var(--green);
+        }
+
+        .fc-chip.bad {
+            background: #fdecea;
+            color: var(--red);
+        }
+
+        .fc-chip.warn {
+            background: #fef7e0;
+            color: var(--amber);
+        }
+
+        .fc-chip.grey {
+            background: #f1f3f4;
+            color: #5f6368;
+        }
+
+        .fc-chip.blue {
+            background: #e8f0fe;
+            color: #1a56c4;
+        }
+
+        .fc-filters {
+            display: grid;
+            grid-template-columns: 180px 110px 150px minmax(0, 1fr) minmax(0, 1.2fr) minmax(0, 1.3fr) auto;
+            gap: 12px;
+            align-items: start;
+        }
+
+        .fc-filters>div:last-child {
+            padding-top: 22px;
+        }
+
+        .fc-filters label {
+            display: block;
+            font-size: 12px;
+            font-weight: 600;
+            color: var(--sub);
+            margin-bottom: 4px;
+        }
+
+        .fc-filters .form-select,
+        .fc-filters .form-control {
+            font-size: 14px;
+        }
+
+        .fc-filters .select2-container {
+            width: 100% !important;
+            font-size: 14px;
+        }
+
+        .fc-filters .select2-container--default .select2-selection--multiple {
+            min-height: 38px;
+            padding: 4px 10px;
+            border: 1px solid #dee2e6;
+            border-radius: 6px;
+            display: flex;
+            flex-wrap: wrap;
+            gap: 4px;
+            align-items: center;
+            cursor: text;
+            background: #fff;
+        }
+
+        .fc-filters .select2-container--default.select2-container--focus .select2-selection--multiple {
+            border-color: #86b7fe;
+            box-shadow: 0 0 0 .2rem rgba(13, 110, 253, .15);
+        }
+
+        .fc-filters .select2-selection--multiple .select2-selection__rendered {
+            display: contents !important;
+        }
+
+        .fc-filters .select2-selection--multiple .select2-selection__choice {
+            display: inline-flex !important;
+            align-items: center;
+            float: none !important;
+            margin: 0 !important;
+            background: #e8f0fe !important;
+            border: 0 !important;
+            color: #1a56c4;
+            border-radius: 12px !important;
+            padding: 0 8px 0 4px !important;
+            font-size: 13px;
+            font-weight: 600;
+            line-height: 22px;
+        }
+
+        .fc-filters .select2-selection--multiple .select2-selection__choice__remove {
+            position: static !important;
+            order: 0;
+            border: 0 !important;
+            background: none !important;
+            color: #5f8fd6 !important;
+            margin: 0 2px 0 0 !important;
+            padding: 0 2px !important;
+            font-size: 14px;
+            line-height: 1;
+        }
+
+        .fc-filters .select2-selection--multiple .select2-selection__choice__remove:hover {
+            color: #b3261e !important;
+        }
+
+        .fc-filters .select2-selection--multiple .select2-selection__choice__display {
+            padding: 0 !important;
+        }
+
+        .fc-filters .select2-search--inline {
+            display: inline-flex !important;
+            float: none !important;
+            flex: 1 1 30px;
+            min-width: 30px;
+        }
+
+        .fc-filters .select2-search--inline .select2-search__field {
+            margin: 0 !important;
+            padding: 0 !important;
+            height: 22px !important;
+            line-height: 22px;
+            font-size: 14px !important;
+            font-family: inherit !important;
+            color: #212529;
+            resize: none;
+            overflow: hidden;
+            vertical-align: middle;
+            width: 100% !important;
+        }
+
+        .fc-filters .select2-search--inline .select2-search__field::placeholder {
+            color: #6c757d;
+            opacity: 1;
+        }
+
+        .fc-kpis {
+            display: grid;
+            grid-template-columns: repeat(5, minmax(0, 1fr));
+            gap: 12px;
+            margin-bottom: 18px;
+        }
+
+        .fc-kpi {
+            background: #fff;
+            border-radius: 14px;
+            padding: 14px 16px;
+            box-shadow: 0 1px 2px rgba(15, 23, 42, .04), 0 6px 18px rgba(15, 23, 42, .05);
+        }
+
+        .fc-kpi .k {
+            font-size: 12px;
+            color: var(--sub);
+            font-weight: 600;
+            display: flex;
+            gap: 6px;
+            align-items: center;
+        }
+
+        .fc-kpi .v {
+            font-size: 24px;
+            font-weight: 700;
+            color: #111827;
+            margin-top: 2px;
+            line-height: 1.2;
+        }
+
+        .fc-kpi .s {
+            font-size: 12px;
+            color: var(--sub);
+            margin-top: 2px;
+        }
+
+        .fc-kpi .bar {
+            height: 6px;
+            border-radius: 4px;
+            background: #eef1f5;
+            margin-top: 8px;
+            overflow: hidden;
+        }
+
+        .fc-kpi .bar i {
+            display: block;
+            height: 100%;
+            background: var(--green);
+            border-radius: 4px;
+        }
+
+        .fc-panels {
+            display: grid;
+            grid-template-columns: 1fr 1.7fr 1fr;
+            gap: 12px;
+            margin-bottom: 18px;
+        }
+
+        .fc-panels .fc-card {
+            margin-bottom: 0;
+        }
+
+        .fc-panel-title {
+            font-size: 14px;
+            font-weight: 700;
+            color: #111827;
+            margin-bottom: 10px;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+        }
+
+        .fc-stack {
+            display: flex;
+            height: 12px;
+            border-radius: 6px;
+            overflow: hidden;
+            background: #eef1f5;
+        }
+
+        .fc-stack i {
+            display: block;
+            height: 100%;
+        }
+
+        .b-excellent,
+        .s-ontime {
+            background: #34a853;
+        }
+
+        .b-good,
+        .s-late {
+            background: #a8dab5;
+        }
+
+        .b-irregular,
+        .s-cleared {
+            background: #fbbc04;
+        }
+
+        .s-partial {
+            background: #f6ad55;
+        }
+
+        .b-risk,
+        .s-unpaid {
+            background: #ea4335;
+        }
+
+        .b-new,
+        .s-open {
+            background: #dadce0;
+        }
+
+        .fc-legend {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 4px 12px;
+            margin-top: 10px;
+            font-size: 13px;
+        }
+
+        .fc-legend span {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+        }
+
+        .fc-legend em {
+            width: 10px;
+            height: 10px;
+            border-radius: 3px;
+            display: inline-block;
+        }
+
+        .fc-legend b {
+            margin-left: auto;
+        }
+
+        .fc-months {
+            display: grid;
+            grid-template-columns: repeat(6, minmax(0, 1fr));
+            gap: 8px;
+            align-items: end;
+            height: 120px;
+        }
+
+        .fc-month {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            gap: 4px;
+            height: 100%;
+        }
+
+        .fc-month .col {
+            flex: 1;
+            width: 26px;
+            display: flex;
+            flex-direction: column-reverse;
+            border-radius: 5px;
+            overflow: hidden;
+            background: #eef1f5;
+        }
+
+        .fc-month .col i {
+            display: block;
+            width: 100%;
+        }
+
+        .fc-month small {
+            font-size: 11px;
+            color: var(--sub);
+        }
+
+        .fc-month b {
+            font-size: 11px;
+            color: #111827;
+        }
+
+        .fc-seg {
+            display: inline-flex;
+            background: #f1f3f4;
+            border-radius: 8px;
+            padding: 2px;
+        }
+
+        .fc-seg button {
+            white-space: nowrap;
+            border: 0;
+            background: none;
+            font-size: 12px;
+            font-weight: 600;
+            color: #5f6368;
+            padding: 3px 10px;
+            border-radius: 6px;
+        }
+
+        .fc-seg button.on {
+            background: #fff;
+            color: #1a56c4;
+            box-shadow: 0 1px 2px rgba(60, 64, 67, .2);
+        }
+
+        .fc-list {
+            list-style: none;
+            padding: 0;
+            margin: 0;
+        }
+
+        .fc-list li {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            padding: 6px 0;
+            border-bottom: 1px solid var(--line);
+            font-size: 13px;
+            gap: 8px;
+        }
+
+        .fc-list li:last-child {
+            border-bottom: 0;
+        }
+
+        .fc-toolbar {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            gap: 10px;
+            flex-wrap: wrap;
+            margin-bottom: 12px;
+        }
+
+        .fc-pills {
+            display: flex;
+            gap: 6px;
+            flex-wrap: wrap;
+        }
+
+        .fc-pill {
+            border: 1px solid var(--line);
+            background: #fff;
+            border-radius: 20px;
+            padding: 4px 12px;
+            font-size: 13px;
+            font-weight: 600;
+            color: #374151;
+            cursor: pointer;
+        }
+
+        .fc-pill:hover {
+            background: var(--soft);
+        }
+
+        .fc-pill.on {
+            background: #e8f0fe;
+            border-color: #c6dafc;
+            color: #1a56c4;
+        }
+
+        .fc-pill .n {
+            color: var(--sub);
+            font-weight: 500;
+            margin-left: 3px;
+        }
+
+        .fc-search {
+            width: 240px;
+            font-size: 14px;
+        }
+
+        .fc-bulk {
+            display: none;
+            align-items: center;
+            gap: 10px;
+            background: #e8f0fe;
+            border-radius: 10px;
+            padding: 8px 12px;
+            margin-bottom: 12px;
+            font-size: 14px;
+            color: #1a56c4;
+            font-weight: 600;
+        }
+
+        .fc-bulk.on {
+            display: flex;
+        }
+
+        .fc-tablewrap {
+            overflow-x: auto;
+        }
+
+        .fc-table {
+            width: 100%;
+            border-collapse: collapse;
+            font-size: 13.5px;
+        }
+
+        .fc-table th {
+            color: var(--sub);
+            font-weight: 600;
+            font-size: 11.5px;
+            text-transform: uppercase;
+            letter-spacing: .03em;
+            padding: 8px;
+            border-bottom: 1px solid var(--line);
+            white-space: nowrap;
+            background: #fff;
+            position: sticky;
+            top: 0;
+            z-index: 1;
+        }
+
+        .fc-table th.num,
+        .fc-table td.num {
+            text-align: right;
+        }
+
+        .fc-table th[data-sort] {
+            cursor: pointer;
+        }
+
+        .fc-table th[data-sort]::after {
+            content: ' ↕';
+            color: #c3cfe2;
+        }
+
+        .fc-table td {
+            padding: 9px 8px;
+            border-bottom: 1px solid var(--line);
+            vertical-align: middle;
+            white-space: nowrap;
+        }
+
+        .fc-table tbody tr:hover {
+            background: #fafbfd;
+        }
+
+        .fc-table tr.sel {
+            background: #f3f7fe;
+        }
+
+        .fc-table .nm {
+            font-weight: 600;
+            color: #111827;
+        }
+
+        .fc-table .muted {
+            color: var(--sub);
+            font-size: 12px;
+        }
+
+        .fc-table .due {
+            font-weight: 700;
+            color: var(--red);
+        }
+
+        .fc-table .cr {
+            font-weight: 700;
+            color: var(--green);
+        }
+
+        .fc-score {
+            display: inline-flex;
+            align-items: center;
+            gap: 5px;
+            cursor: pointer;
+            border: 0;
+            background: transparent;
+            padding: 3px 0;
+        }
+
+        .fc-habit-dots {
+            display: inline-flex;
+            align-items: center;
+            gap: 3px;
+        }
+
+        .fc-habit-dot {
+            width: 11px;
+            height: 11px;
+            display: inline-block;
+            border-radius: 3px;
+            background: #e5e7eb;
+        }
+
+        .fc-habit-dot.ontime {
+            background: #8fbd58;
+        }
+
+        .fc-habit-dot.late {
+            background: #f0a323;
+        }
+
+        .fc-habit-dot.unpaid {
+            background: #e87979;
+        }
+
+        .fc-habit-dot.pending {
+            background: #e5e7eb;
+        }
+
+        .fc-habit-label {
+            display: block;
+            margin-top: 5px;
+            font-size: 11px;
+            color: #64748b;
+        }
+
+        .fc-score .num {
+            font-weight: 700;
+            width: 30px;
+            text-align: right;
+        }
+
+        .fc-trend {
+            font-size: 13px;
+        }
+
+        .fc-trend.up {
+            color: var(--green);
+        }
+
+        .fc-trend.down {
+            color: var(--red);
+        }
+
+        .fc-trend.flat {
+            color: #9aa0a6;
+        }
+
+        .fc-empty {
+            text-align: center;
+            color: var(--sub);
+            padding: 40px 10px;
+        }
+
+        .fc-empty i {
+            font-size: 34px;
+            display: block;
+            margin-bottom: 8px;
+            color: #c3cfe2;
+        }
+
+        .fc-note {
+            border-radius: 12px;
+            padding: 10px 14px;
+            font-size: 13px;
+            margin-bottom: 14px;
+            display: flex;
+            gap: 10px;
+            align-items: flex-start;
+        }
+
+        .fc-note.warn {
+            background: #fef7e0;
+            color: #6b4a00;
+        }
+
+        .fc-note.info {
+            background: #e8f0fe;
+            color: #1a3f8a;
+        }
+
+        .fc-note.lock {
+            background: #fdecea;
+            color: #8c1d18;
+        }
+
+        .fc-modal .modal-content {
+            border: 0;
+            border-radius: 16px;
+        }
+
+        .fc-modal .modal-header {
+            border-bottom: 1px solid var(--line);
+        }
+
+        .fc-modal .modal-footer {
+            border-top: 1px solid var(--line);
+        }
+
+        .fc-sumgrid {
+            display: grid;
+            grid-template-columns: repeat(5, minmax(0, 1fr));
+            gap: 8px;
+            margin-bottom: 14px;
+        }
+
+        .fc-sumgrid div {
+            background: var(--soft);
+            border-radius: 10px;
+            padding: 6px 10px;
+        }
+
+        .fc-sumgrid small {
+            display: block;
+            font-size: 11px;
+            color: var(--sub);
+            font-weight: 600;
+        }
+
+        .fc-sumgrid b {
+            font-size: 15px;
+        }
+
+        .fc-payrow {
+            display: grid;
+            grid-template-columns: 1.3fr 100px 140px 1.2fr 28px;
+            gap: 8px;
+            align-items: center;
+            padding: 5px 0;
+            border-bottom: 1px solid var(--line);
+        }
+
+        .fc-payrow .reference-number:disabled {
+            visibility: hidden;
+        }
+
+        .fc-row-x {
+            border: 0;
+            background: none;
+            color: #9aa0a6;
+            width: 28px;
+            height: 28px;
+            border-radius: 50%;
+        }
+
+        .fc-row-x:hover {
+            background: #fdecea;
+            color: #b3261e;
+        }
+
+        .fc-payrow .cat {
+            font-weight: 600;
+            font-size: 14px;
+        }
+
+        .fc-payhead {
+            font-size: 12px;
+            color: var(--sub);
+            font-weight: 600;
+            text-transform: uppercase;
+            letter-spacing: .03em;
+        }
+
+        .fc-other-toggle {
+            font-size: 13px;
+            font-weight: 600;
+            color: var(--blue);
+            cursor: pointer;
+            background: none;
+            border: 0;
+            padding: 8px 0;
+        }
+
+        .fc-totals {
+            display: flex;
+            gap: 16px;
+            flex-wrap: wrap;
+            justify-content: flex-end;
+            font-size: 14px;
+            margin-top: 10px;
+        }
+
+        .fc-selchips {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 6px;
+            max-height: 110px;
+            overflow: auto;
+        }
+
+        .fc-modal .select2-container--default .select2-selection--multiple {
+            min-height: 38px;
+            padding: 4px 8px;
+            border: 1px solid #dee2e6;
+            border-radius: 8px;
+            display: flex;
+            flex-wrap: wrap;
+            gap: 4px;
+            align-items: center;
+        }
+
+        .fc-modal .select2-selection--multiple .select2-selection__rendered {
+            display: contents !important;
+        }
+
+        .fc-modal .select2-selection--multiple .select2-selection__choice {
+            display: inline-flex !important;
+            align-items: center;
+            float: none !important;
+            margin: 0 !important;
+            background: #e8f0fe !important;
+            border: 0 !important;
+            color: #1a56c4;
+            border-radius: 12px !important;
+            padding: 0 9px 0 4px !important;
+            font-size: 12.5px;
+            font-weight: 600;
+            line-height: 22px;
+        }
+
+        .fc-modal .select2-selection--multiple .select2-selection__choice__remove {
+            position: static !important;
+            border: 0 !important;
+            background: none !important;
+            color: #5f8fd6 !important;
+            margin: 0 2px 0 0 !important;
+            padding: 0 2px !important;
+        }
+
+        .fc-modal .select2-selection--multiple .select2-selection__choice__remove:hover {
+            color: #b3261e !important;
+        }
+
+        .fc-modal .select2-search--inline {
+            display: inline-flex !important;
+            float: none !important;
+            flex: 1 1 60px;
+        }
+
+        .fc-modal .select2-search--inline .select2-search__field {
+            margin: 0 !important;
+            height: 24px !important;
+            font-size: 14px !important;
+            font-family: inherit !important;
+            resize: none;
+            width: 100% !important;
+        }
+
+        .fc-chip-x {
+            border: 0;
+            background: none;
+            color: inherit;
+            padding: 0 0 0 2px;
+            font-size: 15px;
+            line-height: 1;
+            opacity: .7;
+        }
+
+        .fc-chip-x:hover {
+            opacity: 1;
+            color: #b3261e;
+        }
+
+        .fc-concone {
+            background: var(--soft);
+            border-radius: 10px;
+            padding: 9px 12px;
+            font-size: 14px;
+        }
+
         @media (max-width: 1300px) {
-            .fc-filters { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+            .fc-filters {
+                grid-template-columns: repeat(3, minmax(0, 1fr));
+            }
         }
+
         @media (max-width: 1100px) {
-            .fc-panels { grid-template-columns: 1fr 1fr; }
+            .fc-panels {
+                grid-template-columns: 1fr 1fr;
+            }
         }
+
         @media (max-width: 1450px) {
-            .collect-fee .lbl { display: none; }
+            .collect-fee .lbl {
+                display: none;
+            }
         }
+
         @media (max-width: 900px) {
-            .fc-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-            .fc-panels { grid-template-columns: 1fr; }
-            .fc-filters { grid-template-columns: 1fr 1fr; }
-            .fc-sumgrid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-            .fc-payrow { grid-template-columns: 1fr 1fr; }
+            .fc-kpis {
+                grid-template-columns: repeat(2, minmax(0, 1fr));
+            }
+
+            .fc-panels {
+                grid-template-columns: 1fr;
+            }
+
+            .fc-filters {
+                grid-template-columns: 1fr 1fr;
+            }
+
+            .fc-sumgrid {
+                grid-template-columns: repeat(2, minmax(0, 1fr));
+            }
+
+            .fc-payrow {
+                grid-template-columns: 1fr 1fr;
+            }
         }
     </style>
 </head>
@@ -334,18 +1279,18 @@ $filterQs = $_SERVER['QUERY_STRING'] ?? '';
                     <div>
                         <label>Month</label>
                         <div class="fc-monthnav">
-                        <a href="<?= $h($monthLink(-1)) ?>" class="fc-arrow" title="Previous month"><i class="bi bi-chevron-left"></i></a>
-                        <button type="button" id="mpToggle" title="Pick a month"><?= $h($month) ?> <?= $h($year) ?></button>
-                        <a href="<?= $h($monthLink(1)) ?>" class="fc-arrow" title="Next month"><i class="bi bi-chevron-right"></i></a>
-                        <div class="fc-mp" id="monthPicker">
-                            <div class="fc-mp-head">
-                                <button type="button" data-y="-1" title="Previous year"><i class="bi bi-chevron-left"></i></button>
-                                <b id="mpYear"><?= (int)$year ?></b>
-                                <button type="button" data-y="1" title="Next year"><i class="bi bi-chevron-right"></i></button>
+                            <a href="<?= $h($monthLink(-1)) ?>" class="fc-arrow" title="Previous month"><i class="bi bi-chevron-left"></i></a>
+                            <button type="button" id="mpToggle" title="Pick a month"><?= $h($month) ?> <?= $h($year) ?></button>
+                            <a href="<?= $h($monthLink(1)) ?>" class="fc-arrow" title="Next month"><i class="bi bi-chevron-right"></i></a>
+                            <div class="fc-mp" id="monthPicker">
+                                <div class="fc-mp-head">
+                                    <button type="button" data-y="-1" title="Previous year"><i class="bi bi-chevron-left"></i></button>
+                                    <b id="mpYear"><?= (int)$year ?></b>
+                                    <button type="button" data-y="1" title="Next year"><i class="bi bi-chevron-right"></i></button>
+                                </div>
+                                <div class="fc-mp-grid" id="mpGrid"></div>
+                                <div class="fc-mp-foot"><button type="button" id="mpThis">This month</button></div>
                             </div>
-                            <div class="fc-mp-grid" id="mpGrid"></div>
-                            <div class="fc-mp-foot"><button type="button" id="mpThis">This month</button></div>
-                        </div>
                         </div>
                     </div>
                     <div>
@@ -480,7 +1425,8 @@ $filterQs = $_SERVER['QUERY_STRING'] ?? '';
                         <div class="fc-stack">
                             <?php foreach (['excellent', 'good', 'irregular', 'risk', 'new'] as $b): if ($summary['bands'][$b]): ?>
                                     <i class="b-<?= $b ?>" style="width:<?= 100 * $summary['bands'][$b] / $bt ?>%" title="<?= $bandLabel[$b] ?>: <?= $summary['bands'][$b] ?>"></i>
-                            <?php endif; endforeach; ?>
+                            <?php endif;
+                            endforeach; ?>
                         </div>
                         <div class="fc-legend" style="grid-template-columns:1fr">
                             <?php foreach (['excellent' => '85–100', 'good' => '65–84', 'irregular' => '40–64', 'risk' => 'below 40', 'new' => 'no history'] as $b => $rng): ?>
@@ -559,7 +1505,7 @@ $filterQs = $_SERVER['QUERY_STRING'] ?? '';
                                     <th class="num" data-sort="pay">Payable</th>
                                     <th class="num" data-sort="paid">Paid</th>
                                     <th class="num" data-sort="due">Due</th>
-                                    <th data-sort="score">Score</th>
+                                    <th data-sort="score">Payment habit</th>
                                     <th></th>
                                 </tr>
                             </thead>
@@ -599,12 +1545,12 @@ $filterQs = $_SERVER['QUERY_STRING'] ?? '';
                                                 <div class="muted"><?= $s['location_name'] !== null ? $h($s['location_name']) : 'No location' ?></div>
                                             <?php endif; ?>
                                         </td>
-                                        <td class="num" title="<?= $h(implode("\n", $tip)) ?>"><?= $noPlan ? '—' : $rs($monthFee) ?><?= ($s['admission_fee'] > 0 || $s['student_specific_fees'] != 0 || $s['miscellaneous'] != 0) ? ' <i class="bi bi-info-circle text-muted small"></i>' : '' ?>
-                                            <?php if ($s['concession_amount'] > 0): ?><div class="muted" title="Concession">−<?= $rs($s['concession_amount']) ?> conc.</div><?php endif; ?></td>
-                                        <td class="num"><?= abs($s['carry_forward']) < 0.5 ? '<span class="muted">—</span>' : ($s['carry_forward'] < 0 ? '<span class="cr" title="Paid in advance">' . $rs(-$s['carry_forward']) . ' Cr</span>' : $rs($s['carry_forward'])) ?></td>
-                                        <td class="num"><?= $noPlan ? '—' : ($payable < -0.5 ? '<span class="cr">' . $rs(-$payable) . ' Cr</span>' : $rs($payable)) ?></td>
+                                        <td class="num" title="<?= $h(implode("\n", $tip)) ?>"><?= $noPlan ? $rs(0) : $rs($monthFee) ?><?= ($s['admission_fee'] > 0 || $s['student_specific_fees'] != 0 || $s['miscellaneous'] != 0) ? ' <i class="bi bi-info-circle text-muted small"></i>' : '' ?>
+                                            <?php if ($s['concession_amount'] > 0): ?><div class="muted" title="Concession">−<?= $rs($s['concession_amount']) ?> conc.</div><?php else: ?><div class="muted" title="No concession applied">₹0 conc.</div><?php endif; ?></td>
+                                        <td class="num"><?= abs($s['carry_forward']) < 0.5 ? $rs(0) : ($s['carry_forward'] < 0 ? '<span class="cr" title="Paid in advance">' . $rs(-$s['carry_forward']) . ' Cr</span>' : $rs($s['carry_forward'])) ?></td>
+                                        <td class="num"><?= $noPlan ? $rs(0) : ($payable < -0.5 ? '<span class="cr">' . $rs(-$payable) . ' Cr</span>' : $rs($payable)) ?></td>
                                         <td class="num">
-                                            <?= $s['core_paid_amount'] > 0 ? $rs($s['core_paid_amount']) : '<span class="muted">—</span>' ?>
+                                            <?= $s['core_paid_amount'] > 0 ? $rs($s['core_paid_amount']) : $rs(0) ?>
                                             <?php if (abs($other) > 0.001): ?><div class="muted" title="Other charges paid this month (exam, uniform, etc.)">+<?= $rs($other) ?> other</div><?php endif; ?>
                                         </td>
                                         <td class="num">
@@ -613,18 +1559,29 @@ $filterQs = $_SERVER['QUERY_STRING'] ?? '';
                                             <?php else: ?><span class="fc-chip ok"><i class="bi bi-check2"></i> Paid</span><?php endif; ?>
                                         </td>
                                         <td>
-                                            <?php if ($sc['score'] === null): ?>
-                                                <span class="fc-chip grey">New</span>
-                                            <?php else:
-                                                $tc = ['excellent' => 'ok', 'good' => 'ok', 'irregular' => 'warn', 'risk' => 'bad'][$sc['band']];
-                                                $dTitle = [];
-                                                foreach ($sc['months'] as $mo) $dTitle[] = date('M Y', strtotime($mo['ym'] . '-01')) . ': ' . $statusLabel[$mo['status']] . ($mo['pts'] !== null ? " ({$mo['pts']})" : '');
+                                            <?php
+                                            // Display a fixed rolling six-month window, ending at the selected reporting month.
+                                            $habitMonths = array_slice(($sc['months'] ?? []), -6);
+                                            $habitJson = htmlspecialchars(json_encode(array_map(function ($mo) use ($statusLabel) {
+                                                $status = $mo['status'] ?? 'open';
+                                                $tone = in_array($status, ['ontime'], true) ? 'ontime' : (in_array($status, ['late', 'cleared'], true) ? 'late' : (in_array($status, ['unpaid', 'partial'], true) ? 'unpaid' : 'pending'));
+                                                return ['month' => date('M Y', strtotime($mo['ym'] . '-01')), 'status' => $statusLabel[$status] ?? 'Not yet due', 'tone' => $tone, 'points' => $mo['pts']];
+                                            }, $habitMonths), JSON_UNESCAPED_UNICODE), ENT_QUOTES, 'UTF-8');
+                                            $habitName = $sc['score'] === null ? 'New' : $bandLabel[$sc['band']];
                                             ?>
-                                                <div class="fc-score" title="<?= $h(implode("\n", $dTitle)) ?>">
-                                                    <span class="fc-chip <?= $tc ?>" style="min-width:40px;justify-content:center"><?= $sc['score'] ?></span>
-                                                    <span class="fc-trend <?= $sc['trend'] ?>"><?= ['up' => '<i class="bi bi-arrow-up-right"></i>', 'down' => '<i class="bi bi-arrow-down-right"></i>', 'flat' => '<i class="bi bi-arrow-right"></i>'][$sc['trend']] ?></span>
-                                                </div>
-                                            <?php endif; ?>
+                                            <button type="button" class="fc-score payment-habit" data-student-name="<?= $h($s['studentname']) ?>" data-habit="<?= $habitJson ?>" data-band="<?= $h($habitName) ?>" title="Click to view the six-month payment pattern">
+                                                <span>
+                                                    <span class="fc-habit-dots">
+                                                        <?php foreach ($habitMonths as $mo):
+                                                            $st = $mo['status'] ?? 'open';
+                                                            $tone = $st === 'ontime' ? 'ontime' : (in_array($st, ['late', 'cleared'], true) ? 'late' : (in_array($st, ['unpaid', 'partial'], true) ? 'unpaid' : 'pending'));
+                                                        ?>
+                                                            <i class="fc-habit-dot <?= $tone ?>" title="<?= $h($statusLabel[$st] ?? 'Not yet due') ?>"></i>
+                                                        <?php endforeach; ?>
+                                                    </span>
+                                                    <span class="fc-habit-label"><?= $h($habitName) ?></span>
+                                                </span>
+                                            </button>
                                         </td>
                                         <td>
                                             <div class="d-flex gap-1 justify-content-end">
@@ -652,7 +1609,8 @@ $filterQs = $_SERVER['QUERY_STRING'] ?? '';
                                 <tr style="font-weight:700">
                                     <td></td>
                                     <td colspan="2">Total (<?= $summary['total_students'] ?>)</td>
-                                    <td class="num"><?= $rs($summary['total_fee'] + array_sum(array_column($processedStudents, 'student_specific_fees'))) ?><div class="muted">−<?= $rs($summary['total_concession']) ?> conc.</div></td>
+                                    <td class="num"><?= $rs($summary['total_fee'] + array_sum(array_column($processedStudents, 'student_specific_fees'))) ?><div class="muted">−<?= $rs($summary['total_concession']) ?> conc.</div>
+                                    </td>
                                     <td class="num"><?= $rs($summary['total_carry_forward']) ?></td>
                                     <td class="num"><?= $rs($summary['total_net_fee'] - $summary['total_concession']) ?></td>
                                     <td class="num"><?= $rs($summary['total_paid']) ?></td>
@@ -692,6 +1650,33 @@ $filterQs = $_SERVER['QUERY_STRING'] ?? '';
                     </ul>
                     <p class="mb-1">The score is the average. A month that is still running and not yet paid is not counted. The arrow compares the last 3 months with the 3 before them.</p>
                     <p class="mb-0 fc-sub">85+ Excellent · 65–84 Good · 40–64 Irregular · below 40 At risk. Hover a score to see each month.</p>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Six-month Payment Habit Details -->
+    <div class="modal fade fc-modal" id="habitModal" tabindex="-1" aria-hidden="true">
+        <div class="modal-dialog modal-lg modal-dialog-centered">
+            <div class="modal-content">
+                <div class="modal-header">
+                    <div>
+                        <h5 class="modal-title">Payment habit</h5>
+                        <div class="fc-sub" id="habitStudentName"></div>
+                    </div>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                </div>
+                <div class="modal-body">
+                    <div class="d-flex align-items-center justify-content-between flex-wrap gap-2 mb-3">
+                        <strong id="habitBand"></strong>
+                        <div class="d-flex flex-wrap gap-3 fc-sub">
+                            <span><i class="fc-habit-dot ontime"></i> On time</span>
+                            <span><i class="fc-habit-dot late"></i> Late</span>
+                            <span><i class="fc-habit-dot unpaid"></i> Unpaid</span>
+                            <span><i class="fc-habit-dot pending"></i> Not yet due</span>
+                        </div>
+                    </div>
+                    <div id="habitDetails" class="list-group list-group-flush"></div>
                 </div>
             </div>
         </div>
@@ -855,7 +1840,9 @@ $filterQs = $_SERVER['QUERY_STRING'] ?? '';
                             <div style="background:#fdecea"><small>Due now</small><b id="paymentDueAmount"></b></div>
                         </div>
 
-                        <div id="feeLoading" class="text-center py-4 d-none"><div class="spinner-border text-primary" role="status"></div></div>
+                        <div id="feeLoading" class="text-center py-4 d-none">
+                            <div class="spinner-border text-primary" role="status"></div>
+                        </div>
                         <div id="feeError" class="text-center text-danger py-3 d-none">Could not load fee details. Please try again.</div>
                         <div class="fee-table-container d-none">
                             <div class="fc-payrow fc-payhead"><span>Fee</span><span>Method</span><span>Amount</span><span>Reference (online)</span><span></span></div>
@@ -1020,7 +2007,10 @@ $filterQs = $_SERVER['QUERY_STRING'] ?? '';
                 goMonth(this.dataset.ym);
             });
             $('#mpThis').on('click', () => goMonth(todayYm));
-            $(document).on('click', () => { $('#monthPicker').removeClass('on'); $('#mpToggle').removeClass('on'); });
+            $(document).on('click', () => {
+                $('#monthPicker').removeClass('on');
+                $('#mpToggle').removeClass('on');
+            });
             $(document).on('keydown', e => {
                 if (e.key === 'Escape') $('#monthPicker').removeClass('on');
             });
@@ -1554,6 +2544,23 @@ $filterQs = $_SERVER['QUERY_STRING'] ?? '';
                     alert('Request failed: ' + (x.responseJSON?.message || x.statusText || 'Unknown error'));
                     $b.prop('disabled', false).html(old);
                 });
+            });
+
+            // ---------- Six-month payment habit details ----------
+            $(document).on('click', '.payment-habit', function() {
+                let months = [];
+                try {
+                    months = JSON.parse(this.dataset.habit || '[]');
+                } catch (e) {}
+                $('#habitStudentName').text(this.dataset.studentName || '');
+                $('#habitBand').text('Overall pattern: ' + (this.dataset.band || 'New'));
+                const rows = months.map(m => {
+                    const toneLabel = m.tone === 'ontime' ? 'On time' : (m.tone === 'late' ? 'Late' : (m.tone === 'unpaid' ? 'Unpaid' : 'Not yet due'));
+                    const pts = m.points === null || m.points === undefined ? '' : `<span class="fc-sub">${esc(m.points)} points</span>`;
+                    return `<div class="list-group-item d-flex align-items-center justify-content-between gap-3 px-0"><span>${esc(m.month)}</span><span class="d-flex align-items-center gap-2"><i class="fc-habit-dot ${esc(m.tone)}"></i><span>${esc(toneLabel)}</span>${pts}</span></div>`;
+                }).join('');
+                $('#habitDetails').html(rows || '<div class="fc-sub py-3">No payment pattern is available yet.</div>');
+                new bootstrap.Modal(document.getElementById('habitModal')).show();
             });
 
             // ---------- History ----------
