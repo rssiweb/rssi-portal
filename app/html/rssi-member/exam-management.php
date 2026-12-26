@@ -82,6 +82,12 @@ require_once __DIR__ . '/config/menu_config.php';
             <?php echo generateDynamicBreadcrumb(); ?>
         </div><!-- End Page Title -->
 
+        <?php
+        // Year transition reminder (util/year_transition.php), for people who can open the Year Transition page
+        require_once __DIR__ . '/../../util/year_transition.php'; require_once __DIR__ . '/config/menu_config.php';
+        if (class_exists('MenuConfig') && MenuConfig::canAccessPage(YT_PAGE)) { yt_apply_due($con); echo yt_alert_html($con); }
+        ?>
+
         <section class="section dashboard">
             <div class="row">
 
@@ -159,6 +165,21 @@ require_once __DIR__ . '/config/menu_config.php';
                                                         <h5 class="card-title mt-3">Academic Sessions</h5>
                                                         <p class="text-muted text-center small mt-2">
                                                             Set when each session starts and ends; the HPC prints the next start date
+                                                        </p>
+                                                    </div>
+                                                </div>
+                                            </a>
+                                        </div>
+                                    <?php endif; ?>
+                                    <?php if (MenuConfig::canAccessPage('year_transition.php')): ?>
+                                        <div class="col-md-4">
+                                            <a href="year_transition.php" class="card-link">
+                                                <div class="card text-center">
+                                                    <div class="card-body">
+                                                        <i class="bi bi-arrow-up-right-circle icon"></i>
+                                                        <h5 class="card-title mt-3">Year Transition</h5>
+                                                        <p class="text-muted text-center small mt-2">
+                                                            Move students to their next class for the new session, before the Annual result
                                                         </p>
                                                     </div>
                                                 </div>

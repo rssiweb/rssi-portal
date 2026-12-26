@@ -3,6 +3,7 @@ require_once __DIR__ . "/../../bootstrap.php";
 include("../../util/login_util.php");
 require_once __DIR__ . "/../../util/report_card.php";
 require_once __DIR__ . "/holistic_util.php";
+require_once __DIR__ . "/../../util/hpc_verify.php";
 
 if (!isLoggedIn("aid")) {
     $_SESSION["login_redirect"] = $_SERVER["PHP_SELF"];
@@ -79,7 +80,8 @@ $session = $academicYear !== '' ? substr($academicYear, 0, 4) . '–' . substr($
 $num = fn($n) => rtrim(rtrim(number_format((float) $n, 2), '0'), '.');
 $pct = fn($p) => number_format((float) $p, 2) . '%';
 $title = $card ? $studentId . '_HPC_' . $academicYear : 'Holistic Progress Card';
-$qr = $card ? 'https://login.rssi.in/result.php?student_id=' . urlencode($studentId) . '&academic_year=' . urlencode($academicYear) : '';
+// QR opens the public verification page (verify.php) with the student's Scode (made now if the student has none)
+$qr = $card ? hpcv_url(hpcv_scode($con, (string) $student['student_id']), $academicYear) : '';
 $termAbbr = ['First Term' => 'FT', 'Half Yearly' => 'HY', 'Annual' => 'AN'];
 // Short names for the holistic areas so four tables fit across the page
 $shortItem = [

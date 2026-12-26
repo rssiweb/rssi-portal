@@ -406,5 +406,35 @@ function pt_sources()
                                           AND COALESCE(h.hr_interview_status, '') <> 'On Hold')",
             'open'  => fn($r) => ['url' => 'hr_interview.php?applicationNumber_verify=' . rawurlencode($r['id'])],
         ],
+
+        /* ---------------- Year transition: students still to move to next session's class (one row per centre) ---------------- */
+        'year_transition' => [
+            'label' => 'Year transition before the Annual result',
+            'icon'  => 'bi-arrow-up-right-circle',
+            'page'  => 'year_transition.php',
+            'pin'   => true,
+            'allow' => fn($me) => $me['is_admin'] || $me['role'] === 'Offline Manager',
+            'rows'  => function ($me) {
+                global $con;
+                require_once __DIR__ . '/../../util/year_transition.php';
+                $a = yt_alert($con);
+                if (!$a) return [];
+                $ns = substr($a['target']['to'], 0, 4) . '–' . substr($a['target']['to'], -2);
+                $rows = [];
+                foreach ($a['centres'] as $loc => $c) {
+                    if (!$c['pending']) continue;
+                    $rows[] = [
+                        'id'         => 'yt-' . $a['target']['to'] . '-' . $loc,
+                        'title'      => $c['name'] . ': ' . $c['pending'] . ' student' . ($c['pending'] === 1 ? '' : 's') . ' to move to ' . $ns,
+                        'subtitle'   => $a['publish'] ? 'Before the Annual result on ' . date('j M', strtotime($a['publish'])) : 'Before the Annual result is published',
+                        'created_at' => date('Y-m-d 00:00:00', strtotime($a['target']['start'] . ' -100 days')),
+                        'when'       => $a['days_to_publish'] !== null && $a['days_to_publish'] >= 0 ? $a['days_to_publish'] . 'd left' : '',
+                        'loc'        => $loc,
+                    ];
+                }
+                return $rows;
+            },
+            'open'  => fn($r) => ['url' => 'year_transition.php?location=' . rawurlencode((string) $r['loc'])],
+        ],
     ];
 }

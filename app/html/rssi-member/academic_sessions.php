@@ -151,6 +151,11 @@ foreach (array_unique(array_merge($yearChoices, [$curStart . '-' . ($curStart + 
         <section class="section as-wrap">
             <?php if (!$tableOk): ?><div class="alert alert-warning"><i class="bi bi-exclamation-triangle"></i> The <code>academic_sessions</code> table is missing. Run <code>migrations/academic_sessions.sql</code> first.</div><?php endif; ?>
             <?php if ($flash): ?><div class="alert alert-<?= $flash[0] ? 'success' : 'danger' ?> alert-dismissible fade show"><i class="bi <?= $flash[0] ? 'bi-check2-circle' : 'bi-exclamation-triangle' ?>"></i> <?= $h($flash[1]) ?><button type="button" class="btn-close" data-bs-dismiss="alert"></button></div><?php endif; ?>
+            <?php
+            // Year transition reminder (util/year_transition.php)
+            require_once __DIR__ . '/../../util/year_transition.php'; require_once __DIR__ . '/config/menu_config.php';
+            if (class_exists('MenuConfig') && MenuConfig::canAccessPage(YT_PAGE)) { yt_apply_due($con); echo yt_alert_html($con); }
+            ?>
 
             <div class="rm-stats" style="grid-template-columns: repeat(2, minmax(0, 1fr))">
                 <div class="rm-stat hl"><i class="bi bi-calendar-check"></i><div class="k">Current session</div>
@@ -198,7 +203,7 @@ foreach (array_unique(array_merge($yearChoices, [$curStart . '-' . ($curStart + 
                         </table>
                     </div>
                 <?php endif; ?>
-                <div class="as-note"><i class="bi bi-info-circle"></i> The Holistic Progress Card prints the <b>next</b> session's start date as “New session starts on”. If that session isn't set here, it prints the first class day from 1 April at the student's centre, skipping holidays and week-off days from the class scheduler.<?= $canEdit ? '' : ' Only Admins and Offline Managers can make changes.' ?></div>
+                <div class="as-note"><i class="bi bi-info-circle"></i> The Holistic Progress Card prints the <b>next</b> session's start date as “New session starts on”. If that session isn't set here, it prints the first class day from 1 April at the student's centre, skipping holidays and week-off days from the class scheduler. Moving students to their next class is done on <a href="year_transition.php">Year Transition</a>.<?= $canEdit ? '' : ' Only Admins and Offline Managers can make changes.' ?></div>
             </div>
         </section>
     </main>

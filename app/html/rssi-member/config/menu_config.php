@@ -182,7 +182,8 @@ class MenuConfig
                     'print-holistic.php' => ['title' => 'Print Holistic Card', 'show_in_menu' => false],
                     'print-result-v2.php' => ['title' => 'Holistic Progress Card (HPC)', 'show_in_menu' => false],
                     'class_teachers.php' => ['title' => 'Class Teachers', 'show_in_menu' => false],
-                    'academic_sessions.php' => ['title' => 'Academic Sessions', 'show_in_menu' => false]
+                    'academic_sessions.php' => ['title' => 'Academic Sessions', 'show_in_menu' => false],
+                    'year_transition.php' => ['title' => 'Year Transition', 'show_in_menu' => false]
                 ]
             ],
 

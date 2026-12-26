@@ -229,6 +229,12 @@ for ($i = 0; $i < 4; $i++) {
             <?php echo generateDynamicBreadcrumb(); ?>
         </div><!-- End Page Title -->
 
+        <?php
+        // Year transition reminder (util/year_transition.php), for people who can open the Year Transition page
+        require_once __DIR__ . '/../../util/year_transition.php'; require_once __DIR__ . '/config/menu_config.php';
+        if (class_exists('MenuConfig') && MenuConfig::canAccessPage(YT_PAGE)) { yt_apply_due($con); echo yt_alert_html($con); }
+        ?>
+
         <section class="section dashboard">
             <div class="row">
 
