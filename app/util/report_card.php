@@ -36,20 +36,52 @@ function rc_ordinal(int $n): string
     return $n . 'th';
 }
 
-/** Term dates used for attendance, never past today. */
-function rc_term_dates(string $term, int $startYear): array
+/** Start and end of a session: from Academic sessions (academic_sessions table), else 1 April – 31 March. */
+function rc_session_bounds($con, string $academicYear): array
 {
+    $y = (int) substr($academicYear, 0, 4);
+    $r = $con ? @pg_query_params($con, "SELECT starts_on::text, ends_on::text FROM academic_sessions WHERE academic_year = $1", [$academicYear]) : false;
+    if ($r && pg_num_rows($r)) return pg_fetch_row($r);
+    return [$y . '-04-01', ($y + 1) . '-03-31'];
+}
+
+/**
+ * Term dates used for attendance: First Term from the session start to 31 July, Half Yearly 1 August – 30 November,
+ * Annual 1 December to the session end. $bounds = rc_session_bounds(); without it 1 April – 31 March is used.
+ * Never past today unless $capToday is false.
+ */
+function rc_term_dates(string $term, int $startYear, ?array $bounds = null, bool $capToday = true): array
+{
+    [$sStart, $sEnd] = $bounds ?: [$startYear . '-04-01', ($startYear + 1) . '-03-31'];
     [$from, $to] = match ($term) {
-        'First Term' => ["$startYear-04-01", "$startYear-07-31"],
+        'First Term' => [$sStart, "$startYear-07-31"],
         'Half Yearly' => ["$startYear-08-01", "$startYear-11-30"],
-        default => ["$startYear-12-01", ($startYear + 1) . "-03-31"],
+        default => ["$startYear-12-01", $sEnd],
     };
-    return [$from, min($to, date('Y-m-d'))];
+    return [$from, $capToday ? min($to, date('Y-m-d')) : $to];
+}
+
+/**
+ * Days a student punched in between two dates, as a Postgres date array literal ('{2026-04-02,...}').
+ * Read once per student and range (one query on the date range) instead of searching the whole attendance table
+ * for every single day, which made the all-terms card very slow on a large attendance table.
+ */
+function rc_punch_days($con, string $studentId, string $from, string $to): string
+{
+    static $cache = [];
+    $k = $studentId . '|' . $from . '|' . $to;
+    if (isset($cache[$k])) return $cache[$k];
+    $r = pg_query_params($con, "SELECT DISTINCT a.punch_in::date::text FROM attendance a
+        WHERE a.punch_in >= $2::date AND a.punch_in < ($3::date + 1) AND TRIM(a.user_id::text) = TRIM($1)", [$studentId, $from, $to]);
+    $days = $r ? (pg_fetch_all_columns($r) ?: []) : [];
+    return $cache[$k] = '{' . implode(',', $days) . '}';
 }
 
 /** Every subject row of every exam of the academic year, with absent status per component. */
 function rc_marks($con, string $studentId, string $academicYear): array
 {
+    [$sFrom, $sTo] = rc_session_bounds($con, $academicYear);
+    $punch = rc_punch_days($con, $studentId, $sFrom, $sTo);
     $r = pg_query_params($con, "
         SELECT exams.exam_type, exams.subject, exam_marks_data.class, exam_marks_data.category,
                ROUND(exam_marks_data.viva_marks) AS viva_marks, ROUND(exam_marks_data.written_marks) AS written_marks,
@@ -66,7 +98,7 @@ function rc_marks($con, string $studentId, string $academicYear): array
             CROSS JOIN LATERAL (
                 SELECT CASE
                     WHEN d.dt IS NULL OR d.dt < student.doa THEN NULL
-                    WHEN EXISTS (SELECT 1 FROM attendance a WHERE TRIM(a.user_id::text) = TRIM(student.student_id::text) AND a.punch_in::date = d.dt) THEN 'P'
+                    WHEN d.dt = ANY($3::date[]) THEN 'P'
                     WHEN EXISTS (SELECT 1 FROM holidays h JOIN office_locations ol ON ol.id = h.location
                                  WHERE h.holiday_date = d.dt AND ol.id::text = student.preferredbranch::text) THEN NULL
                     WHEN EXISTS (SELECT 1 FROM student_class_days_exceptions e JOIN student_exception_mapping m ON e.exception_id = m.exception_id
@@ -81,20 +113,21 @@ function rc_marks($con, string $studentId, string $academicYear): array
                 END AS status
             ) s
         ) att ON true
-        WHERE exam_marks_data.student_id = $1 AND exams.academic_year = $2", [$studentId, $academicYear]);
+        WHERE exam_marks_data.student_id = $1 AND exams.academic_year = $2", [$studentId, $academicYear, $punch]);
     return $r ? (pg_fetch_all($r) ?: []) : [];
 }
 
 /** Attendance % for a date range (same rules as the attendance summary). Returns [percent or null, first counted day]. */
-function rc_attendance($con, string $studentId, string $from, string $to): array
+function rc_attendance($con, string $studentId, string $from, string $to, ?string $punch = null): array
 {
     if ($from > $to) return [null, null];
+    $punch ??= rc_punch_days($con, $studentId, $from, $to);
     $r = pg_query_params($con, "
         WITH date_range AS (SELECT generate_series($2::date, $3::date, '1 day')::date AS dt),
         stu AS (SELECT student_id, category, doa, preferredbranch FROM rssimyprofile_student WHERE student_id = $1),
         day_status AS (
             SELECT d.dt, CASE
-                WHEN EXISTS (SELECT 1 FROM attendance a WHERE TRIM(a.user_id::text) = TRIM(s.student_id::text) AND a.punch_in::date = d.dt) THEN 'P'
+                WHEN d.dt = ANY($4::date[]) THEN 'P'
                 WHEN EXISTS (SELECT 1 FROM holidays h JOIN office_locations ol ON ol.id = h.location WHERE h.holiday_date = d.dt AND ol.id::text = s.preferredbranch::text) THEN NULL
                 WHEN EXISTS (SELECT 1 FROM student_class_days_exceptions e JOIN student_exception_mapping m ON e.exception_id = m.exception_id
                              WHERE m.student_id = s.student_id AND e.exception_date = d.dt) THEN NULL
@@ -108,7 +141,7 @@ function rc_attendance($con, string $studentId, string $from, string $to): array
         )
         SELECT COUNT(*) FILTER (WHERE st IS NOT NULL) AS total, COUNT(*) FILTER (WHERE st = 'P') AS present,
                MIN(dt) FILTER (WHERE st IS NOT NULL) AS first_day
-        FROM day_status", [$studentId, $from, $to]);
+        FROM day_status", [$studentId, $from, $to, $punch]);
     $a = $r ? pg_fetch_assoc($r) : null;
     if (!$a || (int) $a['total'] === 0) return [null, $a['first_day'] ?? null];
     return [round((int) $a['present'] * 100 / (int) $a['total'], 2), $a['first_day']];
@@ -223,6 +256,36 @@ function rc_build($con, array $student, string $academicYear, bool $withRank): a
     foreach ($subjects as $s => $v) if (!isset($ordered[$s])) $ordered[$s] = $v;
 
     $location = ($student['preferredbranch'] ?? '') !== '' ? $student['preferredbranch'] : null;
+    $bounds = rc_session_bounds($con, $academicYear);
+
+    // What the card says for each term (term_state):
+    //   ok            the student has this term's exam created (marks entries): shown and counted as usual,
+    //                 whatever the admission date
+    //   joined_later  no exam created for the student, and they were admitted after the exam started
+    //   not_created   no exam created for the student, though the exam was held while they were enrolled
+    //   not_held      no paper of this term has been held yet
+    // "Held" = the first paper of the term for this class at the student's centre (any centre if none there),
+    // counting only papers already held.
+    $doa = substr((string) ($student['doa'] ?? ''), 0, 10);
+    $held = [];
+    $hc = $class !== '' ? $class : (string) ($student['class'] ?? '');
+    $hr = @pg_query_params($con, "SELECT x.exam_type, MIN(x.d) FILTER (WHERE x.here)::text, MIN(x.d)::text FROM (
+            SELECT e.exam_type, LEAST(COALESCE(e.exam_date_written, e.exam_date_viva), COALESCE(e.exam_date_viva, e.exam_date_written))::date AS d,
+                   EXISTS (SELECT 1 FROM exam_marks_data m JOIN rssimyprofile_student s ON s.student_id = m.student_id
+                           WHERE m.exam_id = e.exam_id AND m.class = $2 AND s.preferredbranch::text IS NOT DISTINCT FROM $3::text) AS here
+            FROM exams e WHERE e.academic_year = $1 AND EXISTS (SELECT 1 FROM exam_marks_data m WHERE m.exam_id = e.exam_id AND m.class = $2)) x
+        WHERE x.d <= CURRENT_DATE GROUP BY x.exam_type", [$academicYear, $hc, $location]);
+    while ($hr && ($x = pg_fetch_row($hr))) if ($x[1] ?: $x[2]) $held[$x[0]] = $x[1] ?: $x[2];
+    $joinedLater = [];
+    $state = [];
+    foreach (RC_TERMS as $t) {
+        if (isset($terms[$t])) $state[$t] = 'ok';
+        elseif (!isset($held[$t])) $state[$t] = 'not_held';
+        elseif ($doa !== '' && $doa > $held[$t]) $state[$t] = 'joined_later';
+        else $state[$t] = 'not_created';
+        $joinedLater[$t] = $state[$t] === 'joined_later';
+    }
+
     $latestRanges = [];
     foreach (RC_TERMS as $t) {
         if (!isset($terms[$t])) continue;
@@ -234,12 +297,14 @@ function rc_build($con, array $student, string $academicYear, bool $withRank): a
         $x['grade'] = $g['grade'] ?? '';
         $x['grade_desc'] = $g['description'] ?? '';
         $x['result'] = $x['ranges'] ? ($x['pct'] > rc_fail_max($x['ranges']) ? 'Pass' : 'Fail') : '';
-        [$from, $to] = rc_term_dates($t, $startYear);
-        [$x['att'], $first] = rc_attendance($con, (string) $student['student_id'], $from, $to);
+        $x['joined_later'] = !empty($x['joined_later']);
+        if ($x['joined_later']) { $x['result'] = ''; $x['grade'] = ''; $x['grade_desc'] = ''; }
+        [$from, $to] = rc_term_dates($t, $startYear, $bounds);
+        [$x['att'], $first] = rc_attendance($con, (string) $student['student_id'], $from, $to, rc_punch_days($con, (string) $student['student_id'], $bounds[0], $bounds[1]));
         $x['att_from'] = $first ?: max($from, $student['doa'] ?? $from);
         $x['att_to'] = $to;
         $x['rank'] = null;
-        if ($withRank) {
+        if ($withRank && !$x['joined_later']) {
             $rank = rc_location_rank($con, (string) $student['student_id'], $t, $academicYear, $location);
             if ($rank !== null && $rank <= 3 && round($x['pct'], 2) >= 75) $x['rank'] = rc_ordinal($rank);
         }
@@ -253,9 +318,10 @@ function rc_build($con, array $student, string $academicYear, bool $withRank): a
         unset($cells, $x);
     }
 
-    // whole year: all terms added together
-    $full = array_sum(array_column($terms, 'full'));
-    $got = array_sum(array_column($terms, 'got'));
+    // whole year: the terms added together, leaving out exams held before the student joined
+    $counted = array_filter($terms, fn($x) => empty($x['joined_later']));
+    $full = array_sum(array_column($counted, 'full'));
+    $got = array_sum(array_column($counted, 'got'));
     $pct = $full > 0 ? $got * 100 / $full : 0;
     $g = rc_find_grade($latestRanges, $pct);
     $overall = ['full' => $full, 'got' => $got, 'pct' => $pct, 'grade' => $g['grade'] ?? '', 'grade_desc' => $g['description'] ?? '',
@@ -263,11 +329,13 @@ function rc_build($con, array $student, string $academicYear, bool $withRank): a
     // subject total across terms
     foreach ($ordered as &$cells) {
         $sf = $sg = 0;
-        foreach (RC_TERMS as $t) if (isset($cells[$t])) { $sf += $cells[$t]['full']; $sg += $cells[$t]['got']; }
+        foreach (RC_TERMS as $t) if (isset($cells[$t]) && empty($cells[$t]['joined_later'])) { $sf += $cells[$t]['full']; $sg += $cells[$t]['got']; }
         $cells['_year'] = ['full' => $sf, 'got' => $sg, 'grade' => ($sf > 0 && $sg > 0 && $latestRanges) ? (rc_find_grade($latestRanges, $sg * 100 / $sf)['grade'] ?? '') : ''];
     }
     unset($cells);
-    return ['subjects' => $ordered, 'terms' => $terms, 'overall' => $overall, 'class' => $class, 'category' => $category];
+    $overall['terms_counted'] = array_values(array_filter(RC_TERMS, fn($t) => isset($counted[$t])));
+    return ['subjects' => $ordered, 'terms' => $terms, 'overall' => $overall, 'class' => $class, 'category' => $category,
+        'joined_later' => $joinedLater, 'term_state' => $state, 'doa' => $doa];
 }
 
 /**

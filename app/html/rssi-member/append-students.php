@@ -148,6 +148,78 @@ if (@$_POST['form-type'] == "add_students") {
     ]);
     exit;
 }
+
+/*
+ * Remove students from exams (the "Remove students" section). Each exam a student sits is one exam_marks_data row;
+ * removing deletes those rows. Every removal is written to exam_removal_log with the reason and any marks entered,
+ * so it can be traced and the student added back. Students who already have marks are only removed after a
+ * second confirmation (confirm_marks = 1).
+ */
+$asJson = function (array $data, int $code = 200) {
+    if (ob_get_level()) ob_end_clean();
+    http_response_code($code);
+    header('Content-Type: application/json');
+    echo json_encode($data);
+    exit;
+};
+$asIds = function ($v): array {
+    $v = is_array($v) ? $v : explode(',', (string) $v);
+    return array_values(array_unique(array_filter(array_map('trim', $v), 'strlen')));
+};
+$asArr = fn(array $a) => '{' . implode(',', array_map(fn($x) => '"' . str_replace(['\\', '"'], ['\\\\', '\\"'], $x) . '"', $a)) . '}';
+
+if (($_POST['form-type'] ?? '') === 'list_enrolled') {
+    $examIds = $asIds($_POST['exam_ids'] ?? []);
+    if (!$examIds) $asJson(['error' => 'Please select at least one exam'], 400);
+    $r = pg_query_params($con, "SELECT m.exam_id, e.subject, m.student_id, s.studentname, m.class, m.category,
+            m.written_marks, m.viva_marks
+        FROM exam_marks_data m JOIN exams e ON e.exam_id = m.exam_id
+        LEFT JOIN rssimyprofile_student s ON s.student_id = m.student_id
+        WHERE m.exam_id = ANY($1::text[]) ORDER BY s.studentname NULLS LAST, m.student_id, e.subject", [$asArr($examIds)]);
+    $students = [];
+    while ($r && ($x = pg_fetch_assoc($r))) {
+        $sid = $x['student_id'];
+        $students[$sid] ??= ['student_id' => $sid, 'name' => $x['studentname'] ?: '', 'class' => $x['class'], 'category' => $x['category'], 'exams' => []];
+        $students[$sid]['exams'][] = ['exam_id' => $x['exam_id'], 'subject' => $x['subject'],
+            'has_marks' => $x['written_marks'] !== null || $x['viva_marks'] !== null,
+            'marks' => trim(($x['written_marks'] !== null ? 'W ' . ($x['written_marks'] + 0) : '') . ($x['viva_marks'] !== null ? ' V ' . ($x['viva_marks'] + 0) : ''))];
+    }
+    $asJson(['students' => array_values($students)]);
+}
+
+if (($_POST['form-type'] ?? '') === 'remove_students') {
+    $examIds = $asIds($_POST['exam_ids'] ?? []);
+    $studentIds = $asIds($_POST['student_ids'] ?? []);
+    $reason = trim((string) ($_POST['reason'] ?? ''));
+    if (!$examIds) $asJson(['error' => 'Please select at least one exam'], 400);
+    if (!$studentIds) $asJson(['error' => 'Please tick the students to remove'], 400);
+    if (mb_strlen($reason) < 3) $asJson(['error' => 'Please give a reason for removing them'], 400);
+    $r = pg_query_params($con, "SELECT m.id, m.exam_id, e.subject, m.student_id, s.studentname, m.class, m.category, m.written_marks, m.viva_marks
+        FROM exam_marks_data m JOIN exams e ON e.exam_id = m.exam_id LEFT JOIN rssimyprofile_student s ON s.student_id = m.student_id
+        WHERE m.exam_id = ANY($1::text[]) AND m.student_id = ANY($2::text[])", [$asArr($examIds), $asArr($studentIds)]);
+    $rows = $r ? (pg_fetch_all($r) ?: []) : [];
+    if (!$rows) $asJson(['error' => 'These students are no longer in the selected exam(s).'], 400);
+    $withMarks = array_values(array_filter($rows, fn($x) => $x['written_marks'] !== null || $x['viva_marks'] !== null));
+    if ($withMarks && ($_POST['confirm_marks'] ?? '') !== '1') {
+        $asJson(['needs_confirm' => true, 'with_marks' => array_map(fn($x) => ($x['studentname'] ?: $x['student_id']) . ' (' . $x['student_id'] . ') – '
+            . $x['subject'] . ': ' . trim(($x['written_marks'] !== null ? 'written ' . ($x['written_marks'] + 0) : '') . ($x['viva_marks'] !== null ? ' viva ' . ($x['viva_marks'] + 0) : '')), $withMarks)]);
+    }
+    pg_query($con, 'BEGIN');
+    foreach ($rows as $x) {
+        $ok = pg_query_params($con, "INSERT INTO exam_removal_log (exam_id, student_id, class, category, written_marks, viva_marks, reason, removed_by)
+                VALUES ($1, $2, $3, $4, $5, $6, $7, $8)", [$x['exam_id'], $x['student_id'], $x['class'], $x['category'], $x['written_marks'], $x['viva_marks'], $reason, $associatenumber])
+            && pg_query_params($con, "DELETE FROM exam_marks_data WHERE id = $1", [$x['id']]);
+        if (!$ok) {
+            error_log('remove from exam failed: ' . pg_last_error($con));
+            pg_query($con, 'ROLLBACK');
+            $asJson(['error' => 'Could not remove them (nothing was changed). If the removal log table is missing, run migrations/exam_removal_log.sql.'], 500);
+        }
+    }
+    pg_query($con, 'COMMIT');
+    $people = count(array_unique(array_column($rows, 'student_id')));
+    $asJson(['success' => true, 'message' => 'Removed ' . $people . ' student' . ($people === 1 ? '' : 's') . ' from ' . count(array_unique(array_column($rows, 'exam_id'))) . ' exam(s)'
+        . ' (' . count($rows) . ' entr' . (count($rows) === 1 ? 'y' : 'ies') . ').' . ($withMarks ? ' Their marks are kept in the removal log.' : '')]);
+}
 ?>
 
 <!doctype html>
@@ -232,6 +304,10 @@ if (@$_POST['form-type'] == "add_students") {
             color: #555;
         }
 
+        #removeSection { display: none; border-top: 1px solid #e3e8ef; margin-top: 28px; padding-top: 18px; }
+        #removeTableBody tr { cursor: pointer; }
+        .rm-tag { display: inline-block; border-radius: 4px; padding: 1px 6px; margin: 1px 2px 1px 0; font-size: .78em; background: #f1f3f4; color: #5f6368; }
+        .rm-tag.marks { background: #fff4e5; color: #9a5b00; }
         .exam-tag.subject {
             background-color: #e3f2fd;
             color: #1976d2;
@@ -399,6 +475,47 @@ if (@$_POST['form-type'] == "add_students") {
                                             </button>
                                         </div>
                                     </form>
+                                </div>
+
+                                <!-- Remove students from the selected exam(s) -->
+                                <div id="removeSection">
+                                    <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-2">
+                                        <h4 class="mb-0">Remove Students</h4>
+                                        <button type="button" id="loadEnrolledBtn" class="btn btn-outline-secondary btn-sm">
+                                            <i class="bi bi-people me-1"></i> Show students in the selected exam(s)
+                                            <span class="spinner-border spinner-border-sm d-none" role="status"></span>
+                                        </button>
+                                    </div>
+                                    <div class="small text-muted mb-3">Take students off the selected exam(s), for example if they are not ready yet. They disappear from Marks Entry, and their report card shows the term as “Not assessed”. Every removal is recorded with the reason; marks already entered are kept in the record.</div>
+                                    <div id="removeTableWrap" style="display:none">
+                                        <div class="d-flex justify-content-between align-items-center mb-2 flex-wrap gap-2">
+                                            <input type="search" class="form-control form-control-sm" id="removeSearch" placeholder="Search name or ID" style="max-width:240px">
+                                            <div><span class="badge bg-primary me-2" id="removeTotal">In exam(s): 0</span><span class="badge bg-danger" id="removeSelected">Selected: 0</span></div>
+                                        </div>
+                                        <div class="table-responsive" style="max-height:420px;overflow:auto">
+                                            <table class="table table-sm table-bordered table-hover mb-0">
+                                                <thead class="table-light">
+                                                    <tr>
+                                                        <th width="40"><input class="form-check-input" type="checkbox" id="removeAll"></th>
+                                                        <th>Student ID</th><th>Student Name</th><th>Category</th><th>Class</th><th>In exam(s)</th>
+                                                    </tr>
+                                                </thead>
+                                                <tbody id="removeTableBody"></tbody>
+                                            </table>
+                                        </div>
+                                        <div class="row g-2 align-items-end mt-2">
+                                            <div class="col-md-8">
+                                                <label for="removeReason" class="form-label small mb-1">Reason<span class="asterisk">*</span></label>
+                                                <input type="text" class="form-control" id="removeReason" maxlength="300" placeholder="e.g. Not ready yet, will be assessed next term">
+                                            </div>
+                                            <div class="col-md-4 text-end">
+                                                <button type="button" class="btn btn-outline-danger" id="removeBtn" disabled>
+                                                    <i class="bi bi-person-dash"></i> Remove Selected Students
+                                                    <span class="spinner-border spinner-border-sm d-none" role="status"></span>
+                                                </button>
+                                            </div>
+                                        </div>
+                                    </div>
                                 </div>
                             </div>
                         </div>
@@ -594,6 +711,7 @@ if (@$_POST['form-type'] == "add_students") {
                         });
 
                         $('#examInfoCard').show();
+                        $('#removeSection').show(); $('#removeTableWrap').hide(); $('#removeTableBody').empty();
                         scrollToElement('#studentFilterSection');
                     })
                     .catch(error => {
@@ -841,10 +959,81 @@ if (@$_POST['form-type'] == "add_students") {
                 $('#selectedCount').text('Selected: 0');
                 $('#addStudentsBtn').prop('disabled', true);
                 $('#examInfoCard').hide();
+                $('#removeSection').hide(); $('#removeTableWrap').hide(); $('#removeTableBody').empty();
                 examDetailsData = [];
+            });
+
+            // ---------- Remove students from the selected exam(s)
+            const rmEsc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+            const rmExamIds = () => $('#subject').val() || [];
+            function rmCount() {
+                const n = $('.remove-checkbox:checked').length;
+                $('#removeSelected').text(`Selected: ${n}`);
+                $('#removeBtn').prop('disabled', n === 0);
+                const vis = $('.remove-checkbox').filter((_, c) => $(c).closest('tr').is(':visible'));
+                $('#removeAll').prop('checked', vis.length > 0 && vis.filter(':checked').length === vis.length);
+            }
+            function rmLoad() {
+                const btn = $('#loadEnrolledBtn');
+                btn.prop('disabled', true).find('.spinner-border').removeClass('d-none');
+                $.ajax({ url: '', method: 'POST', dataType: 'json', data: { 'form-type': 'list_enrolled', exam_ids: rmExamIds() } })
+                    .done(d => {
+                        const list = d.students || [];
+                        $('#removeTotal').text(`In exam(s): ${list.length}`);
+                        $('#removeTableBody').html(list.length ? list.map(s => {
+                            const marks = s.exams.filter(x => x.has_marks).length;
+                            return `<tr data-q="${rmEsc((s.name + ' ' + s.student_id).toLowerCase())}">
+                                <td><input class="form-check-input remove-checkbox" type="checkbox" value="${rmEsc(s.student_id)}"></td>
+                                <td>${rmEsc(s.student_id)}</td><td>${rmEsc(s.name)}</td><td>${rmEsc(s.category)}</td><td>${rmEsc(s.class)}</td>
+                                <td>${s.exams.map(x => `<span class="rm-tag ${x.has_marks ? 'marks' : ''}" title="${x.has_marks ? 'Marks entered: ' + rmEsc(x.marks) : 'No marks yet'}">${rmEsc(x.subject)}${x.has_marks ? ' · marks' : ''}</span>`).join('')}
+                                    ${marks ? `<div class="small text-warning-emphasis">Marks entered in ${marks} exam${marks === 1 ? '' : 's'}</div>` : ''}</td>
+                            </tr>`;
+                        }).join('') : '<tr><td colspan="6" class="text-center text-muted py-3">No students in the selected exam(s).</td></tr>');
+                        $('#removeSearch').val(''); $('#removeTableWrap').show(); rmCount();
+                    })
+                    .fail(x => showAlert((x.responseJSON && x.responseJSON.error) || 'Could not load the students.'))
+                    .always(() => btn.prop('disabled', false).find('.spinner-border').addClass('d-none'));
+            }
+            $('#loadEnrolledBtn').on('click', rmLoad);
+            $('#removeSearch').on('input', function () {
+                const q = this.value.trim().toLowerCase();
+                $('#removeTableBody tr').each(function () { $(this).toggle(!q || String($(this).data('q') || '').includes(q)); });
+                rmCount();
+            });
+            $('#removeAll').on('change', function () {
+                $('.remove-checkbox').each((_, c) => { if ($(c).closest('tr').is(':visible')) c.checked = this.checked; });
+                rmCount();
+            });
+            $('#removeTableBody').on('change', '.remove-checkbox', rmCount).on('click', 'tr', function (e) {
+                if ($(e.target).is('input, a, button')) return;
+                const c = $(this).find('.remove-checkbox'); if (c.length) { c.prop('checked', !c.prop('checked')); rmCount(); }
+            });
+            function rmSend(confirmMarks) {
+                const ids = $('.remove-checkbox:checked').map((_, c) => c.value).get();
+                const btn = $('#removeBtn');
+                btn.prop('disabled', true).find('.spinner-border').removeClass('d-none');
+                $.ajax({ url: '', method: 'POST', dataType: 'json', data: { 'form-type': 'remove_students', exam_ids: rmExamIds(), student_ids: ids, reason: $('#removeReason').val().trim(), confirm_marks: confirmMarks ? '1' : '' } })
+                    .done(d => {
+                        if (d.needs_confirm) {
+                            const ok = confirm('These students already have marks entered:\n\n' + d.with_marks.join('\n') + '\n\nRemove them anyway? Their marks will be kept in the removal record.');
+                            if (ok) return rmSend(true);
+                            return;
+                        }
+                        showAlert(d.message || 'Removed.');
+                        $('#removeReason').val(''); rmLoad();
+                    })
+                    .fail(x => showAlert((x.responseJSON && x.responseJSON.error) || 'Could not remove the students.'))
+                    .always(() => { btn.find('.spinner-border').addClass('d-none'); rmCount(); });
+            }
+            $('#removeBtn').on('click', function () {
+                const n = $('.remove-checkbox:checked').length, ex = rmExamIds().length;
+                if (!n) return;
+                if ($('#removeReason').val().trim().length < 3) { showAlert('Please give a reason for removing them.'); $('#removeReason').focus(); return; }
+                if (!confirm(`Remove ${n} student${n === 1 ? '' : 's'} from the ${ex} selected exam${ex === 1 ? '' : 's'}?`)) return;
+                rmSend(false);
             });
         });
     </script>
 </body>
 
-</html>
+</html>

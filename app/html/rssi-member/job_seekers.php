@@ -11,287 +11,128 @@ if (!isLoggedIn("aid")) {
 }
 validation();
 
-// Handle AJAX request for record fetching
-if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['formType']) && $_POST['formType'] === 'ajax_fetch') {
-    $offset = $_POST['offset'] ?? 0;
-    $limit = $_POST['limit'] ?? 20;
-
-    // Filter parameters
-    $status_filter = $_POST['status_filter'] ?? 'active';
-    $education_filter = $_POST['education_filter'] ?? '';
-    $search_term = $_POST['search_term'] ?? '';
-    $search_mode = filter_var($_POST['search_mode'] ?? false, FILTER_VALIDATE_BOOLEAN);
-
-    // Build WHERE clause based on search mode
-    $where_conditions = [];
-    $params = [];
-    $param_count = 0;
-
-    if ($search_mode) {
-        // Search mode - only use search term
-        if (!empty($search_term)) {
-            $param_count++;
-            $where_conditions[] = "(js.name ILIKE $" . $param_count . " OR js.contact ILIKE $" . $param_count . " OR js.skills ILIKE $" . $param_count . " OR js.preferences ILIKE $" . $param_count . " OR js.email ILIKE $" . $param_count . ")";
-            $params[] = "%$search_term%";
-        }
-    } else {
-        // Filter mode - use status and education filters
-        if ($status_filter === 'active') {
-            $where_conditions[] = "js.status = 'Active'";
-        } elseif ($status_filter === 'inactive') {
-            $where_conditions[] = "js.status = 'Inactive'";
-        }
-
-        $education_mode = $_POST['education_mode'] ?? 'exact';
-        $education_end  = $_POST['education_end'] ?? '';
-
-        if (!empty($education_filter)) {
-            if ($education_mode === 'above') {
-                // "X and above" - rank of candidate >= rank of selected education
-                $param_count++;
-                $where_conditions[] = "js.education IN (
-                    SELECT id FROM education_levels
-                    WHERE rank >= (SELECT rank FROM education_levels WHERE id = $" . $param_count . ")
-                )";
-                $params[] = $education_filter;
-            } elseif ($education_mode === 'range' && !empty($education_end)) {
-                // "Between X and Y" - rank of candidate between ranks of X and Y
-                $param_count++;
-                $where_conditions[] = "js.education IN (
-                    SELECT id FROM education_levels
-                    WHERE rank BETWEEN
-                        (SELECT rank FROM education_levels WHERE id = $" . $param_count . ")
-                        AND
-                        (SELECT rank FROM education_levels WHERE id = $" . ($param_count + 1) . ")
-                )";
-                $params[] = $education_filter;
-                $params[] = $education_end;
-                $param_count++;
-            } else {
-                // exact match (original behavior)
-                $param_count++;
-                $where_conditions[] = "js.education = $" . $param_count;
-                $params[] = $education_filter;
-            }
-        }
-
-        // Search term (unchanged)
-        if (!empty($search_term)) {
-            $param_count++;
-            $where_conditions[] = "(js.name ILIKE $" . $param_count . " OR js.contact ILIKE $" . $param_count . " OR js.skills ILIKE $" . $param_count . " OR js.preferences ILIKE $" . $param_count . " OR js.email ILIKE $" . $param_count . ")";
-            $params[] = "%$search_term%";
-        }
-    }
-
-    $where_clause = $where_conditions ? "WHERE " . implode(" AND ", $where_conditions) : "";
-
-    // Get total count for filtered results
-    $count_query = "SELECT COUNT(*) FROM job_seeker_data js 
-                    LEFT JOIN survey_data s ON js.family_id = s.family_id 
-                    $where_clause";
-    $count_result = pg_query_params($con, $count_query, $params);
-    $total_filtered_records = pg_fetch_result($count_result, 0, 0);
-
-    // Get job seekers data with pagination
-    $params[] = $limit;
-    $params[] = $offset;
-
-    $query = "SELECT js.*, el.name as education_name, s.parent_name, s.address, s.surveyor_id 
-              FROM job_seeker_data js 
-              LEFT JOIN education_levels el ON js.education = el.id
-              LEFT JOIN survey_data s ON js.family_id = s.family_id 
-              $where_clause 
-              ORDER BY js.created_at DESC 
-              LIMIT $" . ($param_count + 1) . " OFFSET $" . ($param_count + 2);
-
-    $result = pg_query_params($con, $query, $params);
-
-    if ($result) {
-        $records = pg_fetch_all($result) ?: [];
-        $isLastBatch = !$limit || count($records) < $limit;
-
-        echo json_encode([
-            "success" => true,
-            "records" => $records,
-            "isLastBatch" => $isLastBatch,
-            "totalFiltered" => (int)$total_filtered_records,
-            "currentOffset" => $offset,
-            "currentLimit" => $limit
-        ]);
-    } else {
-        echo json_encode([
-            "success" => false,
-            "message" => "Error fetching data: " . pg_last_error($con),
-        ]);
-    }
+/*
+ * Job Seekers: people looking for work (from the family survey, the talent pool sign-up or added here).
+ * List with filters (status, education: exact / this and above / between, search), details and remarks,
+ * add / edit, active–inactive, password reset link for the talent pool account, Excel export
+ * (export_job_seekers.php, same filter parameters).
+ * All actions answer with JSON; values go to the database as query parameters.
+ */
+$json = function (array $d, int $code = 200) {
+    http_response_code($code);
+    header('Content-Type: application/json');
+    echo json_encode($d);
     exit;
+};
+$p = fn($k) => trim((string) ($_POST[$k] ?? ''));
+$validDate = fn($d) => is_string($d) && preg_match('/^\d{4}-\d{2}-\d{2}$/', $d) && checkdate((int) substr($d, 5, 2), (int) substr($d, 8, 2), (int) substr($d, 0, 4));
+
+/* ------------------------------------------------------------ list (also used by the old page's parameters) */
+if (($_POST['formType'] ?? '') === 'ajax_fetch') {
+    $offset = max(0, (int) ($_POST['offset'] ?? 0));
+    $limit = min(500, max(1, (int) ($_POST['limit'] ?? 20)));
+    $status = $p('status_filter') ?: 'active';
+    $edu = (int) $p('education_filter');
+    $mode = $p('education_mode') ?: 'exact';
+    $eduEnd = (int) $p('education_end');
+    $search = $p('search_term');
+    if (filter_var($_POST['search_mode'] ?? false, FILTER_VALIDATE_BOOLEAN)) { $status = 'all'; $edu = 0; }   // old "search mode": search everyone
+
+    $w = [];
+    $a = [];
+    if ($status === 'active') $w[] = "js.status = 'Active'";
+    elseif ($status === 'inactive') $w[] = "js.status = 'Inactive'";
+    if ($edu) {
+        $a[] = $edu;
+        if ($mode === 'above') $w[] = "js.education IN (SELECT id FROM education_levels WHERE rank >= (SELECT rank FROM education_levels WHERE id = $" . count($a) . "))";
+        elseif ($mode === 'range' && $eduEnd) {
+            $a[] = $eduEnd;
+            $w[] = "js.education IN (SELECT id FROM education_levels WHERE rank BETWEEN LEAST((SELECT rank FROM education_levels WHERE id = $" . (count($a) - 1) . "), (SELECT rank FROM education_levels WHERE id = $" . count($a) . "))
+                    AND GREATEST((SELECT rank FROM education_levels WHERE id = $" . (count($a) - 1) . "), (SELECT rank FROM education_levels WHERE id = $" . count($a) . ")))";
+        } else $w[] = "js.education = $" . count($a);
+    }
+    if ($search !== '') {
+        $a[] = '%' . $search . '%';
+        $n = '$' . count($a);
+        $w[] = "(js.name ILIKE $n OR js.contact ILIKE $n OR js.skills ILIKE $n OR js.preferences ILIKE $n OR js.email ILIKE $n)";
+    }
+    $where = $w ? 'WHERE ' . implode(' AND ', $w) : '';
+    $cnt = pg_query_params($con, "SELECT COUNT(*) FROM job_seeker_data js $where", $a);
+    $total = $cnt ? (int) pg_fetch_result($cnt, 0, 0) : 0;
+    $a[] = $limit;
+    $a[] = $offset;
+    $r = pg_query_params($con, "SELECT js.id, js.name, js.dob, js.email, js.contact, js.education, js.skills, js.preferences, js.address1, js.status, js.remarks,
+            js.created_at, js.updated_at, js.created_by, el.name AS education_name, s.parent_name, s.address, s.surveyor_id, m.fullname AS added_by_name
+        FROM job_seeker_data js
+        LEFT JOIN education_levels el ON js.education = el.id
+        LEFT JOIN survey_data s ON js.family_id = s.family_id
+        LEFT JOIN rssimyaccount_members m ON m.associatenumber = COALESCE(s.surveyor_id, js.created_by)
+        $where ORDER BY js.created_at DESC NULLS LAST, js.id DESC LIMIT $" . (count($a) - 1) . " OFFSET $" . count($a), $a);
+    if (!$r) { error_log('job_seekers list: ' . pg_last_error($con)); $json(['success' => false, 'message' => 'Could not load the list.'], 500); }
+    $rows = pg_fetch_all($r) ?: [];
+    $json(['success' => true, 'records' => $rows, 'isLastBatch' => count($rows) < $limit, 'totalFiltered' => $total, 'currentOffset' => $offset, 'currentLimit' => $limit]);
 }
 
-// Handle AJAX: generate a password reset link for a candidate (admin action)
-if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['formType']) && $_POST['formType'] === 'generate_reset_link') {
-    $id = (int)($_POST['id'] ?? 0);
-
-    $r = pg_query_params($con, "SELECT id, name, contact FROM job_seeker_data WHERE id = $1 LIMIT 1", [$id]);
-    $seeker = $r ? pg_fetch_assoc($r) : null;
-
-    if (!$seeker) {
-        echo json_encode(["success" => false, "message" => "Candidate not found."]);
-        exit;
-    }
-
-    $validMinutes = 60;   // link validity
-    $raw  = bin2hex(random_bytes(32));
-    $hash = password_hash($raw, PASSWORD_DEFAULT);
-    $exp  = date('Y-m-d H:i:s', time() + $validMinutes * 60);
-
-    // Invalidate any older unused links so only the newest one works
-    pg_query_params($con, "UPDATE candidate_reset_tokens SET used_at = NOW() WHERE seeker_id = $1 AND used_at IS NULL", [$id]);
-
-    $ins = pg_query_params(
-        $con,
-        "INSERT INTO candidate_reset_tokens (seeker_id, token_hash, expires_at, created_by) VALUES ($1, $2, $3, $4)",
-        [$id, $hash, $exp, $associatenumber]
-    );
-
-    if (!$ins) {
-        echo json_encode(["success" => false, "message" => "Could not create reset link."]);
-        exit;
-    }
-
+/* ------------------------------------------------------------ password reset link for the talent pool account */
+if (($_POST['formType'] ?? '') === 'generate_reset_link') {
+    $id = (int) $p('id');
+    $r = pg_query_params($con, "SELECT id, name, contact FROM job_seeker_data WHERE id = $1", [$id]);
+    $s = $r ? pg_fetch_assoc($r) : null;
+    if (!$s) $json(['success' => false, 'message' => 'Job seeker not found.']);
+    $minutes = 60;
+    $raw = bin2hex(random_bytes(32));
+    pg_query_params($con, "UPDATE candidate_reset_tokens SET used_at = NOW() WHERE seeker_id = $1 AND used_at IS NULL", [$id]);   // only the newest link works
+    $ok = pg_query_params($con, "INSERT INTO candidate_reset_tokens (seeker_id, token_hash, expires_at, created_by) VALUES ($1, $2, $3, $4)",
+        [$id, password_hash($raw, PASSWORD_DEFAULT), date('Y-m-d H:i:s', time() + $minutes * 60), $associatenumber]);
+    if (!$ok) $json(['success' => false, 'message' => 'Could not create the link.']);
     $scheme = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') ? 'https' : 'http';
-    $link = $scheme . '://' . $_SERVER['HTTP_HOST'] . '/job-api/candidate_reset_password.php?token=' . $raw;
-
-    echo json_encode([
-        "success"       => true,
-        "link"          => $link,
-        "name"          => $seeker['name'],
-        "contact"       => $seeker['contact'],
-        "validMinutes"  => $validMinutes
-    ]);
-    exit;
+    $json(['success' => true, 'link' => $scheme . '://' . $_SERVER['HTTP_HOST'] . '/job-api/candidate_reset_password.php?token=' . $raw,
+        'name' => $s['name'], 'contact' => $s['contact'], 'validMinutes' => $minutes]);
 }
 
-// Handle actions
-if ($_SERVER["REQUEST_METHOD"] === "POST") {
-    if (isset($_POST['action'])) {
-        switch ($_POST['action']) {
-            case 'update_status':
-                $id = $_POST['id'];
-                $status = $_POST['status'];
-                $query = "UPDATE job_seeker_data SET status = $1, updated_at = CURRENT_TIMESTAMP WHERE id = $2";
-                $result = pg_query_params($con, $query, array($status, $id));
-                if ($result) {
-                    $_SESSION['success_message'] = "Status updated successfully!";
-                } else {
-                    $_SESSION['error_message'] = "Failed to update status!";
-                }
-                break;
-
-            case 'add_remark':
-                $id = $_POST['id'];
-                $remark = pg_escape_string($con, $_POST['remark']);
-                $timestamp = date('Y-m-d H:i:s');
-                $formatted_remark = "[$timestamp] " . $remark . "\n";
-
-                $query = "UPDATE job_seeker_data 
-                        SET remarks = COALESCE(remarks, '') || $1::text,
-                            updated_at = CURRENT_TIMESTAMP 
-                        WHERE id = $2";
-                $result = pg_query_params($con, $query, array($formatted_remark, $id));
-                if ($result) {
-                    $_SESSION['success_message'] = "Remark added successfully!";
-                } else {
-                    $_SESSION['error_message'] = "Failed to add remark!";
-                }
-                break;
-
-            case 'update_job_seeker':
-                $id = $_POST['id'];
-                $name = pg_escape_string($con, $_POST['name']);
-                $dob = $_POST['dob'];
-                $email = pg_escape_string($con, $_POST['email'] ?? '');
-                $contact = pg_escape_string($con, $_POST['contact']);
-                $education = $_POST['education'];
-                $skills = pg_escape_string($con, $_POST['skills']);
-                $preferences = pg_escape_string($con, $_POST['preferences']);
-                $address = pg_escape_string($con, $_POST['address'] ?? '');
-
-                $query = "UPDATE job_seeker_data SET 
-                         name = $1, 
-                         dob = $2,
-                         email = $3, 
-                         contact = $4, 
-                         education = $5, 
-                         skills = $6, 
-                         preferences = $7,
-                         address1 = $8, 
-                         updated_at = CURRENT_TIMESTAMP 
-                         WHERE id = $9";
-
-                $result = pg_query_params($con, $query, array(
-                    $name,
-                    $dob,
-                    $email,
-                    $contact,
-                    $education,
-                    $skills,
-                    $preferences,
-                    $address,
-                    $id
-                ));
-
-                if ($result) {
-                    $_SESSION['success_message'] = "Job seeker details updated successfully!";
-                } else {
-                    $_SESSION['error_message'] = "Failed to update job seeker details!";
-                }
-                break;
-
-            case 'add_job_seeker':
-                $name = pg_escape_string($con, $_POST['name']);
-                $dob = $_POST['dob'];
-                $email = pg_escape_string($con, $_POST['email'] ?? '');
-                $contact = pg_escape_string($con, $_POST['contact']);
-                $education = $_POST['education'];
-                $skills = pg_escape_string($con, $_POST['skills']);
-                $preferences = pg_escape_string($con, $_POST['preferences']);
-                $address = pg_escape_string($con, $_POST['address'] ?? '');
-
-                $query = "INSERT INTO job_seeker_data (
-                    name, dob, email, contact, education, skills, preferences, 
-                    address1, created_by, status, created_at
-                ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'Active', CURRENT_TIMESTAMP)";
-
-                $result = pg_query_params($con, $query, array(
-                    $name,
-                    $dob,
-                    $email,
-                    $contact,
-                    $education,
-                    $skills,
-                    $preferences,
-                    $address,
-                    $associatenumber
-                ));
-
-                if ($result) {
-                    $_SESSION['success_message'] = "Job seeker added successfully!";
-                } else {
-                    $_SESSION['error_message'] = "Failed to add job seeker!";
-                }
-                break;
-        }
+/* ------------------------------------------------------------ add, edit, status, remark */
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
+    $id = (int) $p('id');
+    switch ($_POST['action']) {
+        case 'update_status':
+            $st = $p('status') === 'Inactive' ? 'Inactive' : 'Active';
+            $r = pg_query_params($con, "UPDATE job_seeker_data SET status = $1, updated_at = CURRENT_TIMESTAMP WHERE id = $2", [$st, $id]);
+            $json($r && pg_affected_rows($r) ? ['success' => true, 'message' => 'Marked ' . strtolower($st) . '.', 'status' => $st] : ['success' => false, 'message' => 'Could not change the status.']);
+        case 'add_remark':
+            $text = $p('remark');
+            if ($text === '') $json(['success' => false, 'message' => 'Write the remark first.']);
+            $line = '[' . date('Y-m-d H:i:s') . '] ' . str_replace(["\r\n", "\n", "\r"], ' ', $text) . ' — ' . $fullname . "\n";
+            $r = pg_query_params($con, "UPDATE job_seeker_data SET remarks = COALESCE(remarks, '') || $1::text, updated_at = CURRENT_TIMESTAMP WHERE id = $2 RETURNING remarks", [$line, $id]);
+            $json($r && pg_num_rows($r) ? ['success' => true, 'message' => 'Remark added.', 'remarks' => pg_fetch_result($r, 0, 0)] : ['success' => false, 'message' => 'Could not add the remark.']);
+        case 'update_job_seeker':
+        case 'add_job_seeker':
+            $contact = preg_replace('/\D/', '', $p('contact'));
+            $dob = $p('dob');
+            $edu = (int) $p('education');
+            if ($p('name') === '' || !preg_match('/^\d{10}$/', $contact) || !$validDate($dob) || !$edu) $json(['success' => false, 'message' => 'Name, date of birth, a 10-digit contact number and education are required.']);
+            $age = (int) date_diff(date_create($dob), date_create('today'))->y;
+            if ($age < 18 || $age > 65) $json(['success' => false, 'message' => 'The job seeker must be between 18 and 65 years old (now ' . $age . ').']);
+            $vals = [$p('name'), $dob, $p('email') !== '' ? $p('email') : null, $contact, $edu, $p('skills') !== '' ? $p('skills') : null, $p('preferences') !== '' ? $p('preferences') : null, $p('address') !== '' ? $p('address') : null];
+            if ($_POST['action'] === 'update_job_seeker') {
+                $vals[] = $id;
+                $r = pg_query_params($con, "UPDATE job_seeker_data SET name = $1, dob = $2, email = $3, contact = $4, education = $5, skills = $6, preferences = $7, address1 = $8,
+                    updated_at = CURRENT_TIMESTAMP WHERE id = $9", $vals);
+                $json($r && pg_affected_rows($r) ? ['success' => true, 'message' => 'Details saved.'] : ['success' => false, 'message' => 'Could not save the details.']);
+            }
+            $vals[] = $associatenumber;
+            $r = pg_query_params($con, "INSERT INTO job_seeker_data (name, dob, email, contact, education, skills, preferences, address1, created_by, status, created_at)
+                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'Active', CURRENT_TIMESTAMP) RETURNING id", $vals);
+            $json($r && pg_num_rows($r) ? ['success' => true, 'message' => 'Job seeker added.', 'id' => (int) pg_fetch_result($r, 0, 0)] : ['success' => false, 'message' => 'Could not add the job seeker.']);
     }
-    header("Location: " . $_SERVER['PHP_SELF']);
-    exit;
+    $json(['success' => false, 'message' => 'Unknown action.'], 400);
 }
 
-// Get total records count for initial load (without filters)
-$count_query = "SELECT COUNT(*) FROM job_seeker_data WHERE status = 'Active'";
-$count_result = pg_query($con, $count_query);
-$total_records = pg_fetch_result($count_result, 0, 0);
+/* ------------------------------------------------------------ page */
+$educations = pg_fetch_all(pg_query($con, "SELECT id, name FROM education_levels ORDER BY rank NULLS LAST, id")) ?: [];
+$st = pg_fetch_assoc(pg_query($con, "SELECT COUNT(*) FILTER (WHERE status = 'Active') AS active, COUNT(*) FILTER (WHERE status = 'Inactive') AS inactive,
+    COUNT(*) FILTER (WHERE created_at >= date_trunc('month', CURRENT_DATE)) AS month, COUNT(*) FILTER (WHERE created_by = 'talent_pool') AS pool FROM job_seeker_data")) ?: [];
+$h = fn($v) => htmlspecialchars((string) ($v ?? ''), ENT_QUOTES, 'UTF-8');
 ?>
-
 <!DOCTYPE html>
 <html lang="en">
 
@@ -299,123 +140,43 @@ $total_records = pg_fetch_result($count_result, 0, 0);
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <?php include 'includes/meta.php' ?>
-
-    <!-- Favicons -->
     <link href="../img/favicon.ico" rel="icon">
-    <!-- Vendor CSS Files -->
-    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.2.3/dist/css/bootstrap.min.css" rel="stylesheet">
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.2.3/dist/css/bootstrap.min.css" rel="stylesheet" integrity="sha384-rbsA2VBKQhggwzxH7pPCaAqO46MgnOM80zW1RWuH61DGLwZJEdK2Kadq2F9CUG65" crossorigin="anonymous">
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css">
-    <link href="https://cdnjs.cloudflare.com/ajax/libs/select2/4.0.13/css/select2.min.css" rel="stylesheet">
-
-    <!-- Template Main CSS File -->
     <link href="../assets_new/css/style.css?v=1.1.0" rel="stylesheet">
-
+    <link href="../assets_new/css/rssi-modern.css?v=1.0.0" rel="stylesheet">
     <style>
-        .remarks-content {
-            max-height: 300px;
-            overflow-y: auto;
-            white-space: pre-wrap;
-            background-color: #f8f9fa;
-            padding: 15px;
-            border-radius: 5px;
-            border: 1px solid #dee2e6;
-        }
-
-        .job-seeker-details {
-            background-color: #f8f9fa;
-            padding: 15px;
-            border-radius: 5px;
-            margin-bottom: 15px;
-        }
-
-        .detail-row {
-            margin-bottom: 8px;
-            padding-bottom: 8px;
-            border-bottom: 1px solid #e9ecef;
-        }
-
-        .detail-label {
-            font-weight: 600;
-            color: #495057;
-        }
-
-        .detail-value {
-            color: #212529;
-        }
-
-        #progressLoader .loader {
-            border: 8px solid #f3f3f3;
-            border-top: 8px solid #3498db;
-            border-radius: 50%;
-            width: 40px;
-            height: 40px;
-            animation: spin 2s linear infinite;
-        }
-
-        @keyframes spin {
-            0% {
-                transform: rotate(0deg);
-            }
-
-            100% {
-                transform: rotate(360deg);
-            }
-        }
-
-        .table-responsive {
-            max-height: 600px;
-            overflow-y: auto;
-        }
-
-        .form-control:disabled {
-            background-color: #e9ecef;
-            opacity: 0.6;
-        }
-
-        .form-check-input:checked {
-            background-color: #0d6efd;
-            border-color: #0d6efd;
-        }
-
-        .has-remarks .dropdown-toggle {
-            color: #0d6efd;
-            font-weight: bold;
-        }
-
-        #recordsInfo {
-            font-weight: 600;
-            color: #495057;
-        }
-
-        .invalid-feedback {
-            display: none;
-            color: #dc3545;
-            font-size: 0.875em;
-        }
-
-        .is-invalid {
-            border-color: #dc3545 !important;
-        }
-
-        .is-valid {
-            border-color: #198754 !important;
-        }
-
-        .text-danger {
-            color: #dc3545 !important;
-        }
-
-        .text-warning {
-            color: #ffc107 !important;
-        }
-
-        .text-success {
-            color: #198754 !important;
-        }
+        .js-card { background: #fff; border: 1px solid var(--rm-line); border-radius: var(--rm-radius); }
+        .js-bar { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; padding: 12px 16px; border-bottom: 1px solid var(--rm-line); }
+        .js-bar .form-select, .js-bar .form-control { width: auto; }
+        .js-seg { display: inline-flex; background: #f3f5f8; border-radius: 9px; padding: 3px; }
+        .js-seg button { border: 0; background: none; padding: 4px 12px; border-radius: 7px; font-size: .84rem; font-weight: 600; color: #5f6368; }
+        .js-seg button.on { background: #fff; color: var(--rm-brand); box-shadow: 0 1px 2px rgba(15, 23, 42, .08); }
+        .js-table { margin: 0; font-size: .88rem; }
+        .js-table th { font-size: .72rem; text-transform: uppercase; letter-spacing: .04em; color: var(--rm-sub); font-weight: 600; background: #fafbfc; white-space: nowrap; }
+        .js-table td { vertical-align: middle; }
+        .js-table tr > :first-child { padding-left: 16px; }
+        .js-table tbody tr { cursor: pointer; }
+        .js-table tbody tr:hover td { background: #f8faff; }
+        .js-sub { font-size: .77rem; color: var(--rm-sub); }
+        .js-clip { max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .js-foot { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 10px 16px; border-top: 1px solid var(--rm-line); flex-wrap: wrap; }
+        .js-note { display: inline-flex; align-items: center; gap: 3px; font-size: .72rem; color: #5f6b7a; background: #f3f5f8; border-radius: 6px; padding: 1px 6px; }
+        .oc-dl { display: grid; grid-template-columns: 120px 1fr; gap: 6px 12px; font-size: .88rem; margin: 0; }
+        .oc-dl dt { color: var(--rm-sub); font-weight: 500; }
+        .oc-dl dd { margin: 0; word-break: break-word; }
+        .oc-sec { font-size: .76rem; text-transform: uppercase; letter-spacing: .05em; color: var(--rm-sub); font-weight: 600; margin: 18px 0 8px; }
+        .rm-tl { list-style: none; padding: 0; margin: 0; border-left: 2px solid var(--rm-line); }
+        .rm-tl li { position: relative; padding: 0 0 12px 14px; font-size: .87rem; }
+        .rm-tl li::before { content: ''; position: absolute; left: -6px; top: 5px; width: 10px; height: 10px; border-radius: 50%; background: #c9d6f2; border: 2px solid #fff; }
+        .rm-tl .t { font-size: .74rem; color: var(--rm-sub); }
+        .js-modal .form-label { font-size: .84rem; font-weight: 600; margin-bottom: 3px; }
+        .js-modal .form-label.req::after { content: ' *'; color: #c0392b; }
+        #jsGuide li { margin-bottom: 4px; }
     </style>
 </head>
 
-<body>
+<body class="rm">
     <?php include 'includes/header.php'; ?>
     <?php include 'inactive_session_expire_check.php'; ?>
 
@@ -426,1621 +187,276 @@ $total_records = pg_fetch_result($count_result, 0, 0);
         </div>
 
         <section class="section">
-            <div class="row">
-                <div class="col-12">
-                    <div class="card">
-                        <div class="card-body mt-3">
-                            <!-- Success/Error Messages -->
-                            <?php if (isset($_SESSION['success_message'])): ?>
-                                <div class="alert alert-success alert-dismissible fade show" role="alert">
-                                    <?php echo $_SESSION['success_message']; ?>
-                                    <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button>
-                                </div>
-                                <?php unset($_SESSION['success_message']); ?>
-                            <?php endif; ?>
+            <div id="jsToast"></div>
+            <div class="rm-stats">
+                <div class="rm-stat hl"><i class="bi bi-person-check"></i><div class="k">Active</div><div class="v"><?= (int) ($st['active'] ?? 0) ?></div><div class="n">Looking for work</div></div>
+                <div class="rm-stat"><i class="bi bi-person-dash"></i><div class="k">Inactive</div><div class="v"><?= (int) ($st['inactive'] ?? 0) ?></div><div class="n">Placed or no longer looking</div></div>
+                <div class="rm-stat"><i class="bi bi-calendar-plus"></i><div class="k">Added this month</div><div class="v"><?= (int) ($st['month'] ?? 0) ?></div><div class="n">From surveys, sign-ups and here</div></div>
+                <div class="rm-stat"><i class="bi bi-globe2"></i><div class="k">Talent pool sign-ups</div><div class="v"><?= (int) ($st['pool'] ?? 0) ?></div><div class="n">Registered online themselves</div></div>
+            </div>
 
-                            <?php if (isset($_SESSION['error_message'])): ?>
-                                <div class="alert alert-danger alert-dismissible fade show" role="alert">
-                                    <?php echo $_SESSION['error_message']; ?>
-                                    <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button>
-                                </div>
-                                <?php unset($_SESSION['error_message']); ?>
-                            <?php endif; ?>
-
-                            <!-- Progress loader -->
-                            <div id="pageOverlay" style="display:none; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0, 0, 0, 0.5); z-index: 9999;">
-                                <div id="progressLoader" style="position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);">
-                                    <p>Loading, please wait...</p>
-                                    <div class="loader"></div>
-                                </div>
-                            </div>
-
-                            <!-- Filters -->
-                            <div class="row mb-3">
-                                <div class="col-md-12">
-                                    <form id="filterForm" class="mb-3 d-inline-block" onsubmit="handleFormSubmit(event)">
-                                        <div class="d-inline-block">
-                                            <label for="status" class="form-label d-block">Status</label>
-                                            <select class="form-select d-inline-block" id="status" name="status">
-                                                <option value="all">All</option>
-                                                <option value="active" selected>Active</option>
-                                                <option value="inactive">Inactive</option>
-                                            </select>
-                                        </div>
-                                        <div class="d-inline-block">
-                                            <label for="education" class="form-label d-block">Education</label>
-                                            <select class="form-select d-inline-block" id="education" name="education">
-                                                <option value="">All Education</option>
-                                            </select>
-                                        </div>
-                                        <div class="d-inline-block">
-                                            <label for="educationMode" class="form-label d-block">Education Match</label>
-                                            <select class="form-select d-inline-block" id="educationMode" name="education_mode">
-                                                <option value="exact">Exact</option>
-                                                <option value="above">This and above</option>
-                                                <option value="range">Between (use range below)</option>
-                                            </select>
-                                        </div>
-                                        <div id="rangeEndWrapper" style="display:none;">
-                                            <label for="educationEnd" class="form-label d-block">And Up To</label>
-                                            <select class="form-select d-inline-block" id="educationEnd" name="education_end">
-                                                <option value="">Select</option>
-                                            </select>
-                                        </div>
-                                        <div class="d-inline-block">
-                                            <label for="search" class="form-label d-block">Search</label>
-                                            <input type="text" class="form-control d-inline-block" style="width:300px;" id="search" name="search" placeholder="Search by name, contact, skills, email...">
-                                        </div>
-                                        <div class="d-inline-block mt-3 mt-md-0 ms-md-3 ms-0 align-bottom">
-                                            <button type="button" id="applyFilters" class="btn btn-primary d-inline-block">Apply Filters</button>
-                                        </div>
-                                        <div class="row mt-3 mb-3">
-                                            <div class="col-md-12">
-                                                <div class="form-check">
-                                                    <input class="form-check-input" type="checkbox" id="toggleSearchMode">
-                                                    <label class="form-check-label" for="toggleSearchMode">Enable Search Mode</label>
-                                                </div>
-                                            </div>
-                                        </div>
-                                    </form>
-                                    <div class="col-md-12 mb-2">
-                                        <button type="button" class="btn btn-outline-info btn-sm" data-bs-toggle="modal" data-bs-target="#filterGuideModal">
-                                            <i class="bi bi-question-circle"></i> How do filters work?
-                                        </button>
-                                    </div>
-                                </div>
-                            </div>
-
-                            <div class="row mb-3">
-                                <div class="col-md-6">
-                                    <label for="recordsPerLoad" class="form-label me-2">Records Per Load:</label>
-                                    <select id="recordsPerLoad" class="form-select d-inline-block" style="width: auto;">
-                                        <option value="20" selected>20</option>
-                                        <option value="50">50</option>
-                                        <option value="100">100</option>
-                                        <option value="200">200</option>
-                                    </select>
-                                </div>
-                                <div class="col-md-6 text-end">
-                                    <button class="btn btn-primary me-2" data-bs-toggle="modal" data-bs-target="#newApplicationModal">
-                                        <i class="bi bi-person-plus"></i> New Application
-                                    </button>
-                                    <button class="btn btn-success" onclick="exportToExcel()" id="exportBtn">
-                                        <i class="bi bi-file-earmark-excel"></i> <span class="export-text">Export to Excel</span>
-                                        <span class="export-loading" style="display: none;">
-                                            <span class="spinner-border spinner-border-sm" role="status"></span>
-                                            Exporting...
-                                        </span>
-                                    </button>
-                                </div>
-                            </div>
-
-                            <!-- Job Seekers Table -->
-                            <div class="table-responsive">
-                                <table id="jobSeekersTable" class="table table-hover">
-                                    <thead>
-                                        <tr>
-                                            <th>Id</th>
-                                            <th>Name</th>
-                                            <th>Age</th>
-                                            <th>Email</th>
-                                            <th>Contact</th>
-                                            <th>Education</th>
-                                            <th>Skills</th>
-                                            <th>Preferences</th>
-                                            <th>Address</th>
-                                            <th>Surveyor ID</th>
-                                            <th>Status</th>
-                                            <th>Actions</th>
-                                        </tr>
-                                    </thead>
-                                    <tbody id="data-tbody"></tbody>
-                                </table>
-                            </div>
-
-                            <div class="text-center mt-3">
-                                <button id="loadMoreBtn" class="btn btn-primary">Load More</button>
-                                <div id="loadingIndicator" class="mt-2" style="display: none;">
-                                    <div class="spinner-border spinner-border-sm" role="status">
-                                        <span class="visually-hidden">Loading...</span>
-                                    </div>
-                                    <span class="ms-2">Loading more records...</span>
-                                </div>
-                            </div>
-
-                            <div class="row mt-3">
-                                <div class="col-md-12 text-center">
-                                    <p id="recordsInfo">Loading records...</p>
-                                </div>
-                            </div>
-                        </div>
+            <div class="js-card">
+                <div class="js-bar">
+                    <span class="js-seg" id="fStatus">
+                        <button type="button" data-v="active" class="on">Active</button><button type="button" data-v="inactive">Inactive</button><button type="button" data-v="all">All</button>
+                    </span>
+                    <select class="form-select form-select-sm" id="fEdu" aria-label="Education"><option value="">Any education</option><?php foreach ($educations as $e): ?><option value="<?= (int) $e['id'] ?>"><?= $h($e['name']) ?></option><?php endforeach; ?></select>
+                    <select class="form-select form-select-sm" id="fMode" aria-label="Education match" hidden><option value="exact">Exactly this</option><option value="above">This and above</option><option value="range">Between this and…</option></select>
+                    <select class="form-select form-select-sm" id="fEnd" aria-label="Up to education" hidden><option value="">Choose upper level</option><?php foreach ($educations as $e): ?><option value="<?= (int) $e['id'] ?>"><?= $h($e['name']) ?></option><?php endforeach; ?></select>
+                    <input type="search" class="form-control form-control-sm" id="fSearch" placeholder="Search name, phone, email, skills" style="min-width:230px">
+                    <button type="button" class="btn btn-light btn-sm" data-bs-toggle="modal" data-bs-target="#guideModal" title="How the filters work" aria-label="How the filters work"><i class="bi bi-question-circle"></i></button>
+                    <div class="ms-auto d-flex gap-2">
+                        <button type="button" class="btn btn-light btn-sm" id="exportBtn"><i class="bi bi-file-earmark-excel"></i> Export</button>
+                        <button type="button" class="btn btn-primary btn-sm" id="addBtn"><i class="bi bi-person-plus"></i> Add job seeker</button>
+                    </div>
+                </div>
+                <div class="table-responsive">
+                    <table class="table js-table">
+                        <thead><tr><th>Name</th><th>Contact</th><th>Education</th><th>Skills and preferences</th><th>Added</th><th>Status</th></tr></thead>
+                        <tbody id="rows"></tbody>
+                    </table>
+                </div>
+                <div class="rm-empty py-5" id="empty" hidden><i class="bi bi-search"></i><div>No job seekers match these filters.</div></div>
+                <div class="js-foot">
+                    <span class="js-sub" id="info">Loading…</span>
+                    <div class="d-flex gap-2 align-items-center">
+                        <select class="form-select form-select-sm" id="perLoad" style="width:auto" aria-label="Rows per load"><option>20</option><option>50</option><option>100</option><option>200</option></select>
+                        <button type="button" class="btn btn-outline-secondary btn-sm" id="moreBtn" hidden>Load more</button>
                     </div>
                 </div>
             </div>
         </section>
     </main>
 
-    <!-- Add Remark Modal -->
-    <div class="modal fade" id="addRemarkModal" tabindex="-1" aria-labelledby="addRemarkModalLabel" aria-hidden="true">
-        <div class="modal-dialog">
-            <div class="modal-content">
-                <div class="modal-header">
-                    <h5 class="modal-title" id="addRemarkModalLabel">Add Remark</h5>
-                    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
-                </div>
-                <form method="POST" action="" id="addRemarkForm" onsubmit="handleAddRemarkSubmit(event)">
-                    <div class="modal-body">
-                        <input type="hidden" name="action" value="add_remark">
-                        <input type="hidden" name="id" id="addRemarkJobSeekerId">
-                        <div class="mb-3">
-                            <label for="remark" class="form-label">Remark</label>
-                            <textarea class="form-control" id="remark" name="remark" rows="4" required placeholder="Enter your remark here..."></textarea>
-                        </div>
-                    </div>
-                    <div class="modal-footer">
-                        <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Close</button>
-                        <button type="submit" class="btn btn-primary" id="addRemarkSubmitBtn">
-                            <span class="submit-text">Save Remark</span>
-                            <span class="loading-spinner" style="display: none;">
-                                <span class="spinner-border spinner-border-sm" role="status" aria-hidden="true"></span>
-                                Saving...
-                            </span>
-                        </button>
-                    </div>
-                </form>
+    <!-- details -->
+    <div class="offcanvas offcanvas-end" tabindex="-1" id="detail" style="width:min(520px,100%)">
+        <div class="offcanvas-header border-bottom">
+            <div><h5 class="offcanvas-title mb-0" id="dName"></h5><div class="js-sub" id="dSub"></div></div>
+            <button type="button" class="btn-close" data-bs-dismiss="offcanvas" aria-label="Close"></button>
+        </div>
+        <div class="offcanvas-body">
+            <div class="d-flex gap-2 flex-wrap mb-3">
+                <button type="button" class="btn btn-outline-primary btn-sm" id="dEdit"><i class="bi bi-pencil"></i> Edit</button>
+                <button type="button" class="btn btn-outline-secondary btn-sm" id="dStatus"></button>
+                <button type="button" class="btn btn-outline-secondary btn-sm" id="dReset"><i class="bi bi-key"></i> Password reset link</button>
+                <a class="btn btn-outline-success btn-sm" id="dCall"><i class="bi bi-telephone"></i> Call</a>
+            </div>
+            <dl class="oc-dl" id="dInfo"></dl>
+            <div class="oc-sec">Remarks</div>
+            <ul class="rm-tl" id="dRemarks"></ul>
+            <div class="mt-2">
+                <textarea class="form-control form-control-sm" id="dRemark" rows="2" maxlength="1000" placeholder="Add a remark, e.g. called, interview fixed, placed at…"></textarea>
+                <button type="button" class="btn btn-primary btn-sm mt-2" id="dRemarkBtn"><i class="bi bi-chat-left-text"></i> Add remark</button>
             </div>
         </div>
     </div>
 
-    <!-- View Remarks Modal -->
-    <div class="modal fade" id="viewRemarksModal" tabindex="-1" aria-labelledby="viewRemarksModalLabel" aria-hidden="true">
-        <div class="modal-dialog modal-lg">
-            <div class="modal-content">
-                <div class="modal-header">
-                    <h5 class="modal-title" id="viewRemarksModalLabel">Job Seeker Details & Remarks</h5>
-                    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+    <!-- add / edit -->
+    <div class="modal fade js-modal" id="formModal" tabindex="-1" aria-hidden="true">
+        <div class="modal-dialog modal-lg modal-dialog-centered">
+            <form class="modal-content" id="seekerForm" novalidate>
+                <input type="hidden" name="action" id="fAction"><input type="hidden" name="id" id="fId">
+                <div class="modal-header"><h5 class="modal-title" id="fTitle">Add job seeker</h5><button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button></div>
+                <div class="modal-body row g-3">
+                    <div class="col-md-6"><label class="form-label req" for="mName">Name</label><input class="form-control" id="mName" name="name" maxlength="120" required></div>
+                    <div class="col-md-3"><label class="form-label req" for="mDob">Date of birth</label><input type="date" class="form-control" id="mDob" name="dob" max="<?= date('Y-m-d') ?>" required><div class="js-sub mt-1" id="mAge">Age: –</div></div>
+                    <div class="col-md-3"><label class="form-label req" for="mContact">Contact</label><input type="tel" class="form-control" id="mContact" name="contact" inputmode="numeric" maxlength="10" pattern="[0-9]{10}" placeholder="10 digits" required></div>
+                    <div class="col-md-6"><label class="form-label" for="mEmail">Email</label><input type="email" class="form-control" id="mEmail" name="email" maxlength="120"></div>
+                    <div class="col-md-6"><label class="form-label req" for="mEdu">Education</label><select class="form-select" id="mEdu" name="education" required><option value="">Choose</option><?php foreach ($educations as $e): ?><option value="<?= (int) $e['id'] ?>"><?= $h($e['name']) ?></option><?php endforeach; ?></select></div>
+                    <div class="col-md-6"><label class="form-label" for="mSkills">Skills and experience</label><input class="form-control" id="mSkills" name="skills" maxlength="300" placeholder="e.g. computer, driving, tailoring"></div>
+                    <div class="col-md-6"><label class="form-label" for="mPref">Job preferences</label><input class="form-control" id="mPref" name="preferences" maxlength="500" placeholder="e.g. full-time, nearby, retail"></div>
+                    <div class="col-12"><label class="form-label" for="mAddr">Address</label><textarea class="form-control" id="mAddr" name="address" rows="2" maxlength="500"></textarea></div>
+                    <div class="col-12 js-sub">Job seekers must be between 18 and 65 years old.</div>
                 </div>
+                <div class="modal-footer"><button type="button" class="btn btn-light" data-bs-dismiss="modal">Cancel</button><button class="btn btn-primary" id="fSave">Save</button></div>
+            </form>
+        </div>
+    </div>
+
+    <!-- reset link -->
+    <div class="modal fade" id="resetModal" tabindex="-1" aria-hidden="true">
+        <div class="modal-dialog modal-dialog-centered">
+            <div class="modal-content">
+                <div class="modal-header"><h5 class="modal-title"><i class="bi bi-key"></i> Password reset link</h5><button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button></div>
                 <div class="modal-body">
-                    <div class="job-seeker-details">
-                        <h6 class="mb-3">Job Seeker Information</h6>
-                        <div class="row">
-                            <div class="col-md-6">
-                                <div class="detail-row">
-                                    <span class="detail-label">Name:</span>
-                                    <span class="detail-value" id="viewName"></span>
-                                </div>
-                                <div class="detail-row">
-                                    <span class="detail-label">Date of Birth:</span>
-                                    <span class="detail-value" id="viewDob"></span>
-                                </div>
-                                <div class="detail-row">
-                                    <span class="detail-label">Age:</span>
-                                    <span class="detail-value" id="viewAge"></span>
-                                </div>
-                                <div class="detail-row">
-                                    <span class="detail-label">Email:</span>
-                                    <span class="detail-value" id="viewEmail"></span>
-                                </div>
-                            </div>
-                            <div class="col-md-6">
-                                <div class="detail-row">
-                                    <span class="detail-label">Contact:</span>
-                                    <span class="detail-value" id="viewContact"></span>
-                                </div>
-                                <div class="detail-row">
-                                    <span class="detail-label">Education:</span>
-                                    <span class="detail-value" id="viewEducation"></span>
-                                </div>
-                                <div class="detail-row">
-                                    <span class="detail-label">Skills:</span>
-                                    <span class="detail-value" id="viewSkills"></span>
-                                </div>
-                                <div class="detail-row">
-                                    <span class="detail-label">Status:</span>
-                                    <span class="detail-value" id="viewStatus"></span>
-                                </div>
-                            </div>
-                        </div>
-                        <div class="row mt-2">
-                            <div class="col-md-12">
-                                <div class="detail-row">
-                                    <span class="detail-label">Preferences:</span>
-                                    <span class="detail-value" id="viewPreferences"></span>
-                                </div>
-                                <div class="detail-row">
-                                    <span class="detail-label">Address:</span>
-                                    <span class="detail-value" id="viewAddress"></span>
-                                </div>
-                            </div>
-                        </div>
-                    </div>
-
-                    <div class="mt-4">
-                        <h6 class="mb-3">Remarks History</h6>
-                        <div class="remarks-content" id="viewRemarksContent"></div>
-                    </div>
+                    <p class="mb-2">For <b id="rName"></b> (<span id="rContact"></span>), to set a new password for their talent pool account.</p>
+                    <div class="input-group mb-2"><input class="form-control" id="rLink" readonly><button class="btn btn-outline-secondary" type="button" id="rCopy"><i class="bi bi-clipboard"></i> Copy</button></div>
+                    <div class="js-sub">Works once, for <span id="rMin"></span> minutes. Making a new link cancels older ones.</div>
                 </div>
-                <div class="modal-footer">
-                    <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Close</button>
-                    <button type="button" class="btn btn-primary" onclick="addNewRemark()">
-                        <i class="bi bi-plus-circle"></i> Add New Remark
-                    </button>
-                </div>
+                <div class="modal-footer"><button type="button" class="btn btn-light" data-bs-dismiss="modal">Close</button><a class="btn btn-success" id="rWa" target="_blank" rel="noopener"><i class="bi bi-whatsapp"></i> Send on WhatsApp</a></div>
             </div>
         </div>
     </div>
 
-    <!-- Edit Modal -->
-    <div class="modal fade" id="editModal" tabindex="-1" aria-labelledby="editModalLabel" aria-hidden="true">
-        <div class="modal-dialog modal-lg">
+    <!-- guide -->
+    <div class="modal fade" id="guideModal" tabindex="-1" aria-hidden="true">
+        <div class="modal-dialog modal-dialog-centered modal-dialog-scrollable">
             <div class="modal-content">
-                <div class="modal-header">
-                    <h5 class="modal-title" id="editModalLabel">Edit Job Seeker Details</h5>
-                    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                <div class="modal-header"><h5 class="modal-title"><i class="bi bi-funnel"></i> How the filters work</h5><button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button></div>
+                <div class="modal-body small" id="jsGuide">
+                    <p><b>Status</b>: Active (default) are still looking for work; Inactive are placed or no longer looking; All shows both.</p>
+                    <p><b>Education</b>: pick a level, then how to match it:</p>
+                    <ul>
+                        <li><b>Exactly this</b>: only that level (Graduate shows Graduates only).</li>
+                        <li><b>This and above</b>: that level or higher (12th Pass shows 12th, ITI, Diploma, Graduate, PG).</li>
+                        <li><b>Between this and…</b>: a band; choose the upper level too (10th to Graduate).</li>
+                    </ul>
+                    <p><b>Search</b> looks at name, phone, email, skills and preferences, within the status and education you chose. To find anyone, choose <b>All</b> and no education.</p>
+                    <ul>
+                        <li>The filters are kept in the page address, so copying the address shares the same view.</li>
+                        <li><b>Export</b> downloads everyone who matches the filters, not just the rows on screen.</li>
+                        <li>People who signed up online themselves show “talent pool” as who added them.</li>
+                    </ul>
                 </div>
-                <form method="POST" action="" id="editForm" onsubmit="handleEditSubmit(event)">
-                    <div class="modal-body">
-                        <input type="hidden" name="action" value="update_job_seeker">
-                        <input type="hidden" name="id" id="editJobSeekerId">
-
-                        <div class="row">
-                            <div class="col-md-6 mb-3">
-                                <label for="editName" class="form-label">Name <span class="text-danger">*</span></label>
-                                <input type="text" class="form-control" id="editName" name="name" required>
-                            </div>
-
-                            <div class="col-md-3 mb-3">
-                                <label for="editDob" class="form-label">Date of Birth <span class="text-danger">*</span></label>
-                                <input type="date" class="form-control" id="editDob" name="dob" required onchange="calculateEditAge()">
-                                <small class="form-text text-muted">Age: <span id="editCalculatedAge">--</span> years</small>
-                                <div class="invalid-feedback" id="editDobError"></div>
-                            </div>
-
-                            <div class="col-md-3 mb-3">
-                                <label for="editEmail" class="form-label">Email</label>
-                                <input type="email" class="form-control" id="editEmail" name="email">
-                            </div>
-                        </div>
-
-                        <div class="row">
-                            <div class="col-md-6 mb-3">
-                                <label for="editContact" class="form-label">Contact <span class="text-danger">*</span></label>
-                                <input type="tel" class="form-control" id="editContact" name="contact" pattern="[0-9]{10}" required>
-                                <div class="invalid-feedback">Please enter a valid 10-digit contact number</div>
-                            </div>
-
-                            <div class="col-md-6 mb-3">
-                                <label for="editEducation" class="form-label">Education <span class="text-danger">*</span></label>
-                                <select class="form-select" id="editEducation" name="education" required>
-                                    <option value="" selected disabled>Select qualification</option>
-                                </select>
-                            </div>
-                        </div>
-
-                        <div class="row">
-                            <div class="col-md-6 mb-3">
-                                <label for="editSkills" class="form-label">Skills/Experience</label>
-                                <input type="text" class="form-control" id="editSkills" name="skills" placeholder="e.g., Computer skills, driving, etc.">
-                            </div>
-
-                            <div class="col-md-6 mb-3">
-                                <label for="editPreferences" class="form-label">Job Preferences</label>
-                                <input type="text" class="form-control" id="editPreferences" name="preferences" placeholder="e.g., Full-time, part-time, specific industry">
-                            </div>
-                        </div>
-                        <div class="mb-3">
-                            <label for="editAddress" class="form-label">Address</label>
-                            <textarea class="form-control" id="editAddress" name="address" rows="3" placeholder="Enter full address"></textarea>
-                        </div>
-                    </div>
-                    <div class="modal-footer">
-                        <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Close</button>
-                        <button type="submit" class="btn btn-primary" id="editSubmitBtn">
-                            <span class="submit-text">Save Changes</span>
-                            <span class="loading-spinner" style="display: none;">
-                                <span class="spinner-border spinner-border-sm" role="status" aria-hidden="true"></span>
-                                Saving...
-                            </span>
-                        </button>
-                    </div>
-                </form>
+                <div class="modal-footer"><button type="button" class="btn btn-primary" data-bs-dismiss="modal">Got it</button></div>
             </div>
         </div>
     </div>
 
-    <!-- New Application Modal -->
-    <div class="modal fade" id="newApplicationModal" tabindex="-1" aria-labelledby="newApplicationModalLabel" aria-hidden="true">
-        <div class="modal-dialog modal-lg">
-            <div class="modal-content">
-                <div class="modal-header">
-                    <h5 class="modal-title" id="newApplicationModalLabel">Add New Job Seeker</h5>
-                    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
-                </div>
-                <form method="POST" action="" id="newApplicationForm" onsubmit="handleNewApplicationSubmit(event)">
-                    <div class="modal-body">
-                        <input type="hidden" name="action" value="add_job_seeker">
-
-                        <div class="row">
-                            <div class="col-md-6 mb-3">
-                                <label for="newName" class="form-label">Name <span class="text-danger">*</span></label>
-                                <input type="text" class="form-control" id="newName" name="name" required>
-                            </div>
-
-                            <div class="col-md-3 mb-3">
-                                <label for="newDob" class="form-label">Date of Birth <span class="text-danger">*</span></label>
-                                <input type="date" class="form-control" id="newDob" name="dob" required onchange="calculateNewAge()">
-                                <small class="form-text text-muted">Age: <span id="newCalculatedAge">--</span> years</small>
-                                <div class="invalid-feedback" id="newDobError"></div>
-                            </div>
-
-                            <div class="col-md-3 mb-3">
-                                <label for="newEmail" class="form-label">Email</label>
-                                <input type="email" class="form-control" id="newEmail" name="email">
-                            </div>
-                        </div>
-
-                        <div class="row">
-                            <div class="col-md-6 mb-3">
-                                <label for="newContact" class="form-label">Contact <span class="text-danger">*</span></label>
-                                <input type="tel" class="form-control" id="newContact" name="contact" pattern="[0-9]{10}" required>
-                                <div class="invalid-feedback">Please enter a valid 10-digit contact number</div>
-                            </div>
-
-                            <div class="col-md-6 mb-3">
-                                <label for="newEducation" class="form-label">Education <span class="text-danger">*</span></label>
-                                <select class="form-select" id="newEducation" name="education" required>
-                                    <option value="" selected disabled>Select qualification</option>
-                                </select>
-                            </div>
-                        </div>
-
-                        <div class="row">
-                            <div class="col-md-6 mb-3">
-                                <label for="newSkills" class="form-label">Skills/Experience</label>
-                                <input type="text" class="form-control" id="newSkills" name="skills" placeholder="e.g., Computer skills, driving, etc.">
-                            </div>
-
-                            <div class="col-md-6 mb-3">
-                                <label for="newPreferences" class="form-label">Job Preferences</label>
-                                <input type="text" class="form-control" id="newPreferences" name="preferences" placeholder="e.g., Full-time, part-time, specific industry">
-                            </div>
-                        </div>
-
-                        <div class="mb-3">
-                            <label for="newAddress" class="form-label">Address</label>
-                            <textarea class="form-control" id="newAddress" name="address" rows="3" placeholder="Enter full address"></textarea>
-                        </div>
-                    </div>
-                    <div class="modal-footer">
-                        <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Close</button>
-                        <button type="submit" class="btn btn-primary" id="newApplicationSubmitBtn">
-                            <span class="submit-text">Add Job Seeker</span>
-                            <span class="loading-spinner" style="display: none;">
-                                <span class="spinner-border spinner-border-sm" role="status" aria-hidden="true"></span>
-                                Adding...
-                            </span>
-                        </button>
-                    </div>
-                </form>
-            </div>
-        </div>
-    </div>
-
-    <!-- ===== Filter User Guide Modal ===== -->
-    <div class="modal fade" id="filterGuideModal" tabindex="-1" aria-labelledby="filterGuideModalLabel" aria-hidden="true">
-        <div class="modal-dialog modal-lg modal-dialog-scrollable">
-            <div class="modal-content">
-                <div class="modal-header bg-info text-white">
-                    <h5 class="modal-title" id="filterGuideModalLabel">
-                        <i class="bi bi-funnel"></i> How to Use the Job Seeker Filters
-                    </h5>
-                    <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal" aria-label="Close"></button>
-                </div>
-                <div class="modal-body">
-                    <div class="alert alert-light border">
-                        <strong>Quick idea:</strong> Filters narrow down the list of job seekers.
-                        Use <em>Status</em> to pick active/inactive, <em>Education</em> to match a
-                        qualification level, and <em>Search</em> to find someone by name, phone,
-                        skills, or email.
-                    </div>
-
-                    <div class="accordion" id="filterGuideAccordion">
-                        <div class="accordion-item">
-                            <h2 class="accordion-header">
-                                <button class="accordion-button" type="button" data-bs-toggle="collapse" data-bs-target="#guideStatus">
-                                    <i class="bi bi-toggle-on me-2"></i> Status Filter
-                                </button>
-                            </h2>
-                            <div id="guideStatus" class="accordion-collapse collapse show" data-bs-parent="#filterGuideAccordion">
-                                <div class="accordion-body">
-                                    <ul class="mb-0">
-                                        <li><strong>Active</strong> &ndash; job seekers currently available (default).</li>
-                                        <li><strong>Inactive</strong> &ndash; job seekers you've marked unavailable.</li>
-                                        <li><strong>All</strong> &ndash; both active and inactive.</li>
-                                    </ul>
-                                </div>
-                            </div>
-                        </div>
-
-                        <div class="accordion-item">
-                            <h2 class="accordion-header">
-                                <button class="accordion-button collapsed" type="button" data-bs-toggle="collapse" data-bs-target="#guideEducation">
-                                    <i class="bi bi-mortarboard me-2"></i> Education Match Modes
-                                </button>
-                            </h2>
-                            <div id="guideEducation" class="accordion-collapse collapse" data-bs-parent="#filterGuideAccordion">
-                                <div class="accordion-body">
-                                    <p>The <strong>Education</strong> dropdown works together with the
-                                        <strong>Education Match</strong> dropdown. Three modes are available:
-                                    </p>
-                                    <table class="table table-sm table-bordered">
-                                        <thead class="table-light">
-                                            <tr>
-                                                <th style="width:30%">Mode</th>
-                                                <th>What it returns</th>
-                                            </tr>
-                                        </thead>
-                                        <tbody>
-                                            <tr>
-                                                <td><span class="badge bg-secondary">Exact</span></td>
-                                                <td>Only candidates with <em>exactly</em> that qualification.
-                                                    <br><small class="text-muted">Example: Graduate → Graduate only. Post-Graduate is excluded.</small>
-                                                </td>
-                                            </tr>
-                                            <tr>
-                                                <td><span class="badge bg-success">This and above</span></td>
-                                                <td>Candidates with that qualification <em>or higher</em>.
-                                                    <br><small class="text-muted">Example: 12th Pass → 12th, ITI, Diploma, Graduate, PG.</small>
-                                                </td>
-                                            </tr>
-                                            <tr>
-                                                <td><span class="badge bg-primary">Between</span></td>
-                                                <td>Candidates within a band. Pick the lower bound in <strong>Education</strong>
-                                                    and the upper bound in <strong>And Up To</strong>.
-                                                    <br><small class="text-muted">Example: 10th → Graduate returns 10th, 12th, ITI, Diploma, Graduate.</small>
-                                                </td>
-                                            </tr>
-                                        </tbody>
-                                    </table>
-                                    <div class="alert alert-warning mb-0">
-                                        <i class="bi bi-exclamation-triangle"></i>
-                                        If you select <strong>Between</strong> but forget the <strong>And Up To</strong>
-                                        value, it falls back to <strong>Exact</strong>. Always pick both ends.
-                                    </div>
-                                </div>
-                            </div>
-                        </div>
-
-                        <div class="accordion-item">
-                            <h2 class="accordion-header">
-                                <button class="accordion-button collapsed" type="button" data-bs-toggle="collapse" data-bs-target="#guideSearch">
-                                    <i class="bi bi-search me-2"></i> Search Mode vs Filter Mode
-                                </button>
-                            </h2>
-                            <div id="guideSearch" class="accordion-collapse collapse" data-bs-parent="#filterGuideAccordion">
-                                <div class="accordion-body">
-                                    <table class="table table-sm table-bordered mb-0">
-                                        <thead class="table-light">
-                                            <tr>
-                                                <th>Mode</th>
-                                                <th>Behaviour</th>
-                                            </tr>
-                                        </thead>
-                                        <tbody>
-                                            <tr>
-                                                <td><strong>Filter Mode</strong> (default)</td>
-                                                <td>Status and Education filters apply. The Search box narrows results <em>within</em> those filters.</td>
-                                            </tr>
-                                            <tr>
-                                                <td><strong>Search Mode</strong> (checkbox on)</td>
-                                                <td>Status and Education are disabled. Search runs across <em>all</em> records regardless of status or education.</td>
-                                            </tr>
-                                        </tbody>
-                                    </table>
-                                </div>
-                            </div>
-                        </div>
-
-                        <div class="accordion-item">
-                            <h2 class="accordion-header">
-                                <button class="accordion-button collapsed" type="button" data-bs-toggle="collapse" data-bs-target="#guideExamples">
-                                    <i class="bi bi-lightbulb me-2"></i> Worked Examples
-                                </button>
-                            </h2>
-                            <div id="guideExamples" class="accordion-collapse collapse" data-bs-parent="#filterGuideAccordion">
-                                <div class="accordion-body">
-                                    <p class="mb-2"><strong>Graduates only (data-entry role)</strong></p>
-                                    <ol class="small mb-3">
-                                        <li>Status = Active</li>
-                                        <li>Education = Graduate, Match = Exact</li>
-                                        <li>Click <em>Apply Filters</em></li>
-                                    </ol>
-                                    <p class="mb-2"><strong>12th or higher (field role)</strong></p>
-                                    <ol class="small mb-3">
-                                        <li>Status = Active</li>
-                                        <li>Education = 12th Pass, Match = This and above</li>
-                                        <li>Click <em>Apply Filters</em></li>
-                                    </ol>
-                                    <p class="mb-2"><strong>Between 10th and Graduate (helper role)</strong></p>
-                                    <ol class="small mb-3">
-                                        <li>Status = Active</li>
-                                        <li>Education = 10th Pass, Match = Between, And Up To = Graduate</li>
-                                        <li>Click <em>Apply Filters</em></li>
-                                    </ol>
-                                    <p class="mb-2"><strong>Find one person by phone</strong></p>
-                                    <ol class="small mb-0">
-                                        <li>Tick <em>Enable Search Mode</em></li>
-                                        <li>Type the number in Search</li>
-                                        <li>Click <em>Search</em></li>
-                                    </ol>
-                                </div>
-                            </div>
-                        </div>
-
-                        <div class="accordion-item">
-                            <h2 class="accordion-header">
-                                <button class="accordion-button collapsed" type="button" data-bs-toggle="collapse" data-bs-target="#guideTips">
-                                    <i class="bi bi-info-circle me-2"></i> Things That Might Confuse You
-                                </button>
-                            </h2>
-                            <div id="guideTips" class="accordion-collapse collapse" data-bs-parent="#filterGuideAccordion">
-                                <div class="accordion-body">
-                                    <ul class="mb-0 small">
-                                        <li>Filters are stored in the page URL &ndash; copying the URL shares the same filtered view.</li>
-                                        <li>Changing <strong>Records Per Load</strong> reloads the list from the top; it doesn't just resize the view.</li>
-                                        <li><strong>Load More</strong> fetches the next page of the <em>same</em> filtered result, not new records.</li>
-                                        <li><strong>Export to Excel</strong> uses the current filter values, not the on-screen paged view.</li>
-                                        <li>Talent-pool registrations appear here like normal records; you can spot them in SQL via <code>created_by = 'talent_pool'</code>.</li>
-                                    </ul>
-                                </div>
-                            </div>
-                        </div>
-                    </div>
-                </div>
-                <div class="modal-footer">
-                    <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Got it</button>
-                </div>
-            </div>
-        </div>
-    </div>
-    <!-- Reset Link Modal -->
-    <div class="modal fade" id="resetLinkModal" tabindex="-1" aria-labelledby="resetLinkModalLabel" aria-hidden="true">
-        <div class="modal-dialog">
-            <div class="modal-content">
-                <div class="modal-header">
-                    <h5 class="modal-title" id="resetLinkModalLabel"><i class="bi bi-key"></i> Password Reset Link</h5>
-                    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
-                </div>
-                <div class="modal-body">
-                    <p class="mb-2">Reset link for <strong id="resetLinkName"></strong>
-                        (<span id="resetLinkContact"></span>)</p>
-                    <div class="input-group mb-2">
-                        <input type="text" class="form-control" id="resetLinkInput" readonly>
-                        <button class="btn btn-outline-secondary" type="button" id="copyResetLinkBtn" onclick="copyResetLink()">
-                            <i class="bi bi-clipboard"></i> Copy
-                        </button>
-                    </div>
-                    <small class="text-muted">Valid for <span id="resetLinkValidity"></span> minutes and works once.
-                        Generating a new link cancels older ones.</small>
-                </div>
-                <div class="modal-footer">
-                    <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Close</button>
-                    <a href="#" target="_blank" rel="noopener" class="btn btn-success" id="resetLinkWhatsapp">
-                        <i class="bi bi-whatsapp"></i> Send via WhatsApp
-                    </a>
-                </div>
-            </div>
-        </div>
-    </div>
-    <!-- ===== /Filter User Guide Modal ===== -->
-
-    <!-- JavaScript Libraries -->
-    <script src="https://code.jquery.com/jquery-3.7.1.min.js"></script>
-    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.2.3/dist/js/bootstrap.bundle.min.js"></script>
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/select2/4.0.13/js/select2.min.js"></script>
+    <a href="#" class="back-to-top d-flex align-items-center justify-content-center"><i class="bi bi-arrow-up-short"></i></a>
+    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.2.3/dist/js/bootstrap.bundle.min.js" integrity="sha384-kenU1KFdBIe4zVF0s0G1M5b4hcpxyD9F7jL+jjXkk+Q2h455rYXK/7HAuoJl+0I4" crossorigin="anonymous"></script>
     <script src="../assets_new/js/main.js"></script>
-
     <script>
-        const API_BASE = window.location.hostname === 'localhost' ?
-            'http://localhost:8082/job-api/' :
-            'https://login.rssi.in/job-api/';
+        (() => {
+            const $ = id => document.getElementById(id);
+            const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+            const ageOf = d => { if (!d) return null; const b = new Date(d), t = new Date(); if (isNaN(b)) return null; let a = t.getFullYear() - b.getFullYear(); const m = t.getMonth() - b.getMonth(); if (m < 0 || (m === 0 && t.getDate() < b.getDate())) a--; return a; };
+            const fmtD = d => d ? new Date(String(d).replace(' ', 'T')).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }) : '';
+            const post = data => fetch('job_seekers.php', { method: 'POST', body: data instanceof FormData ? data : new URLSearchParams(data) }).then(r => r.json());
+            const toast = (msg, ok = true) => { $('jsToast').innerHTML = `<div class="alert alert-${ok ? 'success' : 'danger'} alert-dismissible fade show py-2"><i class="bi ${ok ? 'bi-check2-circle' : 'bi-exclamation-triangle'}"></i> ${esc(msg)}<button type="button" class="btn-close py-2" data-bs-dismiss="alert"></button></div>`; };
 
-        let offset = 0;
-        let isLastBatch = false;
-        let currentFilters = {
-            status_filter: 'active',
-            education_filter: '',
-            education_mode: 'exact',
-            education_end: '',
-            search_term: ''
-        };
-        let totalFilteredRecords = 0;
-        let currentOffset = 0;
-        let currentLimit = 20;
-
-        // ------------------------------------------------------------
-        // Toggle helper — owns the "And Up To" visibility logic.
-        // Defined at top level so both the ready() block and the
-        // standalone change handler can call it.
-        // ------------------------------------------------------------
-        function toggleRangeEndVisibility() {
-            const mode = $('#educationMode').val();
-            if (mode === 'range') {
-                $('#rangeEndWrapper').css('display', 'inline-block');
-            } else {
-                $('#rangeEndWrapper').css('display', 'none');
-                $('#educationEnd').val('');
-            }
-        }
-
-        $(document).ready(function() {
-            const toggleSearch = $('#toggleSearchMode');
-            const statusField = $('#status');
-            const educationField = $('#education');
-            const searchField = $('#search');
-            const applyFiltersBtn = $('#applyFilters');
-
-            // ------------------------------------------------------------
-            // Search Mode toggle — disables/hides education filters when on
-            // ------------------------------------------------------------
-            function toggleSearchMode() {
-                const on = toggleSearch.is(':checked');
-
-                statusField.prop('disabled', on);
-                educationField.prop('disabled', on);
-                $('#educationMode').prop('disabled', on);
-                $('#educationEnd').prop('disabled', on);
-                searchField.prop('disabled', !on);
-
-                applyFiltersBtn.text(on ? 'Search' : 'Apply Filters');
-
-                if (on) {
-                    // Search mode enabled — clear and hide education filters
-                    currentFilters.status_filter = 'all';
-                    currentFilters.education_filter = '';
-                    currentFilters.education_mode = 'exact';
-                    currentFilters.education_end = '';
-                    statusField.val('all');
-                    educationField.val('');
-                    $('#educationMode').val('exact');
-                    $('#educationEnd').val('');
-                    $('#rangeEndWrapper').hide();
-                } else {
-                    // Filter mode — reset to active only and clear search
-                    statusField.val('active');
-                    currentFilters.status_filter = 'active';
-                    currentFilters.education_filter = '';
-                    currentFilters.search_term = '';
-                    educationField.val('');
-                    searchField.val('');
-                    // Respect whatever Match mode is selected
-                    toggleRangeEndVisibility();
-                }
-
-                updateURLParameters();
-            }
-
-            // Bootstrap the page:
-            // 1) Load dropdown options (also restores from URL)
-            // 2) Read URL params into currentFilters
-            // 3) Sync "And Up To" visibility to the restored mode
-            // 4) Fetch first page
-            loadEducationFilterDropdown();
-            readURLParameters();
-            toggleRangeEndVisibility();
-            fetchRecords();
-
-            // Checkbox change → toggle mode + re-fetch
-            toggleSearch.change(function() {
-                toggleSearchMode();
-                applyFilters();
-            });
-
-            // Enter key inside Search field → apply filters
-            searchField.keypress(function(event) {
-                if (event.which === 13) {
-                    event.preventDefault();
-                    applyFilters();
-                }
-            });
-
-            // Form submit → apply filters (covers Enter in any field)
-            $('#filterForm').on('submit', function(event) {
-                event.preventDefault();
-                applyFilters();
-                return false;
-            });
-
-            // Load more
-            $("#loadMoreBtn").click(() => {
-                fetchRecords();
-            });
-
-            // Apply filters button
-            $("#applyFilters").click(applyFilters);
-
-            // Records per load change
-            $("#recordsPerLoad").change(() => {
-                fetchRecords(true);
-            });
-
-            // Initialize dropdowns
-            var dropdownElementList = [].slice.call(document.querySelectorAll('.dropdown-toggle'));
-            dropdownElementList.map(function(dropdownToggleEl) {
-                return new bootstrap.Dropdown(dropdownToggleEl);
-            });
-
-            // Load education levels when "New Application" modal opens
-            const newApplicationModal = document.getElementById('newApplicationModal');
-            newApplicationModal.addEventListener('shown.bs.modal', function() {
-                loadEducationDropdown('newEducation');
-            });
-        });
-
-        // Standalone change handler for Match mode — routes through helper
-        $('#educationMode').on('change', function() {
-            toggleRangeEndVisibility();
-        });
-
-        // Back/forward navigation — re-read URL and re-fetch
-        window.addEventListener('popstate', function() {
-            readURLParameters();
-            toggleRangeEndVisibility();
-            applyFilters();
-        });
-
-        // ------------------------------------------------------------
-        // Data fetching
-        // ------------------------------------------------------------
-        const fetchRecords = async (reset = false) => {
-            if (reset) {
-                offset = 0;
-                currentOffset = 0;
-                isLastBatch = false;
-                $('#data-tbody').empty();
-                $('#loadMoreBtn').show();
-            }
-
-            if (isLastBatch && !reset) return;
-
-            const limit = parseInt($('#recordsPerLoad').val());
-            currentLimit = limit;
-            $('#loadingIndicator').show();
-            $('#loadMoreBtn').prop('disabled', true);
-
-            try {
-                const response = await $.post("", {
-                    formType: 'ajax_fetch',
-                    offset: offset,
-                    limit: limit,
-                    status_filter: currentFilters.status_filter,
-                    education_filter: currentFilters.education_filter,
-                    education_mode: currentFilters.education_mode || 'exact',
-                    education_end: currentFilters.education_end || '',
-                    search_term: currentFilters.search_term,
-                    search_mode: $('#toggleSearchMode').is(':checked')
-                });
-
-                const data = JSON.parse(response);
-
-                if (data.success) {
-                    const tbody = $("#data-tbody");
-                    const records = data.records;
-
-                    totalFilteredRecords = data.totalFiltered || 0;
-                    currentOffset = data.currentOffset || 0;
-
-                    if (records.length > 0) {
-                        records.forEach((record) => {
-                            const hasRemarks = record.remarks && record.remarks.trim() !== '';
-                            const rowClass = hasRemarks ? 'has-remarks' : '';
-
-                            let age = '--';
-                            if (record.dob) {
-                                const dob = new Date(record.dob);
-                                const today = new Date();
-                                age = today.getFullYear() - dob.getFullYear();
-                                const monthDiff = today.getMonth() - dob.getMonth();
-                                if (monthDiff < 0 || (monthDiff === 0 && today.getDate() < dob.getDate())) {
-                                    age--;
-                                }
-                            }
-
-                            const row = `
-                            <tr data-job-seeker-id="${record.id}" 
-                                data-name="${escapeHtml(record.name)}"
-                                data-dob="${escapeHtml(record.dob || '')}" 
-                                data-email="${escapeHtml(record.email || '')}"
-                                data-contact="${escapeHtml(record.contact)}" 
-                                data-education="${escapeHtml(record.education)}" 
-                                data-education-name="${escapeHtml(record.education_name || '')}"
-                                data-skills="${escapeHtml(record.skills || '')}" 
-                                data-preferences="${escapeHtml(record.preferences || '')}"
-                                data-parent-name="${escapeHtml(record.parent_name || '')}"
-                                data-address="${escapeHtml(record.address || record.address1 || '')}"
-                                data-surveyor-id="${escapeHtml(record.surveyor_id || record.created_by)}"
-                                data-remarks="${escapeHtml(record.remarks || '')}"
-                                data-created-at="${escapeHtml(record.created_at || '')}"
-                                data-updated-at="${escapeHtml(record.updated_at || '')}"
-                                class="${rowClass}">
-                                <td>${escapeHtml(record.id)}</td>
-                                <td>${escapeHtml(record.name)}</td>
-                                <td>${age}</td>
-                                <td>${escapeHtml(record.email || 'N/A')}</td>
-                                <td>${escapeHtml(record.contact)}</td>
-                                <td>${escapeHtml(record.education_name || 'N/A')}</td>
-                                <td>${escapeHtml(record.skills || 'N/A')}</td>
-                                <td>${escapeHtml(record.preferences || 'N/A')}</td>
-                                <td>${escapeHtml(record.address || record.address1 || 'N/A')}</td>
-                                <td>${escapeHtml(record.surveyor_id || record.created_by)}</td>
-                                <td>${escapeHtml(record.status)}</td>
-                                <td>
-                                    <div class="dropdown">
-                                        <button class="btn btn-sm btn-link text-secondary dropdown-toggle" type="button" data-bs-toggle="dropdown" aria-expanded="false" style="padding: 0.15rem 0.5rem;">
-                                            <i class="bi bi-three-dots-vertical"></i>
-                                        </button>
-                                        <ul class="dropdown-menu action-dropdown">
-                                            ${hasRemarks ? 
-                                                `<li><a class="dropdown-item" href="#" data-bs-toggle="modal" data-bs-target="#viewRemarksModal" onclick="loadRemarksData(${record.id})"><i class="bi bi-eye me-2"></i>View Remarks</a></li>` : 
-                                                ''}
-                                            <li><a class="dropdown-item" href="#" onclick="updateStatus(${record.id}, '${record.status === 'Active' ? 'Inactive' : 'Active'}')">
-                                                <i class="bi ${record.status === 'Active' ? 'bi-pause-fill' : 'bi-play-fill'} me-2"></i>
-                                                ${record.status === 'Active' ? 'Mark Inactive' : 'Mark Active'}
-                                            </a></li>
-                                            <li><a class="dropdown-item" href="#" data-bs-toggle="modal" data-bs-target="#editModal" onclick="loadJobSeekerDataDirect(${record.id})">
-                                                <i class="bi bi-pencil me-2"></i>Edit Data
-                                            </a></li>
-                                            <li><a class="dropdown-item" href="#" data-bs-toggle="modal" data-bs-target="#addRemarkModal" onclick="setJobSeekerId(${record.id})">
-                                                <i class="bi bi-chat-left-text me-2"></i>Add Remark
-                                            </a></li>
-                                            <li><a class="dropdown-item" href="#" onclick="generateResetLink(${record.id}); return false;">
-    <i class="bi bi-key me-2"></i>Generate Reset Link
-</a></li>
-                                        </ul>
-                                    </div>
-                                </td>
-                            </tr>
-                        `;
-                            tbody.append(row);
-                        });
-
-                        offset += records.length;
-                        currentOffset = offset;
-                        isLastBatch = data.isLastBatch;
-
-                        if (isLastBatch) {
-                            $('#loadMoreBtn').hide();
-                        }
-
-                        updateRecordsInfo();
-                    } else if (reset) {
-                        tbody.html('<tr><td colspan="13" class="text-center">No records found</td></tr>');
-                        $('#loadMoreBtn').hide();
-                        updateRecordsInfo();
-                    }
-                } else {
-                    alert(data.message || "Failed to load records.");
-                }
-            } catch (error) {
-                console.error("Error fetching records:", error);
-                alert("Error loading records. Please try again.");
-            } finally {
-                $('#loadingIndicator').hide();
-                $('#loadMoreBtn').prop('disabled', false);
-            }
-        };
-
-        function escapeHtml(text) {
-            const map = {
-                '&': '&amp;',
-                '<': '&lt;',
-                '>': '&gt;',
-                '"': '&quot;',
-                "'": '&#039;'
+            /* ---------- filters (kept in the address; old links with search_mode still work) */
+            const f = { status: 'active', education: '', mode: 'exact', end: '', search: '' };
+            const u = new URLSearchParams(location.search);
+            if (u.get('search_mode') === '1') { f.status = 'all'; f.search = u.get('search') || ''; }
+            else { f.status = ['active', 'inactive', 'all'].includes(u.get('status')) ? u.get('status') : 'active'; f.education = u.get('education') || ''; f.mode = u.get('education_mode') || 'exact'; f.end = u.get('education_end') || ''; f.search = u.get('search') || ''; }
+            const syncUi = () => {
+                document.querySelectorAll('#fStatus button').forEach(b => b.classList.toggle('on', b.dataset.v === f.status));
+                $('fEdu').value = f.education; $('fMode').value = f.mode; $('fEnd').value = f.end; $('fSearch').value = f.search;
+                $('fMode').hidden = !f.education; $('fEnd').hidden = !(f.education && f.mode === 'range');
             };
-            return text ? String(text).replace(/[&<>"']/g, m => map[m]) : '';
-        }
-
-        function updateRecordsInfo() {
-            const showingCount = Math.min(currentOffset, totalFilteredRecords);
-            const totalCount = totalFilteredRecords;
-
-            let infoText = '';
-            if (totalCount === 0) {
-                infoText = '0 of 0 records showing';
-            } else {
-                infoText = `<strong>${showingCount}</strong> of <strong>${totalCount}</strong> records showing`;
-
-                if (showingCount < totalCount && !isLastBatch) {
-                    infoText += ` <span class="text-muted">(${totalCount - showingCount} more available)</span>`;
-                } else if (isLastBatch) {
-                    infoText += ' <span class="text-success">(all records loaded)</span>';
-                }
-            }
-
-            $('#recordsInfo').html(infoText);
-        }
-
-        // ------------------------------------------------------------
-        // Filters
-        // ------------------------------------------------------------
-        function applyFilters() {
-            const mode = $('#educationMode').val();
-
-            // Guard: Between needs an upper bound
-            if (mode === 'range' && !$('#educationEnd').val()) {
-                alert('Please select the "And Up To" education level, or switch Match mode away from "Between".');
-                $('#educationEnd').focus();
-                return;
-            }
-
-            currentFilters = {
-                status_filter: $('#status').val(),
-                education_filter: $('#education').val(),
-                education_mode: mode,
-                education_end: $('#educationEnd').val() || '',
-                search_term: $('#search').val()
+            const syncUrl = () => {
+                const q = new URLSearchParams();
+                if (f.status !== 'active') q.set('status', f.status);
+                if (f.education) { q.set('education', f.education); if (f.mode !== 'exact') q.set('education_mode', f.mode); if (f.mode === 'range' && f.end) q.set('education_end', f.end); }
+                if (f.search) q.set('search', f.search);
+                history.replaceState({}, '', 'job_seekers.php' + (q.toString() ? '?' + q : ''));
             };
+            $('fStatus').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; f.status = b.dataset.v; reload(); });
+            $('fEdu').addEventListener('change', () => { f.education = $('fEdu').value; reload(); });
+            $('fMode').addEventListener('change', () => { f.mode = $('fMode').value; if (f.mode !== 'range' || f.end) reload(); else syncUi(); });
+            $('fEnd').addEventListener('change', () => { f.end = $('fEnd').value; reload(); });
+            let tSearch;
+            $('fSearch').addEventListener('input', () => { clearTimeout(tSearch); tSearch = setTimeout(() => { f.search = $('fSearch').value.trim(); reload(); }, 350); });
+            $('perLoad').addEventListener('change', () => reload());
 
-            offset = 0;
-            currentOffset = 0;
-            totalFilteredRecords = 0;
-
-            updateURLParameters();
-            fetchRecords(true);
-        }
-
-        function updateURLParameters() {
-            const params = new URLSearchParams();
-            params.set('status', currentFilters.status_filter);
-            params.set('education', currentFilters.education_filter);
-            params.set('education_mode', currentFilters.education_mode || 'exact');
-            params.set('education_end', currentFilters.education_end || '');
-            params.set('search', currentFilters.search_term);
-            params.set('search_mode', $('#toggleSearchMode').is(':checked') ? '1' : '0');
-            window.history.pushState({}, '', window.location.pathname + '?' + params.toString());
-        }
-
-        function readURLParameters() {
-            const urlParams = new URLSearchParams(window.location.search);
-
-            // Status
-            if (urlParams.has('status')) {
-                $('#status').val(urlParams.get('status'));
-                currentFilters.status_filter = urlParams.get('status');
+            /* ---------- list */
+            let rows = [], offset = 0, total = 0, last = true, busy = false;
+            const byId = id => rows.find(r => String(r.id) === String(id));
+            function render() {
+                $('rows').innerHTML = rows.map(r => {
+                    const a = ageOf(r.dob), nRem = (r.remarks || '').trim() ? (r.remarks || '').trim().split('\n').length : 0;
+                    return `<tr data-id="${r.id}">
+                        <td><b>${esc(r.name)}</b>${nRem ? ` <span class="js-note" title="${nRem} remark${nRem === 1 ? '' : 's'}"><i class="bi bi-chat-left-text"></i>${nRem}</span>` : ''}<div class="js-sub">#${r.id}${a !== null ? ' · ' + a + ' yrs' : ''}</div></td>
+                        <td class="text-nowrap">${esc(r.contact)}<div class="js-sub">${esc(r.email || '')}</div></td>
+                        <td>${esc(r.education_name || '–')}</td>
+                        <td><div class="js-clip">${esc(r.skills || '–')}</div><div class="js-sub js-clip">${esc(r.preferences || '')}</div></td>
+                        <td class="text-nowrap">${esc(fmtD(r.created_at))}<div class="js-sub">${esc(r.created_by === 'talent_pool' && !r.surveyor_id ? 'talent pool' : (r.added_by_name || r.surveyor_id || r.created_by || ''))}${r.surveyor_id ? ' · survey' : ''}</div></td>
+                        <td><span class="rm-pill ${r.status === 'Active' ? 'ok' : 'muted'}">${esc(r.status || '–')}</span></td>
+                    </tr>`;
+                }).join('');
+                $('empty').hidden = rows.length > 0;
+                $('info').textContent = total ? `Showing ${rows.length} of ${total}` : 'No job seekers match';
+                $('moreBtn').hidden = last;
             }
-
-            // Education (lower bound)
-            if (urlParams.has('education')) {
-                $('#education').val(urlParams.get('education'));
-                currentFilters.education_filter = urlParams.get('education');
+            function load(reset) {
+                if (busy) return; busy = true;
+                if (reset) { rows = []; offset = 0; }
+                $('moreBtn').disabled = true; $('info').textContent = 'Loading…';
+                post({ formType: 'ajax_fetch', offset, limit: $('perLoad').value, status_filter: f.status, education_filter: f.education, education_mode: f.mode, education_end: f.end, search_term: f.search })
+                    .then(d => { if (!d.success) throw new Error(d.message); rows = rows.concat(d.records); offset = rows.length; total = d.totalFiltered; last = d.isLastBatch; render(); })
+                    .catch(e => { $('info').textContent = 'Could not load the list. ' + (e.message || ''); })
+                    .finally(() => { busy = false; $('moreBtn').disabled = false; });
             }
-
-            // Education match mode
-            if (urlParams.has('education_mode')) {
-                $('#educationMode').val(urlParams.get('education_mode'));
-                currentFilters.education_mode = urlParams.get('education_mode');
-            } else {
-                currentFilters.education_mode = 'exact';
-            }
-
-            // Education (upper bound)
-            if (urlParams.has('education_end')) {
-                $('#educationEnd').val(urlParams.get('education_end'));
-                currentFilters.education_end = urlParams.get('education_end');
-            } else {
-                currentFilters.education_end = '';
-            }
-
-            // Search term — only if search mode is on
-            const searchMode = urlParams.has('search_mode') ? urlParams.get('search_mode') === '1' : false;
-            if (urlParams.has('search') && searchMode) {
-                $('#search').val(urlParams.get('search'));
-                currentFilters.search_term = urlParams.get('search');
-            } else {
-                $('#search').val('');
-                currentFilters.search_term = '';
-            }
-
-            // Search mode checkbox
-            if (urlParams.has('search_mode')) {
-                $('#toggleSearchMode').prop('checked', searchMode);
-                if (searchMode) {
-                    $('#toggleSearchMode').trigger('change');
-                }
-            }
-        }
-
-        function loadEducationFilterDropdown() {
-            const educationFilter = document.getElementById('education');
-            const educationEnd = document.getElementById('educationEnd');
-
-            $.ajax({
-                url: API_BASE + 'get_education_levels.php',
-                type: 'GET',
-                dataType: 'json',
-                success: function(response) {
-                    if (response.success && response.data && response.data.length > 0) {
-                        let options = '<option value="">All Education</option>';
-                        let endOptions = '<option value="">Select</option>';
-                        response.data.forEach(education => {
-                            options += `<option value="${education.id}">${education.name}</option>`;
-                            endOptions += `<option value="${education.id}">${education.name}</option>`;
-                        });
-                        educationFilter.innerHTML = options;
-                        if (educationEnd) educationEnd.innerHTML = endOptions;
-
-                        // Restore selections from URL
-                        const urlParams = new URLSearchParams(window.location.search);
-                        if (urlParams.has('education')) {
-                            educationFilter.value = urlParams.get('education');
-                            currentFilters.education_filter = urlParams.get('education');
-                        }
-                        if (urlParams.has('education_end') && educationEnd) {
-                            educationEnd.value = urlParams.get('education_end');
-                            currentFilters.education_end = urlParams.get('education_end');
-                        }
-
-                        // Sync visibility to the (possibly restored) mode
-                        toggleRangeEndVisibility();
-                    }
-                },
-                error: function(xhr, status, error) {
-                    console.error('Failed to load education levels for filter:', error);
-                }
+            function reload() { syncUi(); syncUrl(); load(true); }
+            $('moreBtn').addEventListener('click', () => load(false));
+            $('exportBtn').addEventListener('click', () => {
+                const q = new URLSearchParams({ status: f.status, education: f.education, education_mode: f.mode, education_end: f.end, search: f.search });
+                location.href = 'export_job_seekers.php?' + q;
             });
-        }
 
-        function loadEducationDropdown(dropdownId, selectedValue = '') {
-            const dropdown = document.getElementById(dropdownId);
-            dropdown.innerHTML = '<option value="" selected disabled>Loading education levels...</option>';
-
-            $.ajax({
-                url: API_BASE + 'get_education_levels.php',
-                type: 'GET',
-                dataType: 'json',
-                success: function(response) {
-                    if (response.success && response.data && response.data.length > 0) {
-                        dropdown.innerHTML = '<option value="" selected disabled>Select qualification</option>';
-                        response.data.forEach(education => {
-                            const option = document.createElement('option');
-                            option.value = education.id;
-                            option.textContent = education.name;
-                            if (selectedValue == education.id) {
-                                option.selected = true;
-                            }
-                            dropdown.appendChild(option);
-                        });
-                    } else {
-                        dropdown.innerHTML = '<option value="" selected disabled>No education levels available</option>';
-                    }
-                },
-                error: function(xhr, status, error) {
-                    dropdown.innerHTML = '<option value="" selected disabled>Error loading education levels</option>';
-                    console.error('AJAX error:', error);
-                }
+            /* ---------- details panel */
+            const oc = new bootstrap.Offcanvas($('detail'));
+            let cur = null;
+            function showRemarks(text) {
+                const lines = String(text || '').split('\n').map(s => s.trim()).filter(Boolean).reverse();
+                $('dRemarks').innerHTML = lines.length ? lines.map(l => { const m = l.match(/^\[([^\]]+)\]\s*(.*)$/); return `<li><div class="t">${esc(m ? m[1] : '')}</div>${esc(m ? m[2] : l)}</li>`; }).join('')
+                    : '<li class="js-sub" style="list-style:none">No remarks yet.</li>';
+            }
+            function openDetail(id) {
+                cur = byId(id); if (!cur) return;
+                const a = ageOf(cur.dob);
+                $('dName').textContent = cur.name;
+                $('dSub').textContent = '#' + cur.id + ' · ' + (cur.status || '') + (cur.created_at ? ' · added ' + fmtD(cur.created_at) : '');
+                $('dStatus').innerHTML = cur.status === 'Active' ? '<i class="bi bi-pause-circle"></i> Mark inactive' : '<i class="bi bi-play-circle"></i> Mark active';
+                $('dCall').href = 'tel:' + cur.contact;
+                const row = (k, v) => v ? `<dt>${k}</dt><dd>${esc(v)}</dd>` : '';
+                $('dInfo').innerHTML = row('Date of birth', cur.dob ? fmtD(cur.dob) + (a !== null ? ' (' + a + ' years)' : '') : '') + row('Contact', cur.contact) + row('Email', cur.email)
+                    + row('Education', cur.education_name) + row('Skills', cur.skills) + row('Preferences', cur.preferences) + row('Address', cur.address || cur.address1)
+                    + row('Family', cur.parent_name ? cur.parent_name + ' (survey)' : '') + row('Added by', cur.created_by === 'talent_pool' && !cur.surveyor_id ? 'Talent pool sign-up' : (cur.added_by_name || cur.surveyor_id || cur.created_by))
+                    + row('Last change', cur.updated_at ? fmtD(cur.updated_at) : '');
+                showRemarks(cur.remarks); $('dRemark').value = '';
+                oc.show();
+            }
+            $('rows').addEventListener('click', e => { const tr = e.target.closest('tr[data-id]'); if (tr) openDetail(tr.dataset.id); });
+            $('dStatus').addEventListener('click', () => {
+                const to = cur.status === 'Active' ? 'Inactive' : 'Active';
+                post({ action: 'update_status', id: cur.id, status: to }).then(d => { toast(d.message, d.success); if (d.success) { cur.status = d.status; render(); openDetail(cur.id); } });
             });
-        }
-
-        // ------------------------------------------------------------
-        // Row actions
-        // ------------------------------------------------------------
-        function updateStatus(id, status) {
-            if (confirm('Are you sure you want to change the status to ' + status + '?')) {
-                const form = document.createElement('form');
-                form.method = 'POST';
-                form.action = '';
-
-                const actionInput = document.createElement('input');
-                actionInput.type = 'hidden';
-                actionInput.name = 'action';
-                actionInput.value = 'update_status';
-
-                const idInput = document.createElement('input');
-                idInput.type = 'hidden';
-                idInput.name = 'id';
-                idInput.value = id;
-
-                const statusInput = document.createElement('input');
-                statusInput.type = 'hidden';
-                statusInput.name = 'status';
-                statusInput.value = status;
-
-                form.appendChild(actionInput);
-                form.appendChild(idInput);
-                form.appendChild(statusInput);
-
-                document.body.appendChild(form);
-                form.submit();
-            }
-        }
-
-        function setJobSeekerId(id) {
-            document.getElementById('addRemarkJobSeekerId').value = id;
-        }
-
-        function exportToExcel() {
-            const exportBtn = document.getElementById('exportBtn');
-            const exportText = exportBtn.querySelector('.export-text');
-            const exportLoading = exportBtn.querySelector('.export-loading');
-
-            exportText.style.display = 'none';
-            exportLoading.style.display = 'inline';
-            exportBtn.disabled = true;
-
-            const params = new URLSearchParams();
-            params.append('status', currentFilters.status_filter);
-            params.append('education', currentFilters.education_filter);
-            params.append('education_mode', currentFilters.education_mode || 'exact');
-            params.append('education_end', currentFilters.education_end || '');
-            params.append('search', currentFilters.search_term);
-
-            window.location.href = 'export_job_seekers.php?' + params.toString();
-
-            setTimeout(() => {
-                exportText.style.display = 'inline';
-                exportLoading.style.display = 'none';
-                exportBtn.disabled = false;
-            }, 5000);
-        }
-
-        function loadJobSeekerDataDirect(id) {
-            const row = document.querySelector(`tr[data-job-seeker-id="${id}"]`);
-            if (row) {
-                document.getElementById('editJobSeekerId').value = id;
-                document.getElementById('editName').value = row.dataset.name;
-                document.getElementById('editDob').value = row.dataset.dob;
-                document.getElementById('editEmail').value = row.dataset.email || '';
-                document.getElementById('editContact').value = row.dataset.contact;
-                document.getElementById('editSkills').value = row.dataset.skills || '';
-                document.getElementById('editPreferences').value = row.dataset.preferences || '';
-                document.getElementById('editAddress').value = row.dataset.address || '';
-
-                calculateEditAge();
-                loadEducationDropdown('editEducation', row.dataset.education);
-            } else {
-                alert('Error: Could not find job seeker data');
-            }
-        }
-
-        function loadRemarksData(id) {
-            const row = document.querySelector(`tr[data-job-seeker-id="${id}"]`);
-            if (row) {
-                document.getElementById('viewName').textContent = row.dataset.name;
-                document.getElementById('viewDob').textContent = row.dataset.dob || 'N/A';
-                document.getElementById('viewEmail').textContent = row.dataset.email || 'N/A';
-                document.getElementById('viewContact').textContent = row.dataset.contact;
-                document.getElementById('viewEducation').textContent = row.dataset.educationName || row.dataset.education || 'N/A';
-                document.getElementById('viewSkills').textContent = row.dataset.skills || 'N/A';
-                document.getElementById('viewPreferences').textContent = row.dataset.preferences || 'N/A';
-                document.getElementById('viewAddress').textContent = row.dataset.address || 'N/A';
-
-                if (row.dataset.dob) {
-                    const dob = new Date(row.dataset.dob);
-                    const today = new Date();
-                    let age = today.getFullYear() - dob.getFullYear();
-                    const monthDiff = today.getMonth() - dob.getMonth();
-                    if (monthDiff < 0 || (monthDiff === 0 && today.getDate() < dob.getDate())) {
-                        age--;
-                    }
-                    document.getElementById('viewAge').textContent = age + ' years';
-                } else {
-                    document.getElementById('viewAge').textContent = 'N/A';
-                }
-
-                const statusCell = row.cells[10];
-                const status = statusCell ? statusCell.textContent : 'N/A';
-                const statusElement = document.getElementById('viewStatus');
-                statusElement.textContent = status;
-                statusElement.className = 'badge ' + (status === 'Active' ? 'bg-success' : 'bg-secondary');
-
-                const remarksContent = document.getElementById('viewRemarksContent');
-                if (row.dataset.remarks && row.dataset.remarks.trim() !== '') {
-                    remarksContent.textContent = row.dataset.remarks;
-                    remarksContent.style.display = 'block';
-                } else {
-                    remarksContent.textContent = 'No remarks available.';
-                    remarksContent.style.color = '#6c757d';
-                    remarksContent.style.fontStyle = 'italic';
-                }
-
-                document.getElementById('addRemarkJobSeekerId').value = id;
-            }
-        }
-
-        function addNewRemark() {
-            const viewModal = bootstrap.Modal.getInstance(document.getElementById('viewRemarksModal'));
-            const addModal = new bootstrap.Modal(document.getElementById('addRemarkModal'));
-
-            viewModal.hide();
-            setTimeout(() => {
-                addModal.show();
-            }, 500);
-        }
-
-        // ------------------------------------------------------------
-        // Age calculations
-        // ------------------------------------------------------------
-        function calculateEditAge() {
-            const dobInput = document.getElementById('editDob');
-            const ageSpan = document.getElementById('editCalculatedAge');
-            const errorSpan = document.getElementById('editDobError');
-
-            if (dobInput.value) {
-                const dob = new Date(dobInput.value);
-                const today = new Date();
-
-                if (isNaN(dob.getTime())) {
-                    ageSpan.innerHTML = `<span class="text-danger">Invalid date</span>`;
-                    errorSpan.textContent = 'Please enter a valid date';
-                    errorSpan.style.display = 'block';
-                    dobInput.classList.add('is-invalid');
-                    return false;
-                }
-                if (dob > today) {
-                    ageSpan.innerHTML = `<span class="text-danger">Future date not allowed</span>`;
-                    errorSpan.textContent = 'Date cannot be in the future';
-                    errorSpan.style.display = 'block';
-                    dobInput.classList.add('is-invalid');
-                    return false;
-                }
-
-                let age = today.getFullYear() - dob.getFullYear();
-                const monthDiff = today.getMonth() - dob.getMonth();
-                if (monthDiff < 0 || (monthDiff === 0 && today.getDate() < dob.getDate())) {
-                    age--;
-                }
-
-                if (age < 18) {
-                    ageSpan.innerHTML = `<span class="text-danger">${age} (Minimum 18 required)</span>`;
-                    errorSpan.textContent = 'Age must be at least 18 years';
-                    errorSpan.style.display = 'block';
-                    dobInput.classList.add('is-invalid');
-                    return false;
-                } else if (age > 65) {
-                    ageSpan.innerHTML = `<span class="text-warning">${age} (Maximum 65)</span>`;
-                    errorSpan.textContent = 'Age cannot be more than 65 years';
-                    errorSpan.style.display = 'block';
-                    dobInput.classList.add('is-invalid');
-                    return false;
-                } else {
-                    ageSpan.textContent = age;
-                    errorSpan.style.display = 'none';
-                    dobInput.classList.remove('is-invalid');
-                    return true;
-                }
-            } else {
-                ageSpan.textContent = '--';
-                errorSpan.style.display = 'none';
-                dobInput.classList.remove('is-invalid');
-                return false;
-            }
-        }
-
-        function calculateNewAge() {
-            const dobInput = document.getElementById('newDob');
-            const ageSpan = document.getElementById('newCalculatedAge');
-            const errorSpan = document.getElementById('newDobError');
-
-            if (dobInput.value) {
-                const dob = new Date(dobInput.value);
-                const today = new Date();
-
-                if (isNaN(dob.getTime())) {
-                    ageSpan.innerHTML = `<span class="text-danger">Invalid date</span>`;
-                    errorSpan.textContent = 'Please enter a valid date';
-                    errorSpan.style.display = 'block';
-                    dobInput.classList.add('is-invalid');
-                    return false;
-                }
-                if (dob > today) {
-                    ageSpan.innerHTML = `<span class="text-danger">Future date not allowed</span>`;
-                    errorSpan.textContent = 'Date cannot be in the future';
-                    errorSpan.style.display = 'block';
-                    dobInput.classList.add('is-invalid');
-                    return false;
-                }
-
-                let age = today.getFullYear() - dob.getFullYear();
-                const monthDiff = today.getMonth() - dob.getMonth();
-                if (monthDiff < 0 || (monthDiff === 0 && today.getDate() < dob.getDate())) {
-                    age--;
-                }
-
-                if (age < 18) {
-                    ageSpan.innerHTML = `<span class="text-danger">${age} (Minimum 18 required)</span>`;
-                    errorSpan.textContent = 'Age must be at least 18 years';
-                    errorSpan.style.display = 'block';
-                    dobInput.classList.add('is-invalid');
-                    return false;
-                } else if (age > 65) {
-                    ageSpan.innerHTML = `<span class="text-warning">${age} (Maximum 65)</span>`;
-                    errorSpan.textContent = 'Age cannot be more than 65 years';
-                    errorSpan.style.display = 'block';
-                    dobInput.classList.add('is-invalid');
-                    return false;
-                } else {
-                    ageSpan.textContent = age;
-                    errorSpan.style.display = 'none';
-                    dobInput.classList.remove('is-invalid');
-                    return true;
-                }
-            } else {
-                ageSpan.textContent = '--';
-                errorSpan.style.display = 'none';
-                dobInput.classList.remove('is-invalid');
-                return false;
-            }
-        }
-
-        // ------------------------------------------------------------
-        // Form submissions
-        // ------------------------------------------------------------
-        function handleEditSubmit(event) {
-            event.preventDefault();
-
-            const dobValid = calculateEditAge();
-            if (!dobValid) {
-                alert('Please fix the Date of Birth error before submitting');
-                return false;
-            }
-
-            const contact = document.getElementById('editContact').value;
-            if (!/^\d{10}$/.test(contact)) {
-                document.getElementById('editContact').classList.add('is-invalid');
-                alert('Contact number must be exactly 10 digits');
-                return false;
-            } else {
-                document.getElementById('editContact').classList.remove('is-invalid');
-            }
-
-            const education = document.getElementById('editEducation').value;
-            if (!education) {
-                alert('Please select educational qualification');
-                return false;
-            }
-
-            const submitBtn = document.getElementById('editSubmitBtn');
-            const submitText = submitBtn.querySelector('.submit-text');
-            const loadingSpinner = submitBtn.querySelector('.loading-spinner');
-
-            submitText.style.display = 'none';
-            loadingSpinner.style.display = 'inline';
-            submitBtn.disabled = true;
-
-            const formData = new FormData(event.target);
-            fetch('', {
-                    method: 'POST',
-                    body: formData
-                })
-                .then(response => {
-                    if (response.redirected) {
-                        window.location.href = response.url;
-                    } else {
-                        return response.text();
-                    }
-                })
-                .catch(error => {
-                    console.error('Error:', error);
-                    submitText.style.display = 'inline';
-                    loadingSpinner.style.display = 'none';
-                    submitBtn.disabled = false;
-                    alert('Error submitting form. Please try again.');
+            $('dRemarkBtn').addEventListener('click', () => {
+                const t = $('dRemark').value.trim(); if (!t) return $('dRemark').focus();
+                const b = $('dRemarkBtn'); b.disabled = true;
+                post({ action: 'add_remark', id: cur.id, remark: t }).then(d => { if (d.success) { cur.remarks = d.remarks; showRemarks(d.remarks); $('dRemark').value = ''; render(); } else toast(d.message, false); }).finally(() => b.disabled = false);
+            });
+            $('dReset').addEventListener('click', () => {
+                if (!confirm('Make a password reset link for ' + cur.name + '?')) return;
+                post({ formType: 'generate_reset_link', id: cur.id }).then(d => {
+                    if (!d.success) return toast(d.message, false);
+                    $('rName').textContent = d.name; $('rContact').textContent = d.contact; $('rLink').value = d.link; $('rMin').textContent = d.validMinutes;
+                    let ph = String(d.contact || '').replace(/\D/g, ''); if (ph.length === 10) ph = '91' + ph;
+                    const msg = `Hello ${d.name},\n\nUse this link to set a new password for your RSSI Talent Pool account:\n${d.link}\n\nThe link works once, for ${d.validMinutes} minutes.`;
+                    $('rWa').href = 'https://wa.me/' + ph + '?text=' + encodeURIComponent(msg);
+                    $('rCopy').innerHTML = '<i class="bi bi-clipboard"></i> Copy';
+                    bootstrap.Modal.getOrCreateInstance($('resetModal')).show();
                 });
+            });
+            $('rCopy').addEventListener('click', () => { navigator.clipboard.writeText($('rLink').value).then(() => $('rCopy').innerHTML = '<i class="bi bi-check2"></i> Copied'); });
 
-            return false;
-        }
-
-        function handleAddRemarkSubmit(event) {
-            event.preventDefault();
-            const submitBtn = document.getElementById('addRemarkSubmitBtn');
-            const submitText = submitBtn.querySelector('.submit-text');
-            const loadingSpinner = submitBtn.querySelector('.loading-spinner');
-
-            submitText.style.display = 'none';
-            loadingSpinner.style.display = 'inline';
-            submitBtn.disabled = true;
-
-            const formData = new FormData(event.target);
-            fetch('', {
-                    method: 'POST',
-                    body: formData
-                })
-                .then(response => {
-                    if (response.redirected) {
-                        window.location.href = response.url;
-                    } else {
-                        return response.text();
-                    }
-                })
-                .catch(error => {
-                    console.error('Error:', error);
-                    submitText.style.display = 'inline';
-                    loadingSpinner.style.display = 'none';
-                    submitBtn.disabled = false;
-                    alert('Error submitting remark. Please try again.');
-                });
-
-            return false;
-        }
-
-        function handleNewApplicationSubmit(event) {
-            event.preventDefault();
-
-            const dobValid = calculateNewAge();
-            if (!dobValid) {
-                alert('Please fix the Date of Birth error before submitting');
-                return false;
+            /* ---------- add / edit */
+            const fm = bootstrap.Modal.getOrCreateInstance($('formModal'));
+            const ageHint = () => { const a = ageOf($('mDob').value); $('mAge').textContent = a === null ? 'Age: –' : 'Age: ' + a + (a < 18 ? ' (must be at least 18)' : a > 65 ? ' (must be 65 or under)' : ''); $('mAge').classList.toggle('text-danger', a !== null && (a < 18 || a > 65)); };
+            $('mDob').addEventListener('change', ageHint);
+            $('mContact').addEventListener('input', e => e.target.value = e.target.value.replace(/\D/g, '').slice(0, 10));
+            function openForm(r) {
+                $('seekerForm').reset();
+                $('fAction').value = r ? 'update_job_seeker' : 'add_job_seeker'; $('fId').value = r ? r.id : '';
+                $('fTitle').textContent = r ? 'Edit ' + r.name : 'Add job seeker';
+                if (r) { $('mName').value = r.name || ''; $('mDob').value = (r.dob || '').slice(0, 10); $('mContact').value = r.contact || ''; $('mEmail').value = r.email || ''; $('mEdu').value = r.education || ''; $('mSkills').value = r.skills || ''; $('mPref').value = r.preferences || ''; $('mAddr').value = r.address1 || ''; }
+                ageHint(); fm.show();
             }
-
-            const contact = document.getElementById('newContact').value;
-            if (!/^\d{10}$/.test(contact)) {
-                document.getElementById('newContact').classList.add('is-invalid');
-                alert('Contact number must be exactly 10 digits');
-                return false;
-            } else {
-                document.getElementById('newContact').classList.remove('is-invalid');
-            }
-
-            const education = document.getElementById('newEducation').value;
-            if (!education) {
-                alert('Please select educational qualification');
-                return false;
-            }
-
-            const submitBtn = document.getElementById('newApplicationSubmitBtn');
-            const submitText = submitBtn.querySelector('.submit-text');
-            const loadingSpinner = submitBtn.querySelector('.loading-spinner');
-
-            submitText.style.display = 'none';
-            loadingSpinner.style.display = 'inline';
-            submitBtn.disabled = true;
-
-            const formData = new FormData(event.target);
-            fetch('', {
-                    method: 'POST',
-                    body: formData
-                })
-                .then(response => {
-                    if (response.redirected) {
-                        window.location.href = response.url;
-                    } else {
-                        return response.text();
-                    }
-                })
-                .catch(error => {
-                    console.error('Error:', error);
-                    submitText.style.display = 'inline';
-                    loadingSpinner.style.display = 'none';
-                    submitBtn.disabled = false;
-                    alert('Error submitting form. Please try again.');
-                });
-
-            return false;
-        }
-
-        // ------------------------------------------------------------
-        // Modal reset handlers
-        // ------------------------------------------------------------
-        document.addEventListener('DOMContentLoaded', function() {
-            const editModal = document.getElementById('editModal');
-            editModal.addEventListener('hidden.bs.modal', function() {
-                const submitBtn = document.getElementById('editSubmitBtn');
-                submitBtn.querySelector('.submit-text').style.display = 'inline';
-                submitBtn.querySelector('.loading-spinner').style.display = 'none';
-                submitBtn.disabled = false;
-
-                document.getElementById('editDobError').style.display = 'none';
-                document.getElementById('editDob').classList.remove('is-invalid');
-                document.getElementById('editContact').classList.remove('is-invalid');
+            $('addBtn').addEventListener('click', () => openForm(null));
+            $('dEdit').addEventListener('click', () => { oc.hide(); openForm(cur); });
+            $('seekerForm').addEventListener('submit', e => {
+                e.preventDefault();
+                const form = e.target;
+                if (!form.checkValidity()) { const bad = form.querySelector(':invalid'); bad.focus(); bad.reportValidity(); return; }
+                const a = ageOf($('mDob').value); if (a < 18 || a > 65) { $('mDob').focus(); return alert('The job seeker must be between 18 and 65 years old.'); }
+                const b = $('fSave'); b.disabled = true;
+                post(new FormData(form)).then(d => { toast(d.message, d.success); if (d.success) { fm.hide(); load(true); } }).catch(() => toast('Could not save. Please try again.', false)).finally(() => b.disabled = false);
             });
 
-            const addRemarkModal = document.getElementById('addRemarkModal');
-            addRemarkModal.addEventListener('hidden.bs.modal', function() {
-                const submitBtn = document.getElementById('addRemarkSubmitBtn');
-                submitBtn.querySelector('.submit-text').style.display = 'inline';
-                submitBtn.querySelector('.loading-spinner').style.display = 'none';
-                submitBtn.disabled = false;
-                document.getElementById('remark').value = '';
-            });
-
-            const newApplicationModal = document.getElementById('newApplicationModal');
-            newApplicationModal.addEventListener('hidden.bs.modal', function() {
-                const submitBtn = document.getElementById('newApplicationSubmitBtn');
-                submitBtn.querySelector('.submit-text').style.display = 'inline';
-                submitBtn.querySelector('.loading-spinner').style.display = 'none';
-                submitBtn.disabled = false;
-
-                document.getElementById('newApplicationForm').reset();
-                document.getElementById('newCalculatedAge').textContent = '--';
-                document.getElementById('newDobError').style.display = 'none';
-                document.getElementById('newDob').classList.remove('is-invalid');
-                document.getElementById('newContact').classList.remove('is-invalid');
-            });
-        });
-
-        function generateResetLink(id) {
-            const row = document.querySelector(`tr[data-job-seeker-id="${id}"]`);
-            if (!row) {
-                alert('Error: Could not find job seeker data');
-                return;
-            }
-
-            if (!confirm(`Generate a password reset link for ${row.dataset.name}?`)) return;
-
-            $('#pageOverlay').show();
-
-            $.ajax({
-                url: '',
-                type: 'POST',
-                dataType: 'json',
-                data: {
-                    formType: 'generate_reset_link',
-                    id: id
-                }
-            }).done(function(res) {
-                if (!res.success) {
-                    alert(res.message || 'Failed to generate link.');
-                    return;
-                }
-
-                $('#resetLinkName').text(res.name);
-                $('#resetLinkContact').text(res.contact);
-                $('#resetLinkInput').val(res.link);
-                $('#resetLinkValidity').text(res.validMinutes);
-
-                // WhatsApp message (10-digit Indian numbers get the 91 prefix)
-                let phone = String(res.contact || '').replace(/\D/g, '');
-                if (phone.length === 10) phone = '91' + phone;
-
-                const msg = `Hello ${res.name},\n\nUse this link to set a new password for your RSSI Talent Pool account:\n${res.link}\n\nThe link is valid for ${res.validMinutes} minutes and can be used only once.\n\nRegards,\nRSSI NGO`;
-                $('#resetLinkWhatsapp').attr('href', `https://wa.me/${phone}?text=${encodeURIComponent(msg)}`);
-
-                $('#copyResetLinkBtn').html('<i class="bi bi-clipboard"></i> Copy');
-                bootstrap.Modal.getOrCreateInstance(document.getElementById('resetLinkModal')).show();
-            }).fail(function() {
-                alert('Network error. Please try again.');
-            }).always(function() {
-                $('#pageOverlay').hide();
-            });
-        }
-
-        function copyResetLink() {
-            const input = document.getElementById('resetLinkInput');
-            const btn = document.getElementById('copyResetLinkBtn');
-
-            const done = () => {
-                btn.innerHTML = '<i class="bi bi-check2"></i> Copied';
-            };
-
-            if (navigator.clipboard && window.isSecureContext) {
-                navigator.clipboard.writeText(input.value).then(done);
-            } else {
-                input.select();
-                document.execCommand('copy');
-                done();
-            }
-        }
+            syncUi(); load(true);
+        })();
     </script>
 </body>
 

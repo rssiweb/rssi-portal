@@ -817,10 +817,6 @@ $rupee = fn($n) => '₹' . number_format((float) $n, 0);
                                 </select>
                                 <div class="form-text" id="modeHint" hidden>Nothing paid now.</div>
                             </div>
-                            <div class="col-12" id="txnBox" hidden>
-                                <label class="form-label req" for="f_txn">Transaction ID <span class="text-muted small" id="txnNote"></span></label>
-                                <input type="text" class="form-control" id="f_txn" name="transaction_id" maxlength="100">
-                            </div>
                             <div class="col-12" id="splitBox" hidden>
                                 <div class="ep-split">
                                     <div class="ep-split-h"><b id="splitTitle">How was it paid?</b><span class="ep-split-st" id="splitWarn" hidden></span></div>
@@ -832,6 +828,10 @@ $rupee = fn($n) => '₹' . number_format((float) $n, 0);
                                     <div class="ep-sleg"><span class="c" id="slegC">Cash</span><span class="o" id="slegO">Online</span></div>
                                     <div class="form-text mt-1">Change either box and the other one adjusts. The fee processor records it per child in the fee portal.</div>
                                 </div>
+                            </div>
+                            <div class="col-12" id="txnBox" hidden>
+                                <label class="form-label req" for="f_txn">Transaction ID <span class="text-muted small" id="txnNote"></span></label>
+                                <input type="text" class="form-control" id="f_txn" name="transaction_id" maxlength="100">
                             </div>
                         </div>
                     </div>
@@ -1142,10 +1142,10 @@ $rupee = fn($n) => '₹' . number_format((float) $n, 0);
                     <div class="row g-2">
                         <div class="col-sm-7"><label class="form-label req">Child's name</label><input type="text" class="form-control" data-f="name" maxlength="120" required></div>
                         <div class="col-sm-5"><label class="form-label req">Date of birth</label><input type="date" class="form-control" data-f="date_of_birth" max="${TODAY}" required><div class="form-text kid-age"></div></div>
-                        <div class="col-sm-5"><label class="form-label kid-class-l">Class</label><select class="form-select" data-f="class_id"><option value="">Choose class</option>${CLASS_OPTS.map(c => `<option value="${c[0]}">${esc(c[1])}</option>`).join('')}</select></div>
-                        <div class="col-sm-7"><label class="form-label">Current or previous school</label><input type="text" class="form-control" data-f="previous_school" maxlength="200"></div>
                         <div class="col-sm-5"><label class="form-label">Aadhaar submitted of</label><select class="form-select" data-f="aadhar_submitted_by"><option value="">Not submitted</option><option value="self">Child</option><option value="mother">Mother</option><option value="father">Father</option><option value="legal guardian">Legal guardian</option></select></div>
                         <div class="col-sm-7"><label class="form-label">Aadhaar number</label><input type="text" class="form-control" data-f="aadhar_number" inputmode="numeric" maxlength="14" pattern="\\d{4}\\s?\\d{4}\\s?\\d{4}" placeholder="12 digits"></div>
+                        <div class="col-sm-5"><label class="form-label kid-class-l">Class</label><select class="form-select" data-f="class_id"><option value="">Choose class</option>${CLASS_OPTS.map(c => `<option value="${c[0]}">${esc(c[1])}</option>`).join('')}</select></div>
+                        <div class="col-sm-7"><label class="form-label">Current or previous school</label><input type="text" class="form-control" data-f="previous_school" maxlength="200"></div>
                         ${FEE_READY ? `
                         <div class="col-12 adm-only" ${adm() ? '' : 'hidden'}>
                             <div class="row g-2 align-items-end">

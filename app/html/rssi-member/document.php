@@ -8,10 +8,37 @@ if (!isLoggedIn("aid")) {
     header("Location: index.php");
     exit;
 }
-
 validation();
-?>
+require_once __DIR__ . '/config/menu_config.php';
 
+/*
+ * My Documents: the associate's own letters, certificates, pay and ID card, in one place.
+ * Each link shows only if the person can open that page (Access Panel); a group with no links is hidden.
+ * Old links with ?tab=official|payslip|misc still work: the page scrolls to that group.
+ * To add a page: add a line to its group: [page, icon, title, one-line description, open in new tab?].
+ */
+$groups = [
+    ['Letters and records', 'bi-file-text', 'Official papers issued to you.', [
+        ['digital_archive.php', 'bi-archive', 'Digital Archive', 'Your official letters and documents.'],
+        ['my_certificate.php', 'bi-award', 'My Certificates', 'Certificates issued to you.'],
+        ['bankdetails.php', 'bi-bank', 'My Bank Details', 'View and update the bank account your pay goes to.'],
+    ], 'official'],
+    ['Pay', 'bi-cash-coin', 'Salary and payslips.', [
+        ['pay_details.php', 'bi-wallet2', 'Pay Details', 'Your salary and payslips.'],
+        ['old_payslip.php', 'bi-file-earmark-text', 'Old Payslips', 'Payslips up to May 2023.'],
+    ], 'payslip'],
+    ['ID card', 'bi-person-badge', 'Your RSSI identity card.', [
+        ['idcard.php', 'bi-person-badge', 'RSSI Identity Card', 'Open or download your digital ID card (opens in a new tab).', true],
+    ], 'misc'],
+];
+// keep only the links this person can open
+foreach ($groups as $i => $g) {
+    $groups[$i][3] = array_values(array_filter($g[3], fn($l) => MenuConfig::canAccessPage($l[0])));
+    if (!$groups[$i][3]) unset($groups[$i]);
+}
+$groups = array_values($groups);
+$h = fn($v) => htmlspecialchars((string) $v, ENT_QUOTES, 'UTF-8');
+?>
 <!DOCTYPE html>
 <html lang="en">
 
@@ -31,356 +58,95 @@ validation();
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <?php include 'includes/meta.php' ?>
-
-    
-
-    <!-- Favicons -->
     <link href="../img/favicon.ico" rel="icon">
-    <!-- Vendor CSS Files -->
     <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.2.3/dist/css/bootstrap.min.css" rel="stylesheet" integrity="sha384-rbsA2VBKQhggwzxH7pPCaAqO46MgnOM80zW1RWuH61DGLwZJEdK2Kadq2F9CUG65" crossorigin="anonymous">
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css">
-    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap">
-
-    <!-- Template Main CSS File -->
     <link href="../assets_new/css/style.css?v=1.1.0" rel="stylesheet">
-
-    <style>
-        :root {
-            --primary: #4361ee;
-            --primary-light: #4895ef;
-            --secondary: #3a0ca3;
-            --accent: #f72585;
-            --light-bg: #f8f9fa;
-            --dark-text: #212529;
-            --card-shadow: 0 8px 20px rgba(0, 0, 0, 0.05);
-            --transition: all 0.3s ease;
-        }
-
-        .main-container {
-            padding: 0;
-        }
-
-        .nav-tabs {
-            border-bottom: 1px solid #e9ecef;
-            margin-bottom: 1.5rem;
-        }
-
-        .nav-tabs .nav-link {
-            border: none;
-            padding: 1rem 1.5rem;
-            color: #6c757d;
-            font-weight: 500;
-            border-radius: 0;
-            position: relative;
-        }
-
-        .nav-tabs .nav-link::before {
-            content: '';
-            position: absolute;
-            bottom: 0;
-            left: 0;
-            width: 0;
-            height: 3px;
-            background: var(--primary);
-            transition: var(--transition);
-        }
-
-        .nav-tabs .nav-link:hover {
-            color: var(--primary);
-            background: transparent;
-        }
-
-        .nav-tabs .nav-link.active {
-            color: var(--primary);
-            background: transparent;
-            border: none;
-        }
-
-        .nav-tabs .nav-link.active::before {
-            width: 100%;
-        }
-
-        .document-card {
-            border-radius: 10px;
-            overflow: hidden;
-            margin-bottom: 1.5rem;
-            transition: var(--transition);
-        }
-
-        .document-card:hover {
-            transform: translateY(-3px);
-        }
-
-        .document-icon {
-            width: 60px;
-            height: 60px;
-            border-radius: 12px;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            margin-right: 1rem;
-            flex-shrink: 0;
-        }
-
-        .official {
-            background-color: rgba(67, 97, 238, 0.1);
-            color: var(--primary);
-        }
-
-        .payslip {
-            background-color: rgba(247, 37, 133, 0.1);
-            color: var(--accent);
-        }
-
-        .misc {
-            background-color: rgba(58, 12, 163, 0.1);
-            color: var(--secondary);
-        }
-
-        .document-content h5 {
-            font-weight: 600;
-            margin-bottom: 0.25rem;
-        }
-
-        .document-content p {
-            color: #6c757d;
-            margin-bottom: 0;
-            font-size: 0.875rem;
-        }
-
-        .document-link {
-            text-decoration: none;
-            color: inherit;
-            display: flex;
-            padding: 1.25rem;
-            align-items: center;
-        }
-
-        .document-link:hover {
-            color: inherit;
-        }
-
-        .badge-new {
-            background-color: var(--accent);
-            color: white;
-            font-size: 0.7rem;
-            padding: 0.25rem 0.5rem;
-            border-radius: 50px;
-            margin-left: 0.5rem;
-        }
-
-        @media (max-width: 768px) {
-            .document-icon {
-                width: 50px;
-                height: 50px;
-                margin-right: 0.75rem;
-            }
-
-            .document-link {
-                padding: 1rem;
-            }
-
-            .nav-tabs .nav-link {
-                padding: 0.75rem 1rem;
-                font-size: 0.9rem;
-            }
-        }
-    </style>
-
     <script src="https://cdn.jsdelivr.net/gh/manucaralmo/GlowCookies@3.0.1/src/glowCookies.min.js"></script>
-    <!-- Glow Cookies v3.0.1 -->
     <script>
-        glowCookies.start('en', {
-            analytics: 'G-S25QWTFJ2S',
-            //facebookPixel: '',
-            policyLink: 'https://www.rssi.in/disclaimer'
-        });
+        glowCookies.start('en', { analytics: 'G-S25QWTFJ2S', policyLink: 'https://www.rssi.in/disclaimer' });
     </script>
+    <link href="../assets_new/css/rssi-modern.css?v=1.0.0" rel="stylesheet">
+    <style>
+        .em-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }
+        .em-top p { margin: 0; color: var(--rm-sub); font-size: .92rem; }
+        .em-search { position: relative; min-width: 260px; }
+        .em-search i { position: absolute; left: 11px; top: 50%; transform: translateY(-50%); color: #98a2b3; }
+        .em-search input { padding-left: 32px; }
+        .em-group { background: #fff; border: 1px solid var(--rm-line); border-radius: var(--rm-radius); margin-bottom: 14px; }
+        .em-group > .hd { display: flex; align-items: center; gap: 10px; padding: 12px 16px; border-bottom: 1px solid var(--rm-line); }
+        .em-step { width: 26px; height: 26px; border-radius: 50%; background: var(--rm-brand-soft); color: var(--rm-brand); font-weight: 700; font-size: .82rem; display: inline-flex; align-items: center; justify-content: center; flex: none; }
+        .em-group > .hd h2 { font-size: 1rem; font-weight: 650; margin: 0; }
+        .em-group > .hd span.s { color: var(--rm-sub); font-size: .82rem; }
+        .em-links { display: grid; grid-template-columns: repeat(auto-fill, minmax(270px, 1fr)); gap: 10px; padding: 14px 16px; }
+        .em-link { display: flex; gap: 12px; align-items: flex-start; padding: 12px 14px; border: 1px solid var(--rm-line); border-radius: 12px; color: inherit; text-decoration: none; transition: background .12s, border-color .12s, transform .12s; }
+        .em-link:hover { background: var(--rm-brand-soft); border-color: #cfdcf8; color: inherit; transform: translateY(-1px); }
+        .em-link .ic { width: 38px; height: 38px; border-radius: 10px; background: #f3f5f8; color: #5f6b7a; display: inline-flex; align-items: center; justify-content: center; font-size: 1.15rem; flex: none; }
+        .em-link:hover .ic { background: #fff; color: var(--rm-brand); }
+        .em-link b { display: block; font-weight: 600; font-size: .93rem; color: var(--rm-ink); }
+        .em-link span { display: block; font-size: .8rem; color: var(--rm-sub); line-height: 1.4; margin-top: 2px; }
+        .em-none { display: none; }
+        .em-group.hl { box-shadow: 0 0 0 3px var(--rm-brand-soft); border-color: #cfdcf8; transition: box-shadow .3s; }
+    </style>
 </head>
 
-<body>
+<body class="rm">
     <?php include 'includes/header.php'; ?>
     <?php include 'inactive_session_expire_check.php'; ?>
 
     <main id="main" class="main">
-
         <div class="pagetitle">
             <h1><?php echo getPageTitle(); ?></h1>
             <?php echo generateDynamicBreadcrumb(); ?>
-        </div><!-- End Page Title -->
+        </div>
 
-        <section class="section dashboard">
-            <div class="row">
-
-                <!-- Reports -->
-                <div class="col-12">
-                    <div class="card">
-
-                        <div class="card-body">
-                            <br>
-
-                            <main class="main">
-                                <div class="container main-container">
-                                    <section class="section">
-                                        <div class="row">
-                                            <div class="col-12">
-                                                <div class="card">
-                                                    <div class="card-body">
-                                                        <ul class="nav nav-tabs" id="myTab" role="tablist">
-                                                            <li class="nav-item" role="presentation">
-                                                                <button class="nav-link active" id="official-tab" data-bs-toggle="tab" data-bs-target="#official" type="button" role="tab" aria-controls="official" aria-selected="true">
-                                                                    <i class="bi bi-file-text me-2"></i>Official Letters
-                                                                </button>
-                                                            </li>
-                                                            <li class="nav-item" role="presentation">
-                                                                <button class="nav-link" id="payslip-tab" data-bs-toggle="tab" data-bs-target="#payslip" type="button" role="tab" aria-controls="payslip" aria-selected="false">
-                                                                    <i class="bi bi-cash-coin me-2"></i>Payslips
-                                                                </button>
-                                                            </li>
-                                                            <li class="nav-item" role="presentation">
-                                                                <button class="nav-link" id="misc-tab" data-bs-toggle="tab" data-bs-target="#misc" type="button" role="tab" aria-controls="misc" aria-selected="false">
-                                                                    <i class="bi bi-folder2-open me-2"></i>Miscellaneous
-                                                                </button>
-                                                            </li>
-                                                        </ul>
-
-                                                        <div class="tab-content mt-4" id="myTabContent">
-                                                            <div class="tab-pane fade show active" id="official" role="tabpanel" aria-labelledby="official-tab">
-                                                                <div class="document-card">
-                                                                    <a href="digital_archive.php" class="document-link">
-                                                                        <div class="document-icon official">
-                                                                            <i class="bi bi-archive fs-4"></i>
-                                                                        </div>
-                                                                        <div class="document-content">
-                                                                            <h5>Digital Archive</h5>
-                                                                            <p>Access your official documents and letters</p>
-                                                                        </div>
-                                                                    </a>
-                                                                </div>
-
-                                                                <div class="document-card">
-                                                                    <a href="bankdetails.php" class="document-link">
-                                                                        <div class="document-icon official">
-                                                                            <i class="bi bi-bank fs-4"></i>
-                                                                        </div>
-                                                                        <div class="document-content">
-                                                                            <h5>My Bank Details</h5>
-                                                                            <p>View and update your banking information</p>
-                                                                        </div>
-                                                                    </a>
-                                                                </div>
-
-                                                                <div class="document-card">
-                                                                    <a href="my_certificate.php" class="document-link">
-                                                                        <div class="document-icon official">
-                                                                            <i class="bi bi-award fs-4"></i>
-                                                                        </div>
-                                                                        <div class="document-content">
-                                                                            <h5>My Certificates</h5>
-                                                                            <p>Access your professional certificates</p>
-                                                                        </div>
-                                                                    </a>
-                                                                </div>
-                                                            </div>
-
-                                                            <div class="tab-pane fade" id="payslip" role="tabpanel" aria-labelledby="payslip-tab">
-                                                                <div class="document-card">
-                                                                    <a href="pay_details.php" target="_self" class="document-link">
-                                                                        <div class="document-icon payslip">
-                                                                            <i class="bi bi-wallet2 fs-4"></i>
-                                                                        </div>
-                                                                        <div class="document-content">
-                                                                            <h5>Pay Details</h5>
-                                                                            <p>View your current salary information</p>
-                                                                        </div>
-                                                                    </a>
-                                                                </div>
-
-                                                                <div class="document-card">
-                                                                    <a href="old_payslip.php" target="_self" class="document-link">
-                                                                        <div class="document-icon payslip">
-                                                                            <i class="bi bi-file-earmark-text fs-4"></i>
-                                                                        </div>
-                                                                        <div class="document-content">
-                                                                            <h5>Old Pay Details</h5>
-                                                                            <p>Access your historical payslips (till May 2023)</p>
-                                                                            <span class="badge-new">Archive</span>
-                                                                        </div>
-                                                                    </a>
-                                                                </div>
-                                                            </div>
-
-                                                            <div class="tab-pane fade" id="misc" role="tabpanel" aria-labelledby="misc-tab">
-                                                                <div class="document-card">
-                                                                    <a href="idcard.php" target="_blank" class="document-link">
-                                                                        <div class="document-icon misc">
-                                                                            <i class="bi bi-person-badge fs-4"></i>
-                                                                        </div>
-                                                                        <div class="document-content">
-                                                                            <h5>RSSI Identity Card</h5>
-                                                                            <p>Access your digital identity card</p>
-                                                                        </div>
-                                                                    </a>
-                                                                </div>
-                                                            </div>
-                                                        </div>
-                                                    </div>
-                                                </div>
-                                            </div>
-                                        </div>
-                                    </section>
-                                </div>
-                            </main>
-
-                        </div>
-                    </div>
-                </div><!-- End Reports -->
+        <section class="section">
+            <div class="em-top">
+                <p>Your letters, certificates, pay and ID card.</p>
+                <div class="em-search"><i class="bi bi-search"></i><input type="search" class="form-control form-control-sm" id="emSearch" placeholder="Find a page" aria-label="Find a page"></div>
             </div>
-        </section>
 
-    </main><!-- End #main -->
+            <?php if (!$groups): ?>
+                <div class="rm-empty py-5"><i class="bi bi-lock"></i><div>No documents are available to you yet.</div></div>
+            <?php endif; ?>
+
+            <?php foreach ($groups as $n => $g): ?>
+                <div class="em-group" id="<?= $h($g[4] ?? '') ?>">
+                    <div class="hd"><span class="em-step"><i class="bi <?= $h($g[1]) ?>"></i></span><h2><?= $h($g[0]) ?></h2><span class="s"><?= $h($g[2]) ?></span></div>
+                    <div class="em-links">
+                        <?php foreach ($g[3] as $l): ?>
+                            <a class="em-link" href="<?= $h($l[0]) ?>"<?= !empty($l[4]) ? ' target="_blank" rel="noopener"' : '' ?> data-q="<?= $h(mb_strtolower($l[2] . ' ' . $l[3] . ' ' . $g[0])) ?>">
+                                <span class="ic"><i class="bi <?= $h($l[1]) ?>"></i></span>
+                                <div><b><?= $h($l[2]) ?></b><span><?= $h($l[3]) ?></span></div>
+                            </a>
+                        <?php endforeach; ?>
+                    </div>
+                </div>
+            <?php endforeach; ?>
+            <div class="rm-empty py-4 em-none" id="emNone"><i class="bi bi-search"></i><div>No page matches your search.</div></div>
+        </section>
+    </main>
 
     <a href="#" class="back-to-top d-flex align-items-center justify-content-center"><i class="bi bi-arrow-up-short"></i></a>
-
-    <!-- Vendor JS Files -->
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.2.3/dist/js/bootstrap.bundle.min.js" integrity="sha384-kenU1KFdBIe4zVF0s0G1M5b4hcpxyD9F7jL+jjXkk+Q2h455rYXK/7HAuoJl+0I4" crossorigin="anonymous"></script>
-
-    <!-- Template Main JS File -->
-      <script src="../assets_new/js/main.js"></script>
-  
+    <script src="../assets_new/js/main.js"></script>
     <script>
-        document.addEventListener('DOMContentLoaded', function() {
-            // Function to update URL with tab parameter
-            function updateUrlWithTab(tabName) {
-                const url = new URL(window.location);
-                url.searchParams.set('tab', tabName);
-                window.history.replaceState({}, '', url);
-            }
-
-            // Function to activate tab based on URL parameter
-            function activateTabFromUrl() {
-                const urlParams = new URLSearchParams(window.location.search);
-                const tabParam = urlParams.get('tab');
-
-                if (tabParam) {
-                    const tabTrigger = document.querySelector(`button[data-bs-target="#${tabParam}"]`);
-                    if (tabTrigger) {
-                        new bootstrap.Tab(tabTrigger).show();
-                    }
-                }
-            }
-
-            // Set up tab change listeners
-            const tabEls = document.querySelectorAll('button[data-bs-toggle="tab"]');
-            tabEls.forEach(tabEl => {
-                tabEl.addEventListener('shown.bs.tab', function(event) {
-                    const targetId = event.target.getAttribute('data-bs-target').substring(1);
-                    updateUrlWithTab(targetId);
-                });
+        // old links (?tab=official|payslip|misc): scroll to that group and highlight it briefly
+        (() => {
+            const t = new URLSearchParams(location.search).get('tab'), g = t && document.getElementById(t);
+            if (g) { g.scrollIntoView({ block: 'start' }); g.classList.add('hl'); setTimeout(() => g.classList.remove('hl'), 2000); }
+        })();
+        // filter the links as you type; hide groups with no match
+        document.getElementById('emSearch').addEventListener('input', function () {
+            const q = this.value.trim().toLowerCase();
+            let any = false;
+            document.querySelectorAll('.em-group').forEach(g => {
+                let n = 0;
+                g.querySelectorAll('.em-link').forEach(a => { const on = !q || a.dataset.q.includes(q); a.style.display = on ? '' : 'none'; if (on) n++; });
+                g.style.display = n ? '' : 'none';
+                if (n) any = true;
             });
-
-            // Activate tab from URL on page load
-            activateTabFromUrl();
+            document.getElementById('emNone').style.display = any ? 'none' : 'block';
         });
     </script>
 </body>

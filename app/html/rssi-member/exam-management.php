@@ -10,6 +10,50 @@ if (!isLoggedIn("aid")) {
 }
 validation();
 require_once __DIR__ . '/config/menu_config.php';
+
+/*
+ * Exam Management: one place for every exam-related page, grouped in the order things happen in a school year.
+ * Each link shows only if the person can open that page (Access Panel), and a group with no links is hidden.
+ * To add a page: add a line to its group below: [page, icon, title, one-line description].
+ */
+$groups = [
+    ['Session setup', 'bi-calendar-range', 'At the start of each session.', [
+        ['academic_sessions.php', 'bi-calendar-range', 'Academic Sessions', 'Start and end date of each session.'],
+        ['class_teachers.php', 'bi-person-video3', 'Class Teachers', 'The class teacher of each class, by centre and date.'],
+    ]],
+    ['Exams and marks', 'bi-journal-check', 'For each term: create the exams, choose who sits them, enter marks.', [
+        ['exam_create.php', 'bi-file-earmark-plus', 'Create Exam', 'Set up an exam with its subjects, dates, full marks, examiners and students.'],
+        ['append-students.php', 'bi-people', 'Add or Remove Students', 'Add students to an exam after it is created, or take them off it.'],
+        ['exam_allotment.php', 'bi-pencil-square', 'Marks Entry', 'Find the papers allotted to you and enter written and viva marks.'],
+        ['reexam.php', 'bi-arrow-repeat', 'Re-exam Form', 'Record a re-exam for a student who needs to sit a paper again.'],
+        ['reexam_record.php', 'bi-clock-history', 'Re-exam Records', 'All re-exams with their status.'],
+    ]],
+    ['Holistic Progress Cards', 'bi-stars', 'Each term, class teachers record observations and ratings.', [
+        ['holistic_assign.php', 'bi-person-check', 'Assign Holistic Cards', 'Give class teachers the cards to fill for a term.'],
+        ['holistic_cards.php', 'bi-journal-text', 'Holistic Cards', 'Fill in and submit the cards assigned to you, and follow their status.'],
+        ['print-holistic.php', 'bi-printer', 'Print Holistic Card', 'Print one term’s holistic card for a student.'],
+    ]],
+    ['Results and report cards', 'bi-award', 'After marks are entered.', [
+        ['result-scheduler.php', 'bi-calendar-check', 'Result Scheduler', 'Set when each exam’s results become visible to students and parents.'],
+        ['print-result.php', 'bi-file-earmark-text', 'Exam Report Card', 'Print the report card of one exam.'],
+        ['print-result-v2.php', 'bi-journal-richtext', 'Holistic Progress Card (HPC)', 'Print the whole-year card: all exams and the holistic ratings.'],
+    ]],
+    ['Reports', 'bi-bar-chart', 'How classes and students are doing.', [
+        ['exam_summary_report.php', 'bi-clipboard-data', 'Exam Summary Report', 'Overview of all the exams of a session.'],
+        ['performance_report.php', 'bi-bar-chart-line', 'Performance Report', 'Term-wise performance and class results.'],
+        ['progress_curve.php', 'bi-graph-up-arrow', 'Progress Curve', 'How each student’s marks change from exam to exam.'],
+    ]],
+    ['Year end', 'bi-arrow-up-right-circle', 'After the Annual exam, before its result is published.', [
+        ['year_transition.php', 'bi-arrow-up-right-circle', 'Year Transition', 'Move students to their next class and plan for the new session.'],
+    ]],
+];
+// keep only the links this person can open
+foreach ($groups as $i => $g) {
+    $groups[$i][3] = array_values(array_filter($g[3], fn($l) => MenuConfig::canAccessPage($l[0])));
+    if (!$groups[$i][3]) unset($groups[$i]);
+}
+$groups = array_values($groups);
+$h = fn($v) => htmlspecialchars((string) $v, ENT_QUOTES, 'UTF-8');
 ?>
 <!DOCTYPE html>
 <html lang="en">
@@ -30,288 +74,97 @@ require_once __DIR__ . '/config/menu_config.php';
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <?php include 'includes/meta.php' ?>
-
-
-
-    <!-- Favicons -->
     <link href="../img/favicon.ico" rel="icon">
-    <!-- Vendor CSS Files -->
     <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.2.3/dist/css/bootstrap.min.css" rel="stylesheet" integrity="sha384-rbsA2VBKQhggwzxH7pPCaAqO46MgnOM80zW1RWuH61DGLwZJEdK2Kadq2F9CUG65" crossorigin="anonymous">
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css">
-
-    <!-- Template Main CSS File -->
     <link href="../assets_new/css/style.css?v=1.1.0" rel="stylesheet">
-
     <script src="https://cdn.jsdelivr.net/gh/manucaralmo/GlowCookies@3.0.1/src/glowCookies.min.js"></script>
-    <!-- Glow Cookies v3.0.1 -->
     <script>
-        glowCookies.start('en', {
-            analytics: 'G-S25QWTFJ2S',
-            //facebookPixel: '',
-            policyLink: 'https://www.rssi.in/disclaimer'
-        });
+        glowCookies.start('en', { analytics: 'G-S25QWTFJ2S', policyLink: 'https://www.rssi.in/disclaimer' });
     </script>
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/jquery/3.7.0/jquery.min.js"></script>
+    <link href="../assets_new/css/rssi-modern.css?v=1.0.0" rel="stylesheet">
     <style>
-        .card-link {
-            color: inherit;
-            /* Inherit color from parent */
-        }
-
-        .card-body {
-            display: flex;
-            flex-direction: column;
-            align-items: center;
-        }
-
-        .icon {
-            font-size: 60px;
-            color: #444444;
-        }
+        .em-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }
+        .em-top p { margin: 0; color: var(--rm-sub); font-size: .92rem; }
+        .em-search { position: relative; min-width: 260px; }
+        .em-search i { position: absolute; left: 11px; top: 50%; transform: translateY(-50%); color: #98a2b3; }
+        .em-search input { padding-left: 32px; }
+        .em-group { background: #fff; border: 1px solid var(--rm-line); border-radius: var(--rm-radius); margin-bottom: 14px; }
+        .em-group > .hd { display: flex; align-items: center; gap: 10px; padding: 12px 16px; border-bottom: 1px solid var(--rm-line); }
+        .em-step { width: 26px; height: 26px; border-radius: 50%; background: var(--rm-brand-soft); color: var(--rm-brand); font-weight: 700; font-size: .82rem; display: inline-flex; align-items: center; justify-content: center; flex: none; }
+        .em-group > .hd h2 { font-size: 1rem; font-weight: 650; margin: 0; }
+        .em-group > .hd span.s { color: var(--rm-sub); font-size: .82rem; }
+        .em-links { display: grid; grid-template-columns: repeat(auto-fill, minmax(270px, 1fr)); gap: 10px; padding: 14px 16px; }
+        .em-link { display: flex; gap: 12px; align-items: flex-start; padding: 12px 14px; border: 1px solid var(--rm-line); border-radius: 12px; color: inherit; text-decoration: none; transition: background .12s, border-color .12s, transform .12s; }
+        .em-link:hover { background: var(--rm-brand-soft); border-color: #cfdcf8; color: inherit; transform: translateY(-1px); }
+        .em-link .ic { width: 38px; height: 38px; border-radius: 10px; background: #f3f5f8; color: #5f6b7a; display: inline-flex; align-items: center; justify-content: center; font-size: 1.15rem; flex: none; }
+        .em-link:hover .ic { background: #fff; color: var(--rm-brand); }
+        .em-link b { display: block; font-weight: 600; font-size: .93rem; color: var(--rm-ink); }
+        .em-link span { display: block; font-size: .8rem; color: var(--rm-sub); line-height: 1.4; margin-top: 2px; }
+        .em-none { display: none; }
     </style>
 </head>
 
-<body>
+<body class="rm">
     <?php include 'includes/header.php'; ?>
     <?php include 'inactive_session_expire_check.php'; ?>
 
     <main id="main" class="main">
-
         <div class="pagetitle">
             <h1><?php echo getPageTitle(); ?></h1>
             <?php echo generateDynamicBreadcrumb(); ?>
-        </div><!-- End Page Title -->
+        </div>
 
         <?php
-        // Year transition reminder (util/year_transition.php), for people who can open the Year Transition page
-        require_once __DIR__ . '/../../util/year_transition.php'; require_once __DIR__ . '/config/menu_config.php';
+        // Year transition reminder (util/year_transition.php), for Admins and Offline Managers who can open the page
+        require_once __DIR__ . '/../../util/year_transition.php';
         if (class_exists('MenuConfig') && MenuConfig::canAccessPage(YT_PAGE)) { yt_apply_due($con); echo yt_alert_html($con); }
         ?>
 
-        <section class="section dashboard">
-            <div class="row">
+        <section class="section">
+            <div class="em-top">
+                <p>Everything for exams, holistic cards and results, in the order it happens during the year.</p>
+                <div class="em-search"><i class="bi bi-search"></i><input type="search" class="form-control form-control-sm" id="emSearch" placeholder="Find a page" aria-label="Find a page"></div>
+            </div>
 
-                <!-- Reports -->
-                <div class="col-12">
-                    <div class="card">
+            <?php if (!$groups): ?>
+                <div class="rm-empty py-5"><i class="bi bi-lock"></i><div>You do not have access to any exam pages yet.</div></div>
+            <?php endif; ?>
 
-                        <div class="card-body">
-                            <br>
-
-                            <div class="container mt-5">
-                                <div class="row">
-                                    <?php if (MenuConfig::canAccessPage('exam_create.php')): ?>
-                                        <div class="col-md-4">
-                                            <a href="exam_create.php" class="card-link">
-                                                <div class="card text-center">
-                                                    <div class="card-body">
-                                                        <i class="bi bi-plus-circle-dotted icon"></i>
-                                                        <h5 class="card-title mt-3">Create Exam</h5>
-                                                        <p class="text-muted text-center small mt-2">Set up new examinations with schedules and details</p>
-                                                    </div>
-                                                </div>
-                                            </a>
-                                        </div>
-                                    <?php endif; ?>
-                                    <?php if (MenuConfig::canAccessPage('exam_allotment.php')): ?>
-                                        <div class="col-md-4">
-                                            <a href="exam_allotment.php" class="card-link">
-                                                <div class="card text-center">
-                                                    <div class="card-body">
-                                                        <i class="bi bi-pencil-square icon"></i>
-                                                        <h5 class="card-title mt-3">Marks Entry</h5>
-                                                        <p class="text-muted text-center small mt-2">Find the papers allotted to you and enter written and viva marks</p>
-                                                    </div>
-                                                </div>
-                                            </a>
-                                        </div>
-                                    <?php endif; ?>
-                                    <?php if (MenuConfig::canAccessPage('holistic_assign.php')): ?>
-                                        <div class="col-md-4">
-                                            <a href="holistic_assign.php" class="card-link">
-                                                <div class="card text-center">
-                                                    <div class="card-body">
-                                                        <i class="bi bi-journal-check icon"></i>
-                                                        <h5 class="card-title mt-3">Holistic Card Assignment</h5>
-                                                        <p class="text-muted text-center small mt-2">
-                                                            Assign Holistic Progress Cards to teachers and manage responsibilities
-                                                        </p>
-                                                    </div>
-                                                </div>
-                                            </a>
-                                        </div>
-                                    <?php endif; ?>
-                                    <?php if (MenuConfig::canAccessPage('class_teachers.php')): ?>
-                                        <div class="col-md-4">
-                                            <a href="class_teachers.php" class="card-link">
-                                                <div class="card text-center">
-                                                    <div class="card-body">
-                                                        <i class="bi bi-person-video3 icon"></i>
-                                                        <h5 class="card-title mt-3">Class Teachers</h5>
-                                                        <p class="text-muted text-center small mt-2">
-                                                            Set the class teacher for each centre and class by date; shown on the HPC
-                                                        </p>
-                                                    </div>
-                                                </div>
-                                            </a>
-                                        </div>
-                                    <?php endif; ?>
-                                    <?php if (MenuConfig::canAccessPage('academic_sessions.php')): ?>
-                                        <div class="col-md-4">
-                                            <a href="academic_sessions.php" class="card-link">
-                                                <div class="card text-center">
-                                                    <div class="card-body">
-                                                        <i class="bi bi-calendar-range icon"></i>
-                                                        <h5 class="card-title mt-3">Academic Sessions</h5>
-                                                        <p class="text-muted text-center small mt-2">
-                                                            Set when each session starts and ends; the HPC prints the next start date
-                                                        </p>
-                                                    </div>
-                                                </div>
-                                            </a>
-                                        </div>
-                                    <?php endif; ?>
-                                    <?php if (MenuConfig::canAccessPage('year_transition.php')): ?>
-                                        <div class="col-md-4">
-                                            <a href="year_transition.php" class="card-link">
-                                                <div class="card text-center">
-                                                    <div class="card-body">
-                                                        <i class="bi bi-arrow-up-right-circle icon"></i>
-                                                        <h5 class="card-title mt-3">Year Transition</h5>
-                                                        <p class="text-muted text-center small mt-2">
-                                                            Move students to their next class for the new session, before the Annual result
-                                                        </p>
-                                                    </div>
-                                                </div>
-                                            </a>
-                                        </div>
-                                    <?php endif; ?>
-                                    <?php if (MenuConfig::canAccessPage('holistic_cards.php')): ?>
-                                        <div class="col-md-4">
-                                            <a href="holistic_cards.php" class="card-link">
-                                                <div class="card text-center">
-                                                    <div class="card-body">
-                                                        <i class="bi bi-clipboard2-data icon"></i>
-                                                        <h5 class="card-title mt-3">Prepare Holistic Cards</h5>
-                                                        <p class="text-muted text-center small mt-2">
-                                                            Create and manage Holistic Progress Cards for students
-                                                        </p>
-                                                    </div>
-                                                </div>
-                                            </a>
-                                        </div>
-                                    <?php endif; ?>
-                                    <?php if (MenuConfig::canAccessPage('exam_summary_report.php')): ?>
-                                        <div class="col-md-4">
-                                            <a href="exam_summary_report.php" class="card-link">
-                                                <div class="card text-center">
-                                                    <div class="card-body">
-                                                        <i class="bi bi-file-text icon"></i>
-                                                        <h5 class="card-title mt-3">Exam Summary Report</h5>
-                                                        <p class="text-muted text-center small mt-2">Comprehensive overview of all examination activities</p>
-                                                    </div>
-                                                </div>
-                                            </a>
-                                        </div>
-                                    <?php endif; ?>
-                                    <?php if (MenuConfig::canAccessPage('progress_curve.php')): ?>
-                                        <div class="col-md-4">
-                                            <a href="progress_curve.php" class="card-link">
-                                                <div class="card text-center">
-                                                    <div class="card-body">
-                                                        <i class="bi bi-graph-up icon"></i>
-                                                        <h5 class="card-title mt-3">Students' Progress Curve</h5>
-                                                        <p class="text-muted text-center small mt-2">Track and analyze student performance trends</p>
-                                                    </div>
-                                                </div>
-                                            </a>
-                                        </div>
-                                    <?php endif; ?>
-                                    <?php if (MenuConfig::canAccessPage('performance_report.php')): ?>
-                                        <div class="col-md-4">
-                                            <a href="performance_report.php" class="card-link">
-                                                <div class="card text-center">
-                                                    <div class="card-body">
-                                                        <i class="bi bi-file-earmark-bar-graph icon"></i>
-                                                        <h5 class="card-title mt-3">Performance Report</h5>
-                                                        <p class="text-muted text-center small mt-2">Analyze term-wise exam performance and class results</p>
-                                                    </div>
-                                                </div>
-                                            </a>
-                                        </div>
-                                    <?php endif; ?>
-                                    <?php if (MenuConfig::canAccessPage('reexam.php')): ?>
-                                        <div class="col-md-4">
-                                            <a href="reexam.php" class="card-link">
-                                                <div class="card text-center">
-                                                    <div class="card-body">
-                                                        <i class="bi bi-arrow-repeat icon"></i>
-                                                        <h5 class="card-title mt-3">Re-examination Form</h5>
-                                                        <p class="text-muted text-center small mt-2">Process applications for supplementary examinations</p>
-                                                    </div>
-                                                </div>
-                                            </a>
-                                        </div>
-                                    <?php endif; ?>
-
-                                    <?php if (MenuConfig::canAccessPage('reexam_record.php')): ?>
-                                        <div class="col-md-4">
-                                            <a href="reexam_record.php" class="card-link">
-                                                <div class="card text-center">
-                                                    <div class="card-body">
-                                                        <i class="bi bi-archive icon"></i>
-                                                        <h5 class="card-title mt-3">Re-examination Records</h5>
-                                                        <p class="text-muted text-center small mt-2">View history and status of all re-examinations</p>
-                                                    </div>
-                                                </div>
-                                            </a>
-                                        </div>
-                                    <?php endif; ?>
-                                    <?php if (MenuConfig::canAccessPage('append-students.php')): ?>
-                                        <div class="col-md-4">
-                                            <a href="append-students.php" class="card-link">
-                                                <div class="card text-center">
-                                                    <div class="card-body">
-                                                        <i class="bi bi-person-plus icon"></i>
-                                                        <h5 class="card-title mt-3">Add Students (Post Exam Creation)</h5>
-                                                        <p class="text-muted text-center small mt-2">Enroll additional students after exam setup</p>
-                                                    </div>
-                                                </div>
-                                            </a>
-                                        </div>
-                                    <?php endif; ?>
-                                    <?php if (MenuConfig::canAccessPage('result-scheduler.php')): ?>
-                                        <div class="col-md-4">
-                                            <a href="result-scheduler.php" class="card-link">
-                                                <div class="card text-center">
-                                                    <div class="card-body">
-                                                        <i class="bi bi-calendar-event icon"></i>
-                                                        <h5 class="card-title mt-3">Result Scheduler</h5>
-                                                        <p class="text-muted text-center small mt-2">Plan and automate result declaration timelines</p>
-                                                    </div>
-                                                </div>
-                                            </a>
-                                        </div>
-                                    <?php endif; ?>
-                                </div>
-                            </div>
-
-                        </div>
+            <?php foreach ($groups as $n => $g): ?>
+                <div class="em-group">
+                    <div class="hd"><span class="em-step"><?= $n + 1 ?></span><h2><?= $h($g[0]) ?></h2><span class="s"><?= $h($g[2]) ?></span></div>
+                    <div class="em-links">
+                        <?php foreach ($g[3] as $l): ?>
+                            <a class="em-link" href="<?= $h($l[0]) ?>" data-q="<?= $h(mb_strtolower($l[2] . ' ' . $l[3] . ' ' . $g[0])) ?>">
+                                <span class="ic"><i class="bi <?= $h($l[1]) ?>"></i></span>
+                                <div><b><?= $h($l[2]) ?></b><span><?= $h($l[3]) ?></span></div>
+                            </a>
+                        <?php endforeach; ?>
                     </div>
                 </div>
-            </div><!-- End Reports -->
+            <?php endforeach; ?>
+            <div class="rm-empty py-4 em-none" id="emNone"><i class="bi bi-search"></i><div>No page matches your search.</div></div>
         </section>
-    </main><!-- End #main -->
+    </main>
 
     <a href="#" class="back-to-top d-flex align-items-center justify-content-center"><i class="bi bi-arrow-up-short"></i></a>
-
-    <!-- Vendor JS Files -->
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.2.3/dist/js/bootstrap.bundle.min.js" integrity="sha384-kenU1KFdBIe4zVF0s0G1M5b4hcpxyD9F7jL+jjXkk+Q2h455rYXK/7HAuoJl+0I4" crossorigin="anonymous"></script>
-
-    <!-- Template Main JS File -->
     <script src="../assets_new/js/main.js"></script>
-
-
+    <script>
+        // filter the links as you type; hide groups with no match
+        document.getElementById('emSearch').addEventListener('input', function () {
+            const q = this.value.trim().toLowerCase();
+            let any = false;
+            document.querySelectorAll('.em-group').forEach(g => {
+                let n = 0;
+                g.querySelectorAll('.em-link').forEach(a => { const on = !q || a.dataset.q.includes(q); a.style.display = on ? '' : 'none'; if (on) n++; });
+                g.style.display = n ? '' : 'none';
+                if (n) any = true;
+            });
+            document.getElementById('emNone').style.display = any ? 'none' : 'block';
+        });
+    </script>
 </body>
 
 </html>

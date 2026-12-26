@@ -9,8 +9,38 @@ if (!isLoggedIn("aid")) {
     exit;
 }
 validation();
-?>
+require_once __DIR__ . '/config/menu_config.php';
 
+/*
+ * Stock Management: every stock page, grouped by task.
+ * Each link shows only if the person can open that page (Access Panel); a group with no links is hidden.
+ * To add a page: add a line to its group below: [page, icon, title, one-line description].
+ */
+$groups = [
+    ['Stock movements', 'bi-arrow-left-right', 'Record what comes in and goes out.', [
+        ['stock_add.php', 'bi-box-arrow-in-down', 'Stock In', 'Record items received, with supplier and quantity.'],
+        ['stock_out.php', 'bi-box-arrow-up', 'Stock Out', 'Record items given out, sold or used.'],
+        ['create_ticket.php', 'bi-sliders', 'Stock Adjustment', 'Raise a ticket to correct a quantity after damage, loss or a counting error.'],
+    ]],
+    ['Items', 'bi-box-seam', 'What you stock and how it is priced.', [
+        ['items_management.php', 'bi-box-seam', 'Items', 'Add and edit items, their category and who can use them.'],
+        ['item_prices_management.php', 'bi-tag', 'Item Prices', 'Prices and discounts of items, with the dates they apply from.'],
+        ['units_management.php', 'bi-rulers', 'Units', 'Units items are counted in, such as kg, litre or piece.'],
+        ['group_management.php', 'bi-collection', 'Item Groups', 'Saved sets of items you can pick together on Stock Out.'],
+    ]],
+    ['Reports', 'bi-bar-chart', 'Stock levels and trends.', [
+        ['stock_in.php', 'bi-table', 'Stock Report', 'Quantity added and given out for each item, and what is left.'],
+        ['inventory-insights.php', 'bi-graph-up', 'Inventory Insights', 'Charts of stock levels and movement over time.'],
+    ]],
+];
+// keep only the links this person can open
+foreach ($groups as $i => $g) {
+    $groups[$i][3] = array_values(array_filter($g[3], fn($l) => MenuConfig::canAccessPage($l[0])));
+    if (!$groups[$i][3]) unset($groups[$i]);
+}
+$groups = array_values($groups);
+$h = fn($v) => htmlspecialchars((string) $v, ENT_QUOTES, 'UTF-8');
+?>
 <!DOCTYPE html>
 <html lang="en">
 
@@ -24,124 +54,44 @@ validation();
             dataLayer.push(arguments);
         }
         gtag('js', new Date());
+
         gtag('config', 'AW-11316670180');
     </script>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <?php include 'includes/meta.php' ?>
-
-    
-
-    <!-- Favicons -->
     <link href="../img/favicon.ico" rel="icon">
-    <!-- Vendor CSS Files -->
-    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.2.3/dist/css/bootstrap.min.css" rel="stylesheet">
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.2.3/dist/css/bootstrap.min.css" rel="stylesheet" integrity="sha384-rbsA2VBKQhggwzxH7pPCaAqO46MgnOM80zW1RWuH61DGLwZJEdK2Kadq2F9CUG65" crossorigin="anonymous">
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css">
-
-    <!-- Template Main CSS File -->
     <link href="../assets_new/css/style.css?v=1.1.0" rel="stylesheet">
-
+    <script src="https://cdn.jsdelivr.net/gh/manucaralmo/GlowCookies@3.0.1/src/glowCookies.min.js"></script>
+    <script>
+        glowCookies.start('en', { analytics: 'G-S25QWTFJ2S', policyLink: 'https://www.rssi.in/disclaimer' });
+    </script>
+    <link href="../assets_new/css/rssi-modern.css?v=1.0.0" rel="stylesheet">
     <style>
-        .icon {
-            font-size: 60px;
-            margin-bottom: 1rem;
-            transition: transform 0.3s ease;
-        }
-
-        .card-title {
-            font-weight: 600;
-            margin-bottom: 0.5rem;
-            font-size: 1.1rem;
-        }
-
-        .card-text {
-            color: #666;
-            font-size: 0.9rem;
-            flex-grow: 1;
-        }
-
-        #category-section .card {
-            height: 100%;
-            transition: transform 0.3s ease, box-shadow 0.3s ease, border-color 0.3s ease;
-            border: 2px solid #e0e0e0;
-            border-radius: 10px;
-            background: #fff;
-        }
-
-        #category-section .card:hover {
-            transform: translateY(-5px);
-            box-shadow: 0 10px 25px rgba(0, 0, 0, 0.15);
-            /* border-color: #0d6efd; */
-        }
-
-        #category-section .card:hover .icon {
-            transform: scale(1.1);
-        }
-
-        .category-header {
-            font-size: 1.25rem;
-            font-weight: 600;
-            color: #444;
-            margin-bottom: 1.5rem;
-            padding-bottom: 0.5rem;
-            border-bottom: 2px solid #e0e0e0;
-        }
-
-        .category-section {
-            margin-bottom: 2.5rem;
-        }
-
-        .icon-primary {
-            color: #0d6efd;
-        }
-
-        .icon-success {
-            color: #198754;
-        }
-
-        .icon-warning {
-            color: #ffc107;
-        }
-
-        .icon-danger {
-            color: #dc3545;
-        }
-
-        .icon-info {
-            color: #0dcaf0;
-        }
-
-        .icon-secondary {
-            color: #6c757d;
-        }
-
-        .icon-purple {
-            color: #6f42c1;
-        }
-
-        .icon-pink {
-            color: #d63384;
-        }
-
-        .icon-teal {
-            color: #20c997;
-        }
-
-        .icon-orange {
-            color: #fd7e14;
-        }
-
-        .icon-indigo {
-            color: #6610f2;
-        }
-
-        .icon-cyan {
-            color: #17a2b8;
-        }
+        .em-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }
+        .em-top p { margin: 0; color: var(--rm-sub); font-size: .92rem; }
+        .em-search { position: relative; min-width: 260px; }
+        .em-search i { position: absolute; left: 11px; top: 50%; transform: translateY(-50%); color: #98a2b3; }
+        .em-search input { padding-left: 32px; }
+        .em-group { background: #fff; border: 1px solid var(--rm-line); border-radius: var(--rm-radius); margin-bottom: 14px; }
+        .em-group > .hd { display: flex; align-items: center; gap: 10px; padding: 12px 16px; border-bottom: 1px solid var(--rm-line); }
+        .em-step { width: 26px; height: 26px; border-radius: 50%; background: var(--rm-brand-soft); color: var(--rm-brand); font-weight: 700; font-size: .82rem; display: inline-flex; align-items: center; justify-content: center; flex: none; }
+        .em-group > .hd h2 { font-size: 1rem; font-weight: 650; margin: 0; }
+        .em-group > .hd span.s { color: var(--rm-sub); font-size: .82rem; }
+        .em-links { display: grid; grid-template-columns: repeat(auto-fill, minmax(270px, 1fr)); gap: 10px; padding: 14px 16px; }
+        .em-link { display: flex; gap: 12px; align-items: flex-start; padding: 12px 14px; border: 1px solid var(--rm-line); border-radius: 12px; color: inherit; text-decoration: none; transition: background .12s, border-color .12s, transform .12s; }
+        .em-link:hover { background: var(--rm-brand-soft); border-color: #cfdcf8; color: inherit; transform: translateY(-1px); }
+        .em-link .ic { width: 38px; height: 38px; border-radius: 10px; background: #f3f5f8; color: #5f6b7a; display: inline-flex; align-items: center; justify-content: center; font-size: 1.15rem; flex: none; }
+        .em-link:hover .ic { background: #fff; color: var(--rm-brand); }
+        .em-link b { display: block; font-weight: 600; font-size: .93rem; color: var(--rm-ink); }
+        .em-link span { display: block; font-size: .8rem; color: var(--rm-sub); line-height: 1.4; margin-top: 2px; }
+        .em-none { display: none; }
     </style>
 </head>
 
-<body>
+<body class="rm">
     <?php include 'includes/header.php'; ?>
     <?php include 'inactive_session_expire_check.php'; ?>
 
@@ -149,288 +99,52 @@ validation();
         <div class="pagetitle">
             <h1><?php echo getPageTitle(); ?></h1>
             <?php echo generateDynamicBreadcrumb(); ?>
-        </div><!-- End Page Title -->
+        </div>
 
-        <section class="section dashboard">
-            <div class="row">
-                <div class="col-12">
-                    <div class="card">
-                        <div class="card-body">
-                            <br>
-                            <div class="container mt-3" id="category-section">
+        <section class="section">
+            <div class="em-top">
+                <p>Record stock coming in and going out, manage items and see reports.</p>
+                <div class="em-search"><i class="bi bi-search"></i><input type="search" class="form-control form-control-sm" id="emSearch" placeholder="Find a page" aria-label="Find a page"></div>
+            </div>
 
-                                <!-- Stock Operations Section -->
-                                <div class="category-section">
-                                    <h4 class="category-header">Stock Operations</h4>
-                                    <div class="row g-4">
-                                        <div class="col-md-4">
-                                            <a href="stock_add.php" class="card-link">
-                                                <div class="card text-center position-relative">
-                                                    <div class="card-body">
-                                                        <i class="bi bi-arrow-down-circle icon icon-success"></i>
-                                                        <h5 class="card-title mt-2">Stock In</h5>
-                                                        <p class="card-text">Record incoming stock items with supplier details and quantities.</p>
-                                                    </div>
-                                                </div>
-                                            </a>
-                                        </div>
+            <?php if (!$groups): ?>
+                <div class="rm-empty py-5"><i class="bi bi-lock"></i><div>You do not have access to any stock pages yet.</div></div>
+            <?php endif; ?>
 
-                                        <div class="col-md-4">
-                                            <a href="stock_out.php" class="card-link">
-                                                <div class="card text-center position-relative">
-                                                    <div class="card-body">
-                                                        <i class="bi bi-arrow-up-circle icon icon-danger"></i>
-                                                        <h5 class="card-title mt-2">Stock Out</h5>
-                                                        <p class="card-text">Record outgoing stock items for distribution, sales, or usage.</p>
-                                                    </div>
-                                                </div>
-                                            </a>
-                                        </div>
-
-                                        <div class="col-md-4">
-                                            <a href="create_ticket.php" class="card-link">
-                                                <div class="card text-center position-relative">
-                                                    <div class="card-body">
-                                                        <i class="bi bi-arrow-left-right icon icon-warning"></i>
-                                                        <h5 class="card-title mt-2">Stock Adjustment</h5>
-                                                        <p class="card-text">Adjust stock quantities for corrections, damages, or discrepancies.</p>
-                                                    </div>
-                                                </div>
-                                            </a>
-                                        </div>
-                                    </div>
-                                </div>
-
-                                <!-- Items Management Section -->
-                                <div class="category-section">
-                                    <h4 class="category-header">Items Management</h4>
-                                    <div class="row g-4">
-                                        <div class="col-md-4">
-                                            <a href="items_management.php" class="card-link">
-                                                <div class="card text-center position-relative">
-                                                    <div class="card-body">
-                                                        <i class="bi bi-box-seam icon icon-primary"></i>
-                                                        <h5 class="card-title mt-2">Items Management</h5>
-                                                        <p class="card-text">Add, edit, and manage inventory items with categories, access scope, and pricing.</p>
-                                                    </div>
-                                                </div>
-                                            </a>
-                                        </div>
-
-                                        <div class="col-md-4">
-                                            <a href="item_prices_management.php" class="card-link">
-                                                <div class="card text-center position-relative">
-                                                    <div class="card-body">
-                                                        <i class="bi bi-tag icon icon-success"></i>
-                                                        <h5 class="card-title mt-2">Item Prices Management</h5>
-                                                        <p class="card-text">Set and manage prices, discounts, and effective dates for items.</p>
-                                                    </div>
-                                                </div>
-                                            </a>
-                                        </div>
-
-                                        <div class="col-md-4">
-                                            <a href="units_management.php" class="card-link">
-                                                <div class="card text-center position-relative">
-                                                    <div class="card-body">
-                                                        <i class="bi bi-rulers icon icon-warning"></i>
-                                                        <h5 class="card-title mt-2">Units Management</h5>
-                                                        <p class="card-text">Manage measurement units (kg, liter, piece) used for inventory items.</p>
-                                                    </div>
-                                                </div>
-                                            </a>
-                                        </div>
-                                    </div>
-                                </div>
-
-                                <!-- Reports & Analytics Section -->
-                                <div class="category-section">
-                                    <h4 class="category-header">Reports & Analytics</h4>
-                                    <div class="row g-4">
-                                        <!-- <div class="col-md-4">
-                                            <a href="#" class="card-link">
-                                                <div class="card text-center position-relative">
-                                                    <div class="card-body">
-                                                        <i class="bi bi-bar-chart icon icon-info"></i>
-                                                        <h5 class="card-title mt-2">Inventory Insights</h5>
-                                                        <p class="card-text">Analytics dashboard with stock levels, trends, and performance metrics.</p>
-                                                    </div>
-                                                </div>
-                                            </a>
-                                        </div> -->
-
-                                        <div class="col-md-4">
-                                            <a href="stock_in.php" class="card-link">
-                                                <div class="card text-center position-relative">
-                                                    <div class="card-body">
-                                                        <i class="bi bi-file-earmark-text icon icon-secondary"></i>
-                                                        <h5 class="card-title mt-2">Stock Report</h5>
-                                                        <p class="card-text">Generate detailed stock reports with filtering and export options.</p>
-                                                    </div>
-                                                </div>
-                                            </a>
-                                        </div>
-
-                                        <div class="col-md-4">
-                                            <a href="inventory-insights.php" class="card-link">
-                                                <div class="card text-center position-relative">
-                                                    <div class="card-body">
-                                                        <i class="bi bi-clock-history icon icon-purple"></i>
-                                                        <h5 class="card-title mt-2">Transaction History</h5>
-                                                        <p class="card-text">View complete history of all stock movements and transactions.</p>
-                                                    </div>
-                                                </div>
-                                            </a>
-                                        </div>
-                                    </div>
-                                </div>
-
-                                <!-- Advanced Management Section -->
-                                <div class="category-section">
-                                    <h4 class="category-header">Advanced Management</h4>
-                                    <div class="row g-4">
-                                        <div class="col-md-4">
-                                            <a href="group_management.php" class="card-link">
-                                                <div class="card text-center position-relative">
-                                                    <div class="card-body">
-                                                        <i class="bi bi-collection icon icon-teal"></i>
-                                                        <h5 class="card-title mt-2">Item Group Management</h5>
-                                                        <p class="card-text">Create and manage item groups for bulk operations and categorization.</p>
-                                                    </div>
-                                                </div>
-                                            </a>
-                                        </div>
-
-                                        <!-- <div class="col-md-4">
-                                            <a href="supplier_management.php" class="card-link">
-                                                <div class="card text-center position-relative">
-                                                    <div class="card-body">
-                                                        <i class="bi bi-truck icon icon-orange"></i>
-                                                        <h5 class="card-title mt-2">Supplier Management</h5>
-                                                        <p class="card-text">Manage supplier information, contracts, and performance tracking.</p>
-                                                    </div>
-                                                </div>
-                                            </a>
-                                        </div>
-
-                                        <div class="col-md-4">
-                                            <a href="category_management.php" class="card-link">
-                                                <div class="card text-center position-relative">
-                                                    <div class="card-body">
-                                                        <i class="bi bi-tags icon icon-indigo"></i>
-                                                        <h5 class="card-title mt-2">Category Management</h5>
-                                                        <p class="card-text">Manage item categories and subcategories for better organization.</p>
-                                                    </div>
-                                                </div>
-                                            </a>
-                                        </div>
-
-                                        <div class="col-md-4">
-                                            <a href="location_management.php" class="card-link">
-                                                <div class="card text-center position-relative">
-                                                    <div class="card-body">
-                                                        <i class="bi bi-geo-alt icon icon-cyan"></i>
-                                                        <h5 class="card-title mt-2">Location Management</h5>
-                                                        <p class="card-text">Manage storage locations, racks, and bins for inventory items.</p>
-                                                    </div>
-                                                </div>
-                                            </a>
-                                        </div>
-
-                                        <div class="col-md-4">
-                                            <a href="batch_management.php" class="card-link">
-                                                <div class="card text-center position-relative">
-                                                    <div class="card-body">
-                                                        <i class="bi bi-boxes icon icon-pink"></i>
-                                                        <h5 class="card-title mt-2">Batch Management</h5>
-                                                        <p class="card-text">Track items by batch numbers, expiry dates, and manufacturing details.</p>
-                                                    </div>
-                                                </div>
-                                            </a>
-                                        </div>
-
-                                        <div class="col-md-4">
-                                            <a href="user_access_management.php" class="card-link">
-                                                <div class="card text-center position-relative">
-                                                    <div class="card-body">
-                                                        <i class="bi bi-shield-lock icon icon-danger"></i>
-                                                        <h5 class="card-title mt-2">User Access Control</h5>
-                                                        <p class="card-text">Manage user permissions and access levels for inventory operations.</p>
-                                                    </div>
-                                                </div>
-                                            </a>
-                                        </div> -->
-                                    </div>
-                                </div>
-
-                                <!-- Quick Actions Section -->
-                                <!-- <div class="category-section">
-                                    <h4 class="category-header">Quick Actions</h4>
-                                    <div class="row g-4">
-                                        <div class="col-md-3">
-                                            <a href="items_management.php?add=" class="card-link">
-                                                <div class="card text-center position-relative">
-                                                    <div class="card-body">
-                                                        <i class="bi bi-plus-circle icon icon-success"></i>
-                                                        <h5 class="card-title mt-2">Quick Add Item</h5>
-                                                        <p class="card-text">Quickly add a new item to inventory</p>
-                                                    </div>
-                                                </div>
-                                            </a>
-                                        </div>
-
-                                        <div class="col-md-3">
-                                            <a href="stock_in.php?quick=" class="card-link">
-                                                <div class="card text-center position-relative">
-                                                    <div class="card-body">
-                                                        <i class="bi bi-download icon icon-primary"></i>
-                                                        <h5 class="card-title mt-2">Quick Stock In</h5>
-                                                        <p class="card-text">Quick stock entry for urgent items</p>
-                                                    </div>
-                                                </div>
-                                            </a>
-                                        </div>
-
-                                        <div class="col-md-3">
-                                            <a href="low_stock_alert.php" class="card-link">
-                                                <div class="card text-center position-relative">
-                                                    <div class="card-body">
-                                                        <i class="bi bi-exclamation-triangle icon icon-warning"></i>
-                                                        <h5 class="card-title mt-2">Low Stock Alerts</h5>
-                                                        <p class="card-text">Items below reorder level</p>
-                                                    </div>
-                                                </div>
-                                            </a>
-                                        </div>
-
-                                        <div class="col-md-3">
-                                            <a href="expiry_alert.php" class="card-link">
-                                                <div class="card text-center position-relative">
-                                                    <div class="card-body">
-                                                        <i class="bi bi-exclamation-circle icon icon-danger"></i>
-                                                        <h5 class="card-title mt-2">Expiry Alerts</h5>
-                                                        <p class="card-text">Items nearing expiry date</p>
-                                                    </div>
-                                                </div>
-                                            </a>
-                                        </div>
-                                    </div>
-                                </div> -->
-
-                            </div>
-                        </div>
+            <?php foreach ($groups as $n => $g): ?>
+                <div class="em-group">
+                    <div class="hd"><span class="em-step"><i class="bi <?= $h($g[1]) ?>"></i></span><h2><?= $h($g[0]) ?></h2><span class="s"><?= $h($g[2]) ?></span></div>
+                    <div class="em-links">
+                        <?php foreach ($g[3] as $l): ?>
+                            <a class="em-link" href="<?= $h($l[0]) ?>" data-q="<?= $h(mb_strtolower($l[2] . ' ' . $l[3] . ' ' . $g[0])) ?>">
+                                <span class="ic"><i class="bi <?= $h($l[1]) ?>"></i></span>
+                                <div><b><?= $h($l[2]) ?></b><span><?= $h($l[3]) ?></span></div>
+                            </a>
+                        <?php endforeach; ?>
                     </div>
                 </div>
-            </div>
+            <?php endforeach; ?>
+            <div class="rm-empty py-4 em-none" id="emNone"><i class="bi bi-search"></i><div>No page matches your search.</div></div>
         </section>
     </main>
 
     <a href="#" class="back-to-top d-flex align-items-center justify-content-center"><i class="bi bi-arrow-up-short"></i></a>
-
-    <!-- Vendor JS Files -->
-    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.2.3/dist/js/bootstrap.bundle.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.2.3/dist/js/bootstrap.bundle.min.js" integrity="sha384-kenU1KFdBIe4zVF0s0G1M5b4hcpxyD9F7jL+jjXkk+Q2h455rYXK/7HAuoJl+0I4" crossorigin="anonymous"></script>
     <script src="../assets_new/js/main.js"></script>
-
+    <script>
+        // filter the links as you type; hide groups with no match
+        document.getElementById('emSearch').addEventListener('input', function () {
+            const q = this.value.trim().toLowerCase();
+            let any = false;
+            document.querySelectorAll('.em-group').forEach(g => {
+                let n = 0;
+                g.querySelectorAll('.em-link').forEach(a => { const on = !q || a.dataset.q.includes(q); a.style.display = on ? '' : 'none'; if (on) n++; });
+                g.style.display = n ? '' : 'none';
+                if (n) any = true;
+            });
+            document.getElementById('emNone').style.display = any ? 'none' : 'block';
+        });
+    </script>
 </body>
 
 </html>

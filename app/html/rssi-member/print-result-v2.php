@@ -194,6 +194,8 @@ $guardianLabel = !empty($student['relationwithstudent']) ? ucfirst(strtolower($s
         table.m td.s { text-align: left; font-weight: 600; white-space: nowrap; }
         table.m td.b { font-weight: 600; }
         table.m td.na { color: #aaa; }
+        table.m td.jl { font-style: italic; font-size: 9.5px; }
+        .jl-note { font-size: 9.5px; color: #444; margin: 3px 0 0; }
         table.m td.ab { font-weight: 700; }
         table.m small { color: #666; font-weight: 400; }
         table.m .sep { border-left: 2px solid #111; }
@@ -356,7 +358,9 @@ $guardianLabel = !empty($student['relationwithstudent']) ? ucfirst(strtolower($s
                                 <td class="s"><?= $e($subject) ?></td>
                                 <?php foreach (RC_TERMS as $t):
                                     $c = $cells[$t] ?? null;
-                                    if (!$c): ?>
+                                    if (!empty($card['joined_later'][$t])): ?>
+                                        <td class="sep na">–</td><td class="na">–</td><td class="na">–</td><td class="na">–</td>
+                                    <?php elseif (!$c): ?>
                                         <td class="sep na">–</td><td class="na">–</td><td class="na">–</td><td class="na">–</td>
                                     <?php else:
                                         $cell = function ($v, $full, $cls = '') use ($e) {
@@ -380,8 +384,12 @@ $guardianLabel = !empty($student['relationwithstudent']) ? ucfirst(strtolower($s
                         <tr>
                             <td class="l">Total</td>
                             <?php foreach (RC_TERMS as $t): $x = $card['terms'][$t] ?? null; ?>
-                                <td colspan="3" class="sep"><b><?= $x ? $e($num($x['got'])) . ' / ' . $e($num($x['full'])) . ' (' . $e($pct($x['pct'])) . ')' : '–' ?></b></td>
-                                <td><b><?= $e($x['grade'] ?? '') ?></b></td>
+                                <?php if (!empty($card['joined_later'][$t])): ?>
+                                    <td colspan="3" class="sep na">–</td><td class="na">–</td>
+                                <?php else: ?>
+                                    <td colspan="3" class="sep"><b><?= $x ? $e($num($x['got'])) . ' / ' . $e($num($x['full'])) . ' (' . $e($pct($x['pct'])) . ')' : '–' ?></b></td>
+                                    <td><b><?= $e($x['grade'] ?? '') ?></b></td>
+                                <?php endif; ?>
                             <?php endforeach; ?>
                             <td class="sep"><b><?= $o['full'] > 0 ? $e($num($o['got'])) . ' / ' . $e($num($o['full'])) : '–' ?></b> <small><?= $o['full'] > 0 ? $e($pct($o['pct'])) : '' ?></small></td>
                             <td><b><?= $e($o['grade']) ?></b></td>
@@ -389,19 +397,23 @@ $guardianLabel = !empty($student['relationwithstudent']) ? ucfirst(strtolower($s
                         <tr>
                             <td class="l"><?= $showRank === 'yes' ? 'Result · Rank' : 'Result' ?></td>
                             <?php foreach (RC_TERMS as $t): $x = $card['terms'][$t] ?? null; ?>
-                                <td colspan="4" class="sep"><?php if (!$x): ?>Not held yet<?php else: ?><b><?= $e(strtoupper($x['result'] ?: '–')) ?></b><?= $x['grade_desc'] ? ' <small>' . $e($x['grade_desc']) . '</small>' : '' ?><?= $showRank === 'yes' ? ' · ' . ($x['rank'] ? '<b>' . $e($x['rank']) . '</b>' : '***') : '' ?><?php endif; ?></td>
+                                <td colspan="4" class="sep"><?php $ts = $card['term_state'][$t] ?? ($x ? 'ok' : 'not_held'); if ($ts === 'joined_later'): ?>Joined after this exam<?php elseif ($ts === 'not_created'): ?>Not assessed<?php elseif (!$x): ?>Not held yet<?php else: ?><b><?= $e(strtoupper($x['result'] ?: '–')) ?></b><?= $x['grade_desc'] ? ' <small>' . $e($x['grade_desc']) . '</small>' : '' ?><?= $showRank === 'yes' ? ' · ' . ($x['rank'] ? '<b>' . $e($x['rank']) . '</b>' : '***') : '' ?><?php endif; ?></td>
                             <?php endforeach; ?>
                             <td colspan="2" class="sep"><b><?= $e(strtoupper($o['result'] ?: '–')) ?></b></td>
                         </tr>
                         <tr>
                             <td class="l">Attendance</td>
                             <?php foreach (RC_TERMS as $t): $x = $card['terms'][$t] ?? null; ?>
-                                <td colspan="4" class="sep"><?= $x && $x['att'] !== null ? '<b>' . $e(number_format($x['att'], 2)) . '%</b> <small>(' . $e(rc_date($x['att_from'])) . ' – ' . $e(rc_date($x['att_to'])) . ')</small>' : '–' ?></td>
+                                <td colspan="4" class="sep"><?= !empty($card['joined_later'][$t]) ? '–' : ($x && $x['att'] !== null ? '<b>' . $e(number_format($x['att'], 2)) . '%</b> <small>(' . $e(rc_date($x['att_from'])) . ' – ' . $e(rc_date($x['att_to'])) . ')</small>' : '–') ?></td>
                             <?php endforeach; ?>
                             <td colspan="2" class="sep"><?= $showRank === 'yes' ? '<small>Rank shown for 1st–3rd with 75%+</small>' : '' ?></td>
                         </tr>
                     </tfoot>
                 </table>
+                <?php if (array_filter($card['joined_later'] ?? [])):
+                    $cnt = $o['terms_counted'] ?? []; ?>
+                    <p class="jl-note">Admitted on <?= $e(rc_date($card['doa'])) ?>: the whole year is based on <?= $cnt ? $e(implode(' and ', array_map(fn($t) => $t . ' Exam', $cnt))) : 'the exams after admission' ?> only. Exams held before admission are not counted.</p>
+                <?php endif; ?>
             <?php endif; ?>
 
             <div class="sub"><b>Part B · Holistic development</b>

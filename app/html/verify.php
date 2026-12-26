@@ -103,6 +103,9 @@ $pct = fn($p) => number_format((float) $p, 2) . '%';
                         <thead><tr><th>Exam</th><th class="r">Percentage</th><th class="r">Grade</th><th class="r">Result</th></tr></thead>
                         <tbody>
                             <?php foreach (RC_TERMS as $t): if (!isset($card['terms'][$t])) continue; $x = $card['terms'][$t]; ?>
+                                <?php if (!empty($x['joined_later'])): ?>
+                                    <tr><td><?= $e($t) ?></td><td class="r" colspan="3" style="color:#8a94a3">Joined after this exam · not counted</td></tr>
+                                <?php continue; endif; ?>
                                 <tr>
                                     <td><?= $e($t) ?></td>
                                     <td class="r"><?= $x['full'] > 0 ? $pct($x['pct']) : '–' ?></td>
