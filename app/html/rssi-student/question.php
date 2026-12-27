@@ -61,7 +61,7 @@ sp_header('Question papers', 'questions');
                                 <td><?php echo sp_e($q['category'] ?? ''); ?><?php echo !empty($q['class']) ? ' <span class="sp-pill">' . sp_e($q['class']) . '</span>' : ''; ?></td>
                                 <td><?php echo sp_e($q['testcode'] ?? ''); ?></td>
                                 <td class="text-end"><?php echo sp_e($q['fullmarks'] ?? ''); ?></td>
-                                <td><?php echo $open ? sp_e($q['topic'] ?? '') : '<span class="text-muted">—</span>'; ?></td>
+                                <td><?php echo $open ? sp_e($q['topic'] ?? '') : '<span class="text-muted">–</span>'; ?></td>
                                 <td class="text-end">
                                     <?php if ($open && !empty($q['url'])): ?>
                                         <a class="btn btn-sm btn-outline-primary" href="<?php echo sp_e($q['url']); ?>" target="_blank" rel="noopener"><i class="bi bi-eye"></i> Open</a>

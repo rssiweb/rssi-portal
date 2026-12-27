@@ -166,7 +166,7 @@ if (!$result) {
                                                 <td><?= htmlspecialchars($row['created_by_name']) ?><br>
                                                     <?= htmlspecialchars((new DateTime($row['created_at']))->format('d/m/Y h:i A')); ?></td>
                                                 <td>
-                                                    <?= htmlspecialchars($row['event_location_name'] ?? $row['event_location'] ?? '—') ?>
+                                                    <?= htmlspecialchars($row['event_location_name'] ?? $row['event_location'] ?? '–') ?>
                                                 </td>
                                                 <td>
                                                     <?php
@@ -322,4 +322,4 @@ if (!$result) {
     </script>
 </body>
 
-</html>
+</html>

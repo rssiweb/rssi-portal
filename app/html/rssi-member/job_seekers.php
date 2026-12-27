@@ -101,7 +101,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
         case 'add_remark':
             $text = $p('remark');
             if ($text === '') $json(['success' => false, 'message' => 'Write the remark first.']);
-            $line = '[' . date('Y-m-d H:i:s') . '] ' . str_replace(["\r\n", "\n", "\r"], ' ', $text) . ' — ' . $fullname . "\n";
+            $line = '[' . date('Y-m-d H:i:s') . '] ' . str_replace(["\r\n", "\n", "\r"], ' ', $text) . ' – ' . $fullname . "\n";
             $r = pg_query_params($con, "UPDATE job_seeker_data SET remarks = COALESCE(remarks, '') || $1::text, updated_at = CURRENT_TIMESTAMP WHERE id = $2 RETURNING remarks", [$line, $id]);
             $json($r && pg_num_rows($r) ? ['success' => true, 'message' => 'Remark added.', 'remarks' => pg_fetch_result($r, 0, 0)] : ['success' => false, 'message' => 'Could not add the remark.']);
         case 'update_job_seeker':

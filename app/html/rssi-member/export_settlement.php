@@ -65,7 +65,7 @@ if ($status === 'unsettled') {
         WHERE p.is_settled = FALSE";
 
     // Add location filter if selected
-    // preferredbranch and basebranch now store location IDs — compare directly.
+    // preferredbranch and basebranch now store location IDs – compare directly.
     if (!empty($location)) {
         $locationId = pg_escape_string($con, $location);
         $query .= " AND (s.preferredbranch::int = '$locationId'::int

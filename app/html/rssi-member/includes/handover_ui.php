@@ -124,7 +124,7 @@ if (!function_exists('hv_ip')) {
                 <?php if (!empty($a['photo'])): ?><img src="<?= hv_e($a['photo']) ?>" alt="" onerror="this.outerHTML='<div class=&quot;ph&quot;><?= hv_e($ini) ?></div>'"><?php else: ?><div class="ph"><?= hv_e($ini) ?></div><?php endif; ?>
                 <div class="flex-grow-1">
                     <h2><?= hv_e($a['fullname']) ?> <span class="rm-pill <?= $active ? 'ok' : 'muted' ?>"><?= $active ? 'Active' : 'Inactive' ?></span></h2>
-                    <div class="hv-facts"><?php foreach ($facts as $k => $v): ?><div><span><?= hv_e($k) ?></span><?= hv_e($v !== '' && $v !== null ? $v : '—') ?></div><?php endforeach; ?></div>
+                    <div class="hv-facts"><?php foreach ($facts as $k => $v): ?><div><span><?= hv_e($k) ?></span><?= hv_e($v !== '' && $v !== null ? $v : '–') ?></div><?php endforeach; ?></div>
                 </div>
                 <?php if ($right): ?><div><?= $right ?></div><?php endif; ?>
             </div>

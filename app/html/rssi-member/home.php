@@ -609,7 +609,7 @@ $isSunday = date('w') === '0';
 
           <button type="button" class="yd-tile" id="ydTasks">
             <div class="k"><i class="bi bi-list-check"></i> Pending tasks</div>
-            <div class="v" id="ydTasksN">—</div>
+            <div class="v" id="ydTasksN">–</div>
             <div class="s" id="ydTasksS">Checking…</div>
           </button>
 
@@ -775,7 +775,7 @@ $isSunday = date('w') === '0';
                     <?php if ($b['mine'] && (int)$b['mine']['rk'] > 5): ?>
                       You're <b>#<?php echo (int)$b['mine']['rk']; ?></b> of <?php echo $b['count']; ?> with <b><?php echo $hmNum($b['mine']['gems']); ?></b> gems.
                     <?php elseif ($b['mine']): ?>
-                      You're in the top 5 — well done!
+                      You're in the top 5 – well done!
                     <?php else: ?>
                       No gems for you <?php echo $k === 'all' ? 'yet' : 'in this period'; ?>. Recognitions earn gems.
                     <?php endif; ?>
@@ -1077,7 +1077,7 @@ $isSunday = date('w') === '0';
         if (evs.length) {
           html += `<div class="dd-sec ${hol.length ? 'mt-3' : ''}">Events</div>` + evs.map(e => {
             const classes = e.applicable_classes ? String(e.applicable_classes).replace(/[{}"]/g, '').split(',').filter(Boolean).join(', ') : '';
-            const time = e.is_full_day ? 'Full day' : [e.start_time, e.end_time].filter(Boolean).join(' – ') || '—';
+            const time = e.is_full_day ? 'Full day' : [e.start_time, e.end_time].filter(Boolean).join(' – ') || '–';
             return `<div class="dd-item e"><div class="top"><div class="nm">${esc(e.name)}</div><span class="dd-pill">${esc(e.type || 'Event')}</span></div>
               ${e.description ? `<div class="desc">${esc(e.description)}</div>` : ''}
               <div class="kv">
@@ -1085,7 +1085,7 @@ $isSunday = date('w') === '0';
                 ${!e.is_full_day && e.reporting_time ? `<div><span>Reporting</span>${esc(e.reporting_time)}</div>` : ''}
                 <div><span>Location</span>${esc(e.location || 'Not specified')}</div>
                 ${classes ? `<div><span>Classes</span>${esc(classes)}</div>` : ''}
-                <div><span>Created by</span>${esc(e.created_by_name || e.created_by || '—')}</div>
+                <div><span>Created by</span>${esc(e.created_by_name || e.created_by || '–')}</div>
                 ${e.updated_by_name ? `<div><span>Last updated by</span>${esc(e.updated_by_name)}</div>` : ''}
               </div></div>`;
           }).join('');
@@ -1148,7 +1148,7 @@ $isSunday = date('w') === '0';
       fetch('pending_tasks_api.php?action=summary', { headers: { 'X-Requested-With': 'fetch' } })
         .then(r => r.json()).then(d => {
           const n = d && d.success ? d.total : null;
-          $('#ydTasksN').textContent = n === null ? '—' : n;
+          $('#ydTasksN').textContent = n === null ? '–' : n;
           $('#ydTasksS').textContent = n === null ? 'Open the bell to see them' : (n ? 'Tap to see them' : 'All caught up');
           if (n) $('#ydTasks').classList.add('t-warn');
         }).catch(() => { $('#ydTasksS').textContent = 'Open the bell to see them'; });

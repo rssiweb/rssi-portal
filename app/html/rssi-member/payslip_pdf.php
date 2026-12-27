@@ -31,7 +31,7 @@ function pp_t($s): string
 {
     $s = html_entity_decode(strip_tags((string)$s), ENT_QUOTES, 'UTF-8');
     global $PS_RUPEE;
-    $s = str_replace(['–', '‘', '’', '“', '”', '…', '•', '−', "\r"], ['-', "'", "'", '"', '"', '...', '-', '-', ''], $s);   // — and · exist in the PDF fonts
+    $s = str_replace(['–', '‘', '’', '“', '”', '…', '•', '−', "\r"], ['-', "'", "'", '"', '"', '...', '-', '-', ''], $s);   // – and · exist in the PDF fonts
     $hasRupee = !empty($PS_RUPEE);
     $parts = explode('₹', $s);
     $parts = array_map(fn($p) => mb_convert_encoding($p, 'Windows-1252', 'UTF-8'), $parts);
@@ -270,7 +270,7 @@ $draw = function (float $k, bool $paged) use ($PS_FONT, $verifyCode, $slip, $ref
         $dc($line); $pdf->Line($L, $pdf->GetY(), $L + $W, $pdf->GetY());
         foreach ($bonusRecent as $bm) {
             $room($rh + 1);
-            $vals = [$monthShort($bm['mo']) . ' ' . $bm['y'], (float)$bm['accrued'] ? $amt($bm['accrued']) : '—', (float)$bm['paid'] ? $amt($bm['paid']) : '—', $amt($bm['balance'])];
+            $vals = [$monthShort($bm['mo']) . ' ' . $bm['y'], (float)$bm['accrued'] ? $amt($bm['accrued']) : '–', (float)$bm['paid'] ? $amt($bm['paid']) : '–', $amt($bm['balance'])];
             foreach ($cols as $n => [$t, $w, $a]) { $font($n === 3 ? 'B' : '', 8.6); $tc($ink); $pdf->Cell($W * $w, $rh, pp_t($vals[$n]), 0, 0, $a); }
             $pdf->Ln();
             $dc([238, 241, 245]); $pdf->Line($L, $pdf->GetY(), $L + $W, $pdf->GetY());

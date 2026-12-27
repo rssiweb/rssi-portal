@@ -200,7 +200,7 @@ $fieldLabels = ['vendor_name' => 'Name', 'contact_person' => 'Contact person', '
                                                 $old = (string)($p['old_' . $k] ?? '');
                                                 $nv = (string)($new[$k] ?? '');
                                                 if ($old === $nv) continue; $any = true; ?>
-                                                <div class="cd-change"><span class="cd-sub"><?= $label ?>:</span> <del><?= $h($old) ?: '—' ?></del> → <ins><?= $h($nv) ?: '—' ?></ins></div>
+                                                <div class="cd-change"><span class="cd-sub"><?= $label ?>:</span> <del><?= $h($old) ?: '–' ?></del> → <ins><?= $h($nv) ?: '–' ?></ins></div>
                                             <?php endforeach; if (!$any): ?><span class="cd-sub">No visible change</span><?php endif; ?>
                                         </td>
                                         <td>
@@ -256,7 +256,7 @@ $fieldLabels = ['vendor_name' => 'Name', 'contact_person' => 'Contact person', '
                                     <tr class="<?= $active ? '' : 'off' ?>">
                                         <td><div class="cd-who"><span class="cd-av"><?= $h($initials($v['vendor_name'])) ?></span>
                                                 <div><b><?= $h($v['vendor_name']) ?></b><?php if (!empty($v['notes'])): ?><small title="<?= $h($v['notes']) ?>"><?= $h($v['notes']) ?></small><?php endif; ?></div></div></td>
-                                        <td><?= $h($v['contact_person']) ?: '<span class="cd-sub">—</span>' ?></td>
+                                        <td><?= $h($v['contact_person']) ?: '<span class="cd-sub">–</span>' ?></td>
                                         <td style="white-space:nowrap">
                                             <?php if ($canSee): ?>
                                                 <a class="cd-num" href="tel:<?= $h($v['contact_number']) ?>"><?= $h($v['contact_number']) ?></a>
@@ -264,7 +264,7 @@ $fieldLabels = ['vendor_name' => 'Name', 'contact_person' => 'Contact person', '
                                                 <span class="cd-num cd-sub" title="Ask an Admin or Centre In-charge for the full number"><?= $h($mask($v['contact_number'])) ?></span>
                                             <?php endif; ?>
                                         </td>
-                                        <td><?= $h($v['department']) ?: '<span class="cd-sub">—</span>' ?></td>
+                                        <td><?= $h($v['department']) ?: '<span class="cd-sub">–</span>' ?></td>
                                         <td><div class="cd-who"><span class="cd-av sm"><?= $h($initials($v['added_by_name'])) ?></span><span class="cd-sub"><?= $h($v['added_by_name'] ?: $v['added_by']) ?></span></div></td>
                                         <td style="white-space:nowrap">
                                             <span class="cd-chip <?= $active ? 'ok' : '' ?>"><?= $active ? 'Active' : 'Inactive' ?></span>

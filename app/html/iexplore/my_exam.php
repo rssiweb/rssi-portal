@@ -158,8 +158,8 @@ $num = fn($n) => rtrim(rtrim(number_format((float) $n, 1, '.', ''), '0'), '.');
 
         <div class="tiles">
             <div class="tile"><i class="bi bi-journal-check"></i><div class="k">Exams taken</div><div class="v"><?= $st['taken'] ?></div><div class="n"><?= $st['open'] ? $st['open'] . ' not finished' : 'All finished' ?></div></div>
-            <div class="tile"><i class="bi bi-graph-up"></i><div class="k">Average score</div><div class="v"><?= $avg !== null ? $avg . '%' : '—' ?></div><div class="n"><?= $st['done'] ? 'Across ' . $st['done'] . ' result' . ($st['done'] === 1 ? '' : 's') : 'No results yet' ?></div></div>
-            <div class="tile"><i class="bi bi-trophy"></i><div class="k">Best score</div><div class="v"><?= $st['best'] !== null ? $num($st['best']) . '%' : '—' ?></div><div class="n" title="<?= $e($st['best_exam']) ?>"><?= $st['best_exam'] ? $e($st['best_exam']) : 'Your best result shows here' ?></div></div>
+            <div class="tile"><i class="bi bi-graph-up"></i><div class="k">Average score</div><div class="v"><?= $avg !== null ? $avg . '%' : '–' ?></div><div class="n"><?= $st['done'] ? 'Across ' . $st['done'] . ' result' . ($st['done'] === 1 ? '' : 's') : 'No results yet' ?></div></div>
+            <div class="tile"><i class="bi bi-trophy"></i><div class="k">Best score</div><div class="v"><?= $st['best'] !== null ? $num($st['best']) . '%' : '–' ?></div><div class="n" title="<?= $e($st['best_exam']) ?>"><?= $st['best_exam'] ? $e($st['best_exam']) : 'Your best result shows here' ?></div></div>
             <div class="tile"><i class="bi bi-award"></i><div class="k">Certificates</div><div class="v"><?= $st['certs'] ?></div><div class="n">Ready to download</div></div>
         </div>
 

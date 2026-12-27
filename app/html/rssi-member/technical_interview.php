@@ -463,13 +463,13 @@ $docState = function ($name) use ($uploadedFiles) {
                             <div class="ti-sub"><?php echo $h($applicant['application_number']); ?> · <?php echo $h($applicant['application_status']); ?></div>
                             <div class="ti-facts">
                                 <div><i class="bi bi-calendar-event"></i><span>Interview</span> <?php echo $h($scheduled ? $fmt($applicant['tech_interview_schedule']) : 'Not scheduled'); ?></div>
-                                <div><i class="bi bi-briefcase"></i><span>Type</span> <?php echo $h($association ?: '—'); ?></div>
-                                <div><i class="bi bi-person-workspace"></i><span>Post</span> <?php echo $h(trim(($applicant['post_select'] ?? '') . ' · ' . ($applicant['job_select'] ?? ''), ' ·') ?: '—'); ?></div>
-                                <div><i class="bi bi-book"></i><span>Subject</span> <?php echo $h($applicant['subject1'] ?: '—'); ?></div>
+                                <div><i class="bi bi-briefcase"></i><span>Type</span> <?php echo $h($association ?: '–'); ?></div>
+                                <div><i class="bi bi-person-workspace"></i><span>Post</span> <?php echo $h(trim(($applicant['post_select'] ?? '') . ' · ' . ($applicant['job_select'] ?? ''), ' ·') ?: '–'); ?></div>
+                                <div><i class="bi bi-book"></i><span>Subject</span> <?php echo $h($applicant['subject1'] ?: '–'); ?></div>
                                 <div><i class="bi bi-telephone"></i><?php echo $h($applicant['telephone']); ?></div>
                                 <div><i class="bi bi-envelope"></i><?php echo $h($applicant['email']); ?></div>
-                                <div><i class="bi bi-mortarboard"></i><?php echo $h($applicant['education_qualification'] ?: '—'); ?></div>
-                                <div><i class="bi bi-person-vcard"></i><span>Aadhaar</span> <?php echo $h($aadhaar ?: '—'); ?></div>
+                                <div><i class="bi bi-mortarboard"></i><?php echo $h($applicant['education_qualification'] ?: '–'); ?></div>
+                                <div><i class="bi bi-person-vcard"></i><span>Aadhaar</span> <?php echo $h($aadhaar ?: '–'); ?></div>
                                 <div><i class="bi bi-person-check"></i><span>Taken by</span> <?php echo $h($assignedLabel ?: 'Not assigned (Admin)'); ?></div>
                             </div>
                         </div>
@@ -520,7 +520,7 @@ $docState = function ($name) use ($uploadedFiles) {
                                 <div class="ti-stat"><div class="k"><?php echo $h($label); ?></div><div class="v"><?php echo $interview[$col] === null || $interview[$col] === '' ? '<small>Not assessed</small>' : $h($interview[$col]) . ' <small>/ 10</small>'; ?></div></div>
                             <?php endforeach; ?>
                             <div class="ti-stat"><div class="k">Written test (RTET)</div><div class="v"><?php echo $interview['written_test'] === null || $interview['written_test'] === '' ? '<small>Not given</small>' : $h($interview['written_test']); ?></div></div>
-                            <div class="ti-stat"><div class="k">Duration</div><div class="v"><?php echo $interview['interview_duration'] ? $h($interview['interview_duration']) . ' <small>min</small>' : '<small>—</small>'; ?></div></div>
+                            <div class="ti-stat"><div class="k">Duration</div><div class="v"><?php echo $interview['interview_duration'] ? $h($interview['interview_duration']) . ' <small>min</small>' : '<small>–</small>'; ?></div></div>
                         </div>
                         <div class="ti-sec">
                             <h6>Documents checked</h6>

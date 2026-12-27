@@ -360,7 +360,7 @@ $preview = sc_calculate($startConfig, 12000);
                                 <tr>
                                     <td><?= $h($l['name']) ?></td>
                                     <td><?= ['pct' => $l['value'] . '%', 'fixed_month' => '₹/month', 'fixed_year' => '₹/year', 'leave' => $l['value'] . ' days', 'auto' => 'auto'][$l['rule']] ?></td>
-                                    <td class="text-end"><?= $l['rule'] === 'fixed_year' || $l['rule'] === 'leave' ? '—' : $rs($l['monthly']) ?></td>
+                                    <td class="text-end"><?= $l['rule'] === 'fixed_year' || $l['rule'] === 'leave' ? '–' : $rs($l['monthly']) ?></td>
                                     <td class="text-end"><?= $rs($l['annual']) ?></td>
                                     <td><?= $l['payslip'] ? '✓' : '' ?></td>
                                 </tr>
@@ -761,8 +761,8 @@ $preview = sc_calculate($startConfig, 12000);
                         <td><input class="form-control form-control-sm r-name" list="masterNames" value="${esc(r.name)}" placeholder="${ded ? 'Deduction name' : 'Item name'}"></td>
                         <td>${ruleSel}</td>
                         <td><div class="ss-val"><input type="number" min="0" step="${r.rule === 'pct' ? '0.01' : '1'}" class="form-control form-control-sm r-val" value="${r.value}"><span>${unit}</span></div></td>
-                        <td class="num">${yearlyOnly ? '<span class="ss-sub">—</span>' : (ded ? '–' : '') + inr(l.monthly)}</td>
-                        <td class="num">${ded ? '<span class="ss-sub">—</span>' : inr(l.annual)}</td>
+                        <td class="num">${yearlyOnly ? '<span class="ss-sub">–</span>' : (ded ? '–' : '') + inr(l.monthly)}</td>
+                        <td class="num">${ded ? '<span class="ss-sub">–</span>' : inr(l.annual)}</td>
                         <td class="text-center">${yearlyOnly ? '<span class="ss-sub" title="Yearly items are part of CTC only">CTC only</span>' : (ded ? '<i class="bi bi-check2 text-muted" title="Deductions are always in the payslip"></i>' : `<input type="checkbox" class="form-check-input r-pay" ${r.payslip ? 'checked' : ''}>`)}</td>
                         <td><button type="button" class="ss-x r-del" title="Remove"><i class="bi bi-x-lg"></i></button></td>
                     </tr>`;
@@ -783,7 +783,7 @@ $preview = sc_calculate($startConfig, 12000);
                         if (!idx.length && !autoRows.length) return;
                         html += `<tr class="grp"><td colspan="7">${title}</td></tr>`;
                         idx.forEach(i => html += rowHtml(cfg.rows[i], i, res.lines[i]));
-                        autoRows.forEach(a => html += `<tr class="auto"><td>${esc(a.name)} <span class="ss-chip blue">auto</span></td><td class="ss-sub">${esc(a.value)}</td><td></td><td class="num">${a.is_deduction ? '–' : ''}${inr(a.monthly)}</td><td class="num">${a.is_deduction ? '<span class="ss-sub">—</span>' : inr(a.annual)}</td><td class="text-center ss-sub">${a.is_deduction ? '<i class="bi bi-check2"></i>' : 'CTC only'}</td><td></td></tr>`);
+                        autoRows.forEach(a => html += `<tr class="auto"><td>${esc(a.name)} <span class="ss-chip blue">auto</span></td><td class="ss-sub">${esc(a.value)}</td><td></td><td class="num">${a.is_deduction ? '–' : ''}${inr(a.monthly)}</td><td class="num">${a.is_deduction ? '<span class="ss-sub">–</span>' : inr(a.annual)}</td><td class="text-center ss-sub">${a.is_deduction ? '<i class="bi bi-check2"></i>' : 'CTC only'}</td><td></td></tr>`);
                     });
                     $('#rowsTable tbody').html(html);
                     summary(res);
@@ -872,7 +872,7 @@ $preview = sc_calculate($startConfig, 12000);
                             l = res.lines[i],
                             r = cfg.rows[i];
                         const yearlyOnly = !r.deduct && (r.rule === 'fixed_year' || r.rule === 'leave');
-                        $(this).children().eq(3).html(yearlyOnly ? '<span class="ss-sub">—</span>' : (r.deduct ? '–' : '') + inr(l.monthly));
+                        $(this).children().eq(3).html(yearlyOnly ? '<span class="ss-sub">–</span>' : (r.deduct ? '–' : '') + inr(l.monthly));
                         if (!r.deduct) $(this).children().eq(4).text(inr(l.annual));
                     });
                     summary(res);

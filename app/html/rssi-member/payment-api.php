@@ -1186,7 +1186,7 @@ if (isset($_POST['form-type']) && $_POST['form-type'] == 'holiday') {
   $year     = isset($_POST['year'])     ? (int) $_POST['year']  : (int) date("Y");
   $location = isset($_POST['location']) ? trim($_POST['location']) : '';
 
-  // Base query — only public holidays
+  // Base query – only public holidays
   $sql = "SELECT
                 h.holiday_date,
                 TRIM(TO_CHAR(h.holiday_date, 'Day')) AS day,

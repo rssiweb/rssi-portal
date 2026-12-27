@@ -1387,7 +1387,7 @@ $filterQs = $_SERVER['QUERY_STRING'] ?? '';
                     <div class="fc-kpi">
                         <div class="k"><i class="bi bi-cash-coin"></i> Collected</div>
                         <div class="v"><?= $rs($summary['total_paid']) ?></div>
-                        <div class="s"><?= $collectRate !== null ? $collectRate . '% of fees + arrears' : '—' ?></div>
+                        <div class="s"><?= $collectRate !== null ? $collectRate . '% of fees + arrears' : '–' ?></div>
                         <div class="bar"><i style="width:<?= max(0, min(100, (int)$collectRate)) ?>%"></i></div>
                     </div>
                     <div class="fc-kpi">
@@ -1419,7 +1419,7 @@ $filterQs = $_SERVER['QUERY_STRING'] ?? '';
                     ?>
                     <div class="fc-kpi">
                         <div class="k"><i class="bi bi-heart-pulse"></i> Collection health</div>
-                        <div class="v d-flex align-items-center gap-2"><span><?= $avg ?? '—' ?><small class="fc-sub"> / 100</small></span><span class="fc-chip <?= $health[0] ?>" style="font-size:11px"><?= $health[1] ?></span></div>
+                        <div class="v d-flex align-items-center gap-2"><span><?= $avg ?? '–' ?><small class="fc-sub"> / 100</small></span><span class="fc-chip <?= $health[0] ?>" style="font-size:11px"><?= $health[1] ?></span></div>
                         <div class="s" title="Students who paid this month in full by the <?= FL_ONTIME_DAY ?>th"><b><?= $onT ?>/<?= $billed ?></b> paid on time
                             <?php if ($delta !== null): ?>
                                 · <span class="<?= $delta >= 0 ? 'text-success' : 'text-danger' ?>" title="Share paid on time, compared with <?= $h(date('F', strtotime($prev['ym'] . '-01'))) ?>"><?= $delta >= 0 ? '▲' : '▼' ?><?= abs($delta) ?>% vs <?= $h(date('M', strtotime($prev['ym'] . '-01'))) ?></span>
@@ -1465,7 +1465,7 @@ $filterQs = $_SERVER['QUERY_STRING'] ?? '';
                             <ul class="fc-list">
                                 <?php foreach ($topDue as $t): ?>
                                     <li>
-                                        <span><span class="nm"><?= $h($t['studentname']) ?></span><br><span class="fc-sub"><?= $h($t['student_id']) ?> · score <?= $t['score']['score'] ?? '—' ?></span></span>
+                                        <span><span class="nm"><?= $h($t['studentname']) ?></span><br><span class="fc-sub"><?= $h($t['student_id']) ?> · score <?= $t['score']['score'] ?? '–' ?></span></span>
                                         <span class="d-flex align-items-center gap-2"><b style="color:var(--red)"><?= $rs($t['due_amount']) ?></b>
                                             <button type="button" class="fc-btn wa sm send-whatsapp" title="Send reminder" data-student-name="<?= $h($t['studentname']) ?>" data-contact="<?= $h($t['contact']) ?>" data-due-amount="<?= $h($t['due_amount']) ?>"><i class="bi bi-whatsapp"></i></button></span>
                                     </li>
@@ -2634,7 +2634,7 @@ $filterQs = $_SERVER['QUERY_STRING'] ?? '';
                 $('#paymentStudentName').text(d.studentName);
                 $('#paymentStudentClass').text('· ' + d.studentClass + ' · ' + d.studentId);
                 $('#pmFee').text(inr(d.fee, 0));
-                $('#pmConc').text(parseFloat(d.conc) > 0 ? '−' + inr(d.conc, 0) : '—');
+                $('#pmConc').text(parseFloat(d.conc) > 0 ? '−' + inr(d.conc, 0) : '–');
                 $('#pmCarry').text(parseFloat(d.carry) < 0 ? inr(d.carry, 0) + ' Cr' : inr(d.carry, 0));
                 $('#pmPaid').text(inr(d.paid, 0));
                 $('#paymentDueAmount').text(inr(currentDue) + (currentDue < 0 ? ' Cr' : '')).css('color', currentDue > 0 ? 'var(--red)' : 'var(--green)');

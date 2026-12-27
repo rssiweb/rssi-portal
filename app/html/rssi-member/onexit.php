@@ -145,12 +145,12 @@ $pill = [
                                         <td><div class="fw-semibold"><?= $h($x['fullname'] ?: $x['associate_id']) ?></div><div class="rm-meta"><?= $h($x['associate_id']) ?><?= $x['position'] ? ' · ' . $h(implode('-', array_slice(explode('-', $x['position']), 0, 2))) : '' ?><?= $x['filterstatus'] ? ' · ' . $h($x['filterstatus']) : '' ?></div></td>
                                         <td><span class="rm-pill <?= $pc ?>"><?= $pl ?></span></td>
                                         <td class="oe-step">
-                                            <?php if (!$x['onboard_initiated_on']): ?><span class="rm-meta">—</span>
+                                            <?php if (!$x['onboard_initiated_on']): ?><span class="rm-meta">–</span>
                                             <?php elseif ($x['onboarding_flag'] === 'yes'): ?><span class="ok"><i class="bi bi-check-circle-fill"></i></span>Done <?= $h($d($x['onboarding_submitted_on'])) ?>
                                             <?php else: ?><span class="wait"><i class="bi bi-clock"></i></span>Started <?= $h($d($x['onboard_initiated_on'])) ?><?php endif; ?>
                                         </td>
                                         <td class="oe-step">
-                                            <?php if (!$x['exit_initiated_on']): ?><span class="rm-meta">—</span>
+                                            <?php if (!$x['exit_initiated_on']): ?><span class="rm-meta">–</span>
                                             <?php elseif ($x['exit_flag'] === 'yes'): ?><span class="ok"><i class="bi bi-check-circle-fill"></i></span>Done <?= $h($d($x['exit_submitted_on'])) ?>
                                             <?php else: ?><span class="wait"><i class="bi bi-clock"></i></span>Started <?= $h($d($x['exit_initiated_on'])) ?><?php endif; ?>
                                         </td>

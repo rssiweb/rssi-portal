@@ -227,9 +227,9 @@ $uid = 'ph' . substr(md5($studentId . microtime()), 0, 6);
                                 <td><?= $e($p['category_name']) ?></td>
                                 <td class="num"><b>₹<?= number_format((float)$p['amount'], 2) ?></b></td>
                                 <td><span class="ph-chip <?= $online ? 'online' : 'cash' ?>"><?= $online ? 'Online' : 'Cash' ?></span></td>
-                                <td><?= $p['transaction_id'] ? $e($p['transaction_id']) : '<span class="ph-sub">—</span>' ?></td>
+                                <td><?= $p['transaction_id'] ? $e($p['transaction_id']) : '<span class="ph-sub">–</span>' ?></td>
                                 <td><?= $e($p['collected_by']) ?></td>
-                                <td><?= $p['notes'] ? $e($p['notes']) : '<span class="ph-sub">—</span>' ?></td>
+                                <td><?= $p['notes'] ? $e($p['notes']) : '<span class="ph-sub">–</span>' ?></td>
                             </tr>
                         <?php endforeach; ?>
                     </tbody>

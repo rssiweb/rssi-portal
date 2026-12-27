@@ -188,7 +188,7 @@ $sourceLabel = ['own' => 'Uploaded by you on iExplore', 'member' => 'From your R
                             </form>
                         </dd>
                         <dt>Account type</dt><dd><?= $e($typeLabel) ?></dd>
-                        <dt>Member since</dt><dd><?= $user['created_at'] ? $e(date('d M Y', strtotime($user['created_at']))) : '—' ?></dd>
+                        <dt>Member since</dt><dd><?= $user['created_at'] ? $e(date('d M Y', strtotime($user['created_at']))) : '–' ?></dd>
                     </dl>
                 </div>
             </div>

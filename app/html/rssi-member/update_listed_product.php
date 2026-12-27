@@ -34,7 +34,7 @@ if ($qty <= 0) {
 
 pg_query($con, "BEGIN");
 try {
-    // Lock the row — we need qty_sold to validate the new quantity.
+    // Lock the row – we need qty_sold to validate the new quantity.
     $lock = pg_query_params(
         $con,
         "SELECT id, quantity, qty_sold FROM product_listings WHERE id = $1 FOR UPDATE",

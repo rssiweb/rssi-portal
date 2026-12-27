@@ -38,7 +38,7 @@ if (!empty($selected_location) && !empty($selected_user_type)) {
         $filter_where = "AND s.preferredbranch = '" . pg_escape_string($con, $selected_location) . "'";
     } elseif ($selected_user_type === 'associate') {
         // Associate: user_id = associatenumber, location = basebranch
-        // NOTE: basebranch still stores the NAME — resolve from location id
+        // NOTE: basebranch still stores the NAME – resolve from location id
         $locNameRow = pg_fetch_assoc(pg_query_params(
             $con,
             "SELECT name FROM office_locations WHERE id = $1 LIMIT 1",

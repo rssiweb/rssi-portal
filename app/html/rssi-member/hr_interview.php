@@ -425,13 +425,13 @@ $avg = function ($row, $fields) {
                             <div class="ti-sub"><?php echo $h($applicant['application_number']); ?> · <?php echo $h($applicant['application_status']); ?></div>
                             <div class="ti-facts">
                                 <div><i class="bi bi-calendar-event"></i><span>HR interview</span> <?php echo $h($scheduled ? $fmt($applicant['hr_interview_schedule']) : 'Not scheduled'); ?></div>
-                                <div><i class="bi bi-briefcase"></i><span>Type</span> <?php echo $h($association ?: '—'); ?></div>
-                                <div><i class="bi bi-person-workspace"></i><span>Post</span> <?php echo $h(trim(($applicant['post_select'] ?? '') . ' · ' . ($applicant['job_select'] ?? ''), ' ·') ?: '—'); ?></div>
-                                <div><i class="bi bi-book"></i><span>Subject</span> <?php echo $h($applicant['subject1'] ?: '—'); ?></div>
+                                <div><i class="bi bi-briefcase"></i><span>Type</span> <?php echo $h($association ?: '–'); ?></div>
+                                <div><i class="bi bi-person-workspace"></i><span>Post</span> <?php echo $h(trim(($applicant['post_select'] ?? '') . ' · ' . ($applicant['job_select'] ?? ''), ' ·') ?: '–'); ?></div>
+                                <div><i class="bi bi-book"></i><span>Subject</span> <?php echo $h($applicant['subject1'] ?: '–'); ?></div>
                                 <div><i class="bi bi-telephone"></i><?php echo $h($applicant['telephone']); ?></div>
                                 <div><i class="bi bi-envelope"></i><?php echo $h($applicant['email']); ?></div>
-                                <div><i class="bi bi-mortarboard"></i><?php echo $h($applicant['education_qualification'] ?: '—'); ?></div>
-                                <div><i class="bi bi-person-vcard"></i><span>Aadhaar</span> <?php echo $h($aadhaar ?: '—'); ?></div>
+                                <div><i class="bi bi-mortarboard"></i><?php echo $h($applicant['education_qualification'] ?: '–'); ?></div>
+                                <div><i class="bi bi-person-vcard"></i><span>Aadhaar</span> <?php echo $h($aadhaar ?: '–'); ?></div>
                                 <div><i class="bi bi-person-check"></i><span>Taken by</span> <?php echo $h($assignedLabel ?: 'Not assigned (Admin)'); ?></div>
                             </div>
                         </div>
@@ -446,11 +446,11 @@ $avg = function ($row, $fields) {
                             <div class="ti-tech">
                                 <span class="ti-sub">Technical interview:</span>
                                 <?php foreach ($techLabels as $col => $label): ?>
-                                    <span><?php echo $h($label); ?> <b><?php echo ($tech[$col] === null || $tech[$col] === '') ? '—' : $h($tech[$col]) . ($col === 'written_test' ? '' : '/10'); ?></b></span>
+                                    <span><?php echo $h($label); ?> <b><?php echo ($tech[$col] === null || $tech[$col] === '') ? '–' : $h($tech[$col]) . ($col === 'written_test' ? '' : '/10'); ?></b></span>
                                 <?php endforeach; ?>
                                 <?php if ($techAvg !== null): ?><span class="ti-chip blue">Average <?php echo $h($techAvg); ?>/10</span><?php endif; ?>
                             </div>
-                            <?php if (!empty($tech['remarks'])): ?><div class="ti-sub mt-2"><i class="bi bi-chat-left-quote"></i> <?php echo $h($tech['remarks']); ?><?php echo $tech['submitted_by_name'] ? ' — ' . $h($tech['submitted_by_name']) : ''; ?></div><?php endif; ?>
+                            <?php if (!empty($tech['remarks'])): ?><div class="ti-sub mt-2"><i class="bi bi-chat-left-quote"></i> <?php echo $h($tech['remarks']); ?><?php echo $tech['submitted_by_name'] ? ' – ' . $h($tech['submitted_by_name']) : ''; ?></div><?php endif; ?>
                         <?php else: ?>
                             <span class="ti-sub"><i class="bi bi-info-circle"></i> No technical interview assessment yet.</span>
                         <?php endif; ?>
@@ -487,7 +487,7 @@ $avg = function ($row, $fields) {
                             <?php foreach ($scoreFields as $f => $label): ?>
                                 <div class="ti-stat"><div class="k"><?php echo $h($label); ?></div><div class="v"><?php echo ($hr[$f] === null || $hr[$f] === '') ? '<small>Not assessed</small>' : $h($hr[$f]) . ' <small>/ 10</small>'; ?></div></div>
                             <?php endforeach; ?>
-                            <div class="ti-stat"><div class="k">Duration</div><div class="v"><?php echo $hr['interview_duration'] ? $h($hr['interview_duration']) . ' <small>min</small>' : '<small>—</small>'; ?></div></div>
+                            <div class="ti-stat"><div class="k">Duration</div><div class="v"><?php echo $hr['interview_duration'] ? $h($hr['interview_duration']) . ' <small>min</small>' : '<small>–</small>'; ?></div></div>
                         </div>
                         <div class="ti-sec"><div class="row g-3">
                             <div class="col-md-6"><h6>Experience and qualifications</h6><div class="ti-text"><?php echo $h($hr['experience']); ?></div></div>

@@ -52,7 +52,7 @@ sp_header('Home', 'home');
                     <span><i class="bi bi-hash"></i><?php echo sp_e($sid); ?></span>
                     <?php if ($ctx['class']): ?><span><i class="bi bi-mortarboard"></i> <?php echo sp_e(trim($ctx['class'] . ($ctx['category'] ? ' · ' . $ctx['category'] : ''))); ?></span><?php endif; ?>
                     <?php if ($ctx['branch_name']): ?><span><i class="bi bi-geo-alt"></i> <?php echo sp_e($ctx['branch_name']); ?></span><?php endif; ?>
-                    <span class="sp-pill <?php echo $ctx['status'] === 'Active' ? 'ok' : ''; ?>"><?php echo sp_e($ctx['status'] ?: '—'); ?></span>
+                    <span class="sp-pill <?php echo $ctx['status'] === 'Active' ? 'ok' : ''; ?>"><?php echo sp_e($ctx['status'] ?: '–'); ?></span>
                 </div>
             </div>
         </div>

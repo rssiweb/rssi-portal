@@ -367,7 +367,7 @@ $preselect = (string) ($_GET['associateId'] ?? '');
                     let res;
                     try { res = await post({ action: 'send', associateId: p.id, channel: 'email' }); } catch (e) { res = { success: false, message: 'Request failed.' }; }
                     res.success ? ok++ : bad++;
-                    log.insertAdjacentHTML('beforeend', `<div><i class="bi ${res.success ? 'bi-check2 text-success' : 'bi-x-lg text-danger'}"></i> ${esc(p.name)} (${esc(p.id)}) — ${esc(res.message || '')}</div>`);
+                    log.insertAdjacentHTML('beforeend', `<div><i class="bi ${res.success ? 'bi-check2 text-success' : 'bi-x-lg text-danger'}"></i> ${esc(p.name)} (${esc(p.id)}) – ${esc(res.message || '')}</div>`);
                     log.scrollTop = log.scrollHeight;
                     bar.style.width = Math.round((i + 1) * 100 / list.length) + '%';
                 }

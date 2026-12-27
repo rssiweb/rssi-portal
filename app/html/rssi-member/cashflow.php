@@ -339,7 +339,7 @@ $inr = fn($n) => '₹' . number_format((float)$n, 2);
                     $id('mIn').textContent = money(res.totals.earnings); $id('mOut').textContent = money(res.totals.expenses);
                     $id('mNet').textContent = money(res.totals.net);
                     $id('mNet').style.color = res.totals.net < 0 ? 'var(--out)' : 'var(--in)';
-                }).catch(() => { ['mIn', 'mOut', 'mNet'].forEach(i => $id(i).textContent = '—'); })
+                }).catch(() => { ['mIn', 'mOut', 'mNet'].forEach(i => $id(i).textContent = '–'); })
                   .finally(() => document.querySelectorAll('.cf-stat').forEach(c => c.removeAttribute('aria-busy')));
             }
 
@@ -457,8 +457,8 @@ $inr = fn($n) => '₹' . number_format((float)$n, 2);
                         <td class="d" style="white-space:nowrap">${esc(fmtDate(t.transaction_date))}</td>
                         <td><div class="cf-what"><span class="cf-dot ${isIn ? 'in' : 'out'}"><i class="bi ${isIn ? 'bi-arrow-down-left' : 'bi-arrow-up-right'}"></i></span>
                             <div><b>${esc(t.category_name || 'No category')}</b><span>${esc(t.notes || '')}<span class="d-sm-none">${t.notes ? ' · ' : ''}${esc(fmtDate(t.transaction_date))}</span></span></div></div></td>
-                        <td class="r ${t.receipt_drive_url ? '' : 'none'}">${t.receipt_drive_url ? `<a class="cf-rcpt" href="${esc(t.receipt_drive_url)}" target="_blank" rel="noopener"><i class="bi bi-paperclip"></i> Receipt</a>` : '<span class="cf-sub">—</span>'}</td>
-                        <td class="by"><b>${esc(t.created_by_name || t.created_by || '—')}</b>${esc(fmtWhen(t.created_at))}</td>
+                        <td class="r ${t.receipt_drive_url ? '' : 'none'}">${t.receipt_drive_url ? `<a class="cf-rcpt" href="${esc(t.receipt_drive_url)}" target="_blank" rel="noopener"><i class="bi bi-paperclip"></i> Receipt</a>` : '<span class="cf-sub">–</span>'}</td>
+                        <td class="by"><b>${esc(t.created_by_name || t.created_by || '–')}</b>${esc(fmtWhen(t.created_at))}</td>
                         <td class="amt ${isIn ? 'in' : 'out'}">${isIn ? '+' : '−'} ${money(t.amount)}</td></tr>`;
                 }).join('');
             }

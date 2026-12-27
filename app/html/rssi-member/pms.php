@@ -260,7 +260,7 @@ $fmt = fn($d) => $d ? date('d M Y, g:i a', strtotime($d)) : '';
                                                             <span class="rm-pill wait">Not changed yet</span>
                                                         <?php elseif ($r['ch_on']): ?>
                                                             <?php echo $h($fmt($r['ch_on'])); ?><br><small><?php echo $r['ch_by'] === $r['id'] ? 'By themselves' : 'by ' . $h($r['ch_by']); ?></small>
-                                                        <?php else: ?><small>—</small><?php endif; ?>
+                                                        <?php else: ?><small>–</small><?php endif; ?>
                                                     </td>
                                                     <?php if ($rtype === 'Associate'): ?>
                                                         <td><?php echo in_array($r['twofa'], ['t', 'true', '1'], true) ? '<span class="rm-pill ok">On</span>' : '<span class="rm-pill muted">Off</span>'; ?></td>

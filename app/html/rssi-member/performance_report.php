@@ -666,7 +666,7 @@ if ($has_params) {
 }
 
 // =========================================================================
-// FORMAT 1: OFFICIAL WORD (.DOC) DOWNLOAD — A4 LANDSCAPE, EXACT LOOK & FEEL
+// FORMAT 1: OFFICIAL WORD (.DOC) DOWNLOAD – A4 LANDSCAPE, EXACT LOOK & FEEL
 // =========================================================================
 if ($format === 'doc' && $has_params && $has_data) {
     $safe_file = preg_replace('/[^A-Za-z0-9_\-]/', '_', "Performance_Review_{$exam_type}_{$academic_year}_{$location_name}");

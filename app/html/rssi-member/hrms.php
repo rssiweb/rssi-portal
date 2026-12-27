@@ -620,7 +620,7 @@ echo "<script>
             .content .table > tbody > tr > td:first-child { padding-top: 10px; }
             .content .table > tbody > tr { border-bottom: 1px solid #f1f4f8; display: block; padding-bottom: 8px; }
         }
-        .content .table td > span[id]:empty::after { content: '—'; color: #c3cbd6; }
+        .content .table td > span[id]:empty::after { content: '–'; color: #c3cbd6; }
         /* History pop-up filters */
         #employmentHistoryModal [data-filter] { border-radius: 99px; border: 1px solid var(--rm-line); background: #fff; color: #475569; font-weight: 600; padding: 4px 12px; }
         #employmentHistoryModal [data-filter]:hover { background: var(--rm-soft); color: var(--rm-ink); }
@@ -722,15 +722,15 @@ echo "<script>
                     <div class="primary-details">
                         <h2 class="hr-name">
                             <?= hrms_e($array['fullname']) ?>
-                            <span class="rm-pill <?= $isActive ? 'ok' : 'muted' ?>"><?= hrms_e($array['filterstatus'] ?: '—') ?></span>
+                            <span class="rm-pill <?= $isActive ? 'ok' : 'muted' ?>"><?= hrms_e($array['filterstatus'] ?: '–') ?></span>
                             <?php if (($array['absconding'] ?? '') === 'Yes'): ?><span class="rm-pill bad">Absconding</span><?php endif; ?>
                         </h2>
                         <div class="hr-sub"><?= hrms_e($array['associatenumber']) ?> · <?= hrms_e($array['position'] ?: 'No designation') ?><?= $array['engagement'] ? ' · ' . hrms_e($array['engagement']) : '' ?></div>
                         <div class="hr-facts">
-                            <div><span>Joined</span><?= !empty($array['doj']) ? hrms_e(date('d M Y', strtotime($array['doj']))) : '—' ?></div>
-                            <div><span>Base branch</span><?= hrms_e(locationName($locationMap, $array['basebranch']) ?: '—') ?></div>
-                            <div><span>Supervisor</span><?= hrms_e($supervisorLabel ?: '—') ?></div>
-                            <div><span>Grade</span><?= hrms_e($array['grade'] ?: '—') ?></div>
+                            <div><span>Joined</span><?= !empty($array['doj']) ? hrms_e(date('d M Y', strtotime($array['doj']))) : '–' ?></div>
+                            <div><span>Base branch</span><?= hrms_e(locationName($locationMap, $array['basebranch']) ?: '–') ?></div>
+                            <div><span>Supervisor</span><?= hrms_e($supervisorLabel ?: '–') ?></div>
+                            <div><span>Grade</span><?= hrms_e($array['grade'] ?: '–') ?></div>
                             <?php if (!empty($array['effectivedate'])): ?><div><span>Last working day</span><?= hrms_e(date('d M Y', strtotime($array['effectivedate']))) ?></div><?php endif; ?>
                         </div>
                         <div class="hr-links dropdowns-container">
@@ -752,9 +752,9 @@ echo "<script>
                     </div>
 
                     <div class="contact-info hr-contact">
-                        <div><i class="bi bi-telephone"></i><?= hrms_e($array['phone'] ?: '—') ?></div>
-                        <div><i class="bi bi-envelope"></i><?= hrms_e($array['email'] ?: '—') ?></div>
-                        <div><i class="bi bi-geo-alt"></i><?= hrms_e(locationName($locationMap, $array['depb']) ?: locationName($locationMap, $array['basebranch']) ?: '—') ?></div>
+                        <div><i class="bi bi-telephone"></i><?= hrms_e($array['phone'] ?: '–') ?></div>
+                        <div><i class="bi bi-envelope"></i><?= hrms_e($array['email'] ?: '–') ?></div>
+                        <div><i class="bi bi-geo-alt"></i><?= hrms_e(locationName($locationMap, $array['depb']) ?: locationName($locationMap, $array['basebranch']) ?: '–') ?></div>
                     </div>
                 </div>
 
@@ -2865,9 +2865,9 @@ echo "<script>
                         <div class="flex-grow-1">
                             <div class="mb-1">
                                 <span class="badge ${meta.color} me-2">${escapeHtml(meta.label)}</span>
-                                <span class="text-muted">${escapeHtml(row.old_value || '—')}</span>
+                                <span class="text-muted">${escapeHtml(row.old_value || '–')}</span>
                                 <i class="bi bi-arrow-right mx-1 text-muted"></i>
-                                <strong class="text-success">${escapeHtml(row.new_value || '—')}</strong>
+                                <strong class="text-success">${escapeHtml(row.new_value || '–')}</strong>
                             </div>
                             <div class="small text-muted">
                                 <i class="bi bi-calendar-range"></i>
@@ -2914,7 +2914,7 @@ echo "<script>
         }
 
         function formatDate(dateStr) {
-            if (!dateStr) return '—';
+            if (!dateStr) return '–';
             const d = new Date(dateStr);
             if (isNaN(d)) return dateStr;
             return d.toLocaleDateString('en-IN', {
@@ -3234,4 +3234,4 @@ echo "<script>
     </script>
 </body>
 
-</html>
+</html>

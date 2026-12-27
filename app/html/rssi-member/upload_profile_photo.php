@@ -91,7 +91,7 @@ try {
     $driveUrl = uploadeToDrive($file, $folderId, $baseFileName);
 
     if (empty($driveUrl) || !filter_var($driveUrl, FILTER_VALIDATE_URL)) {
-        throw new Exception('Drive upload failed — no valid URL returned.');
+        throw new Exception('Drive upload failed – no valid URL returned.');
     }
 
     // Save the uploaded photo and the approval request together

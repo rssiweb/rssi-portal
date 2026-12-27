@@ -149,7 +149,7 @@ if (!$result) {
 }
 $resultArr = pg_fetch_all($result);
 
-// ============ Summary query — only for single-day, no specific user ============
+// ============ Summary query – only for single-day, no specific user ============
 $resultArrcount = [];
 $totalCount     = 0;
 

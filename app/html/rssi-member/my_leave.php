@@ -155,14 +155,14 @@ $plain = fn($v) => html_entity_decode((string)($v ?? ''), ENT_QUOTES, 'UTF-8');
                                             <?php if ($note !== ''): ?>
                                                 <div class="ml-note <?= mb_strlen($note) > 80 ? 'clip' : '' ?>"><?= nl2br($h($note)) ?></div>
                                                 <?php if (mb_strlen($note) > 80): ?><button type="button" class="ml-more">Show more</button><?php endif; ?>
-                                            <?php else: ?><span class="rm-meta">—</span><?php endif; ?>
+                                            <?php else: ?><span class="rm-meta">–</span><?php endif; ?>
                                             <div class="rm-meta">Applied <?= $x['timestamp'] ? $h(date('d M Y, g:i a', strtotime($x['timestamp']))) : '' ?><?= $by ? ' · ' . $by : '' ?></div>
                                         </td>
                                         <td><?= lv_pill($s) ?></td>
                                         <td>
                                             <?php if (!empty($x['comment'])): ?><div class="ml-note"><?= $h($plain($x['comment'])) ?></div><?php endif; ?>
                                             <?php if ($reviewer || $x['reviewer_id']): ?><div class="rm-meta"><?= $h($reviewer ?: $x['reviewer_id']) ?><?= $x['reviewer_status_updated_on'] ?? null ? ' · ' . $h(date('d M Y', strtotime($x['reviewer_status_updated_on']))) : '' ?></div><?php endif; ?>
-                                            <?php if (empty($x['comment']) && !$reviewer && !$x['reviewer_id']): ?><span class="rm-meta">—</span><?php endif; ?>
+                                            <?php if (empty($x['comment']) && !$reviewer && !$x['reviewer_id']): ?><span class="rm-meta">–</span><?php endif; ?>
                                         </td>
                                         <td class="text-end">
                                             <?php if (preg_match('#^https://#i', (string)$x['docp'])): ?>

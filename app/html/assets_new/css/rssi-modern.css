@@ -1,5 +1,5 @@
 /*
- * RSSI modern look — shared by the redesigned portal pages.
+ * RSSI modern look – shared by the redesigned portal pages.
  * Turn it on for a page by linking this file (after the page's own styles) and adding class="rm" to <body>.
  * It only restyles: colours, corners, spacing, type. It does not move or hide anything, so page layouts and
  * scripts keep working as they are.

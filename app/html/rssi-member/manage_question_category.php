@@ -443,7 +443,7 @@ $J = JSON_HEX_TAG | JSON_HEX_AMP | JSON_UNESCAPED_UNICODE;
                 { label: 'Exams', sort: c => c.ex, desc: true, html: c => c.ex ? `<a href="exam_management.php">${c.ex}</a>` : '<span class="text-muted">0</span>' },
                 { label: 'Status', sort: c => c.active ? 0 : 1, html: c => `<span class="rm-pill ${c.active ? 'ok' : 'muted'}">${c.active ? 'Active' : 'Inactive'}</span>` }
             ];
-            if (HAS_CREATED) cols.push({ label: 'Created', sort: c => c.ts, desc: true, cls: 'text-nowrap small', html: c => esc(c.created || '—') });
+            if (HAS_CREATED) cols.push({ label: 'Created', sort: c => c.ts, desc: true, cls: 'text-nowrap small', html: c => esc(c.created || '–') });
             cols.push({ label: '', cls: 'text-end text-nowrap', html: c => `<button class="btn btn-sm btn-light" data-edit="${c.id}" title="Edit"><i class="bi bi-pencil"></i></button> <button class="btn btn-sm btn-light" data-toggle="${c.id}">${c.active ? 'Deactivate' : 'Activate'}</button>` });
 
             const grid = RMGrid({

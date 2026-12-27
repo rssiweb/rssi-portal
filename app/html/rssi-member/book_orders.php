@@ -228,7 +228,7 @@ $d = fn($v, $f = 'd M Y') => $v ? date($f, strtotime($v)) : '';
                                             <?php else: ?><span class="rm-pill ok">Returned</span><?php endif; ?>
                                         </td>
                                         <td class="text-end" style="white-space:nowrap">
-                                            <?php if ((float)$o['fine_amount'] > 0): ?><?= $money($o['fine_amount']) ?><div class="rm-meta"><?= $o['fine_settled'] === 't' ? 'Settled' : 'Not settled' ?></div><?php else: ?><span class="rm-meta">—</span><?php endif; ?>
+                                            <?php if ((float)$o['fine_amount'] > 0): ?><?= $money($o['fine_amount']) ?><div class="rm-meta"><?= $o['fine_settled'] === 't' ? 'Settled' : 'Not settled' ?></div><?php else: ?><span class="rm-meta">–</span><?php endif; ?>
                                         </td>
                                         <td>
                                             <div class="bo-acts">
@@ -321,7 +321,7 @@ $d = fn($v, $f = 'd M Y') => $v ? date($f, strtotime($v)) : '';
                     <?php if (!$settlements): ?><div class="rm-empty"><i class="bi bi-inbox"></i>No settlements in <?= $h($selected_academic_year) ?>.</div>
                     <?php else: ?>
                         <table class="bo-t"><thead><tr><th>Date</th><th class="text-end">Amount</th><th class="text-end">Fines</th><th>Settled by</th><th>Notes</th></tr></thead><tbody>
-                            <?php foreach ($settlements as $s): ?><tr><td><?= $h($d($s['settlement_date'])) ?></td><td class="text-end"><?= $money($s['amount']) ?></td><td class="text-end"><?= (int)$s['fine_count'] ?></td><td><?= $h($s['settled_by']) ?></td><td><?= $s['notes'] ? $h($s['notes']) : '<span class="rm-meta">—</span>' ?></td></tr><?php endforeach; ?>
+                            <?php foreach ($settlements as $s): ?><tr><td><?= $h($d($s['settlement_date'])) ?></td><td class="text-end"><?= $money($s['amount']) ?></td><td class="text-end"><?= (int)$s['fine_count'] ?></td><td><?= $h($s['settled_by']) ?></td><td><?= $s['notes'] ? $h($s['notes']) : '<span class="rm-meta">–</span>' ?></td></tr><?php endforeach; ?>
                         </tbody></table>
                     <?php endif; ?>
                 </div>

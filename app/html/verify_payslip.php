@@ -106,7 +106,7 @@ $month = $slip ? date('F', mktime(0, 0, 0, (int)$slip['paymonth'], 1)) . ' ' . $
                     <span class="k">Pay month</span><span class="v"><?php echo $h($month); ?></span>
                     <span class="k">Employee</span><span class="v"><?php echo $h(psv_mask_name($slip['fullname'])); ?></span>
                     <span class="k">Employee ID</span><span class="v"><?php echo $h($slip['employeeid']); ?></span>
-                    <span class="k">Issued on</span><span class="v"><?php echo $slip['payslip_issued_on'] ? $h(date('d M Y', strtotime($slip['payslip_issued_on']))) : '—'; ?></span>
+                    <span class="k">Issued on</span><span class="v"><?php echo $slip['payslip_issued_on'] ? $h(date('d M Y', strtotime($slip['payslip_issued_on']))) : '–'; ?></span>
                 </div>
 
                 <form method="POST" class="sec" autocomplete="off">

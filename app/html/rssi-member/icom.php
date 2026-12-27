@@ -790,7 +790,7 @@ validation();
                                 });
                         });
 
-                        // Save handler — only bound once
+                        // Save handler – only bound once
                         $(document).off('click', '#save-order-changes').on('click', '#save-order-changes', function() {
                             const btn = $(this);
                             btn.prop('disabled', true);

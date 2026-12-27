@@ -492,7 +492,7 @@ validation();
         }
 
         makeVendorSelect2($('#fVendor'), 'Unassigned', 'All vendors');
-        makeVendorSelect2($('#assignVendor'), '— Unassign —', 'Search vendor…', $('#assignModal'));
+        makeVendorSelect2($('#assignVendor'), '– Unassign –', 'Search vendor…', $('#assignModal'));
 
         // Re-add the selected option so the visible label persists after AJAX refresh
         $('#fVendor').on('select2:select', e => {
@@ -567,12 +567,12 @@ validation();
                 const img = r.image_proxy ?
                     `<img src="${escapeHtml(r.image_proxy)}" class="thumb" alt="" loading="lazy"
           onclick="previewImage('${escapeHtml(r.image_proxy)}')">` :
-                    '<span class="text-muted">—</span>';
+                    '<span class="text-muted">–</span>';
                 const available = Math.max(0, Number(r.quantity || 0) - Number(r.sold || 0));
                 const checked = selected.has(r.id) ? 'checked' : '';
                 const vendorCell = r.vendor_name ?
                     `<span class="small">${escapeHtml(r.vendor_name)}</span>` :
-                    '<span class="small text-muted">—</span>';
+                    '<span class="small text-muted">–</span>';
                 const fullySold = available <= 0;
                 const checkboxAttrs = fullySold ? 'disabled title="Sold out"' : '';
                 return `<tr>
@@ -591,7 +591,7 @@ validation();
                     <td>${statusBadge(r.quantity, r.sold)}</td>
                     <td>${vendorCell}</td>
                     <td class="small text-nowrap">${fmtDate(r.listed_date)}</td>
-                    <td class="small text-nowrap">${r.sold_date ? fmtDate(r.sold_date) : '<span class="text-muted">—</span>'}</td>
+                    <td class="small text-nowrap">${r.sold_date ? fmtDate(r.sold_date) : '<span class="text-muted">–</span>'}</td>
                                         <td class="text-end text-nowrap">
                         ${available > 0 ? `
                         <button class="btn btn-sm btn-outline-primary rounded-pill me-1"
@@ -705,7 +705,7 @@ validation();
             const r = pageRows.find(x => x.id === id);
             if (!r) return;
             document.getElementById('uId').value = r.id;
-            document.getElementById('uLabel').textContent = `${r.serial || ''} — ${r.item_name || ''}`;
+            document.getElementById('uLabel').textContent = `${r.serial || ''} – ${r.item_name || ''}`;
             document.getElementById('uSell').value = r.selling_price ?? '';
             document.getElementById('uDisc').value = r.discount ?? '';
             document.getElementById('uQty').value = r.quantity ?? 1;
@@ -761,7 +761,7 @@ validation();
             if (!r) return;
             soldAvailable = Math.max(0, Number(r.quantity || 0) - Number(r.sold || 0));
             document.getElementById('sId').value = r.id;
-            document.getElementById('sLabel').textContent = `${r.serial || ''} — ${r.item_name || ''}`;
+            document.getElementById('sLabel').textContent = `${r.serial || ''} – ${r.item_name || ''}`;
             document.getElementById('sAvailable').textContent = `Available: ${soldAvailable} of ${r.quantity}`;
             document.getElementById('sQty').value = 1;
             document.getElementById('sQty').max = soldAvailable;

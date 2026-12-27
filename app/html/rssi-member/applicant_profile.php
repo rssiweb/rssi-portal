@@ -352,7 +352,7 @@ if ($a) {
 
 $photoUrl = $a && !empty($a['applicant_photo']) ? processImageUrl($a['applicant_photo']) : '';
 $val = fn($k) => trim((string)($a[$k] ?? ''));
-$dash = fn($v) => ($v === null || trim((string)$v) === '') ? '—' : $v;
+$dash = fn($v) => ($v === null || trim((string)$v) === '') ? '–' : $v;
 $localTime = fn($ts) => $ts ? date('Y-m-d\TH:i', strtotime($ts)) : '';
 ?>
 <!doctype html>
@@ -534,7 +534,7 @@ $localTime = fn($ts) => $ts ? date('Y-m-d\TH:i', strtotime($ts)) : '';
                                 <?php foreach ($list as $r): ?>
                                     <tr>
                                         <td><strong><?php echo $h($r['applicant_name']); ?></strong><div class="ap-sub"><?php echo $h($r['application_number']); ?></div></td>
-                                        <td><span class="ap-chip <?php echo $tone($r['application_status']); ?>"><?php echo $h($r['application_status'] ?: '—'); ?></span></td>
+                                        <td><span class="ap-chip <?php echo $tone($r['application_status']); ?>"><?php echo $h($r['application_status'] ?: '–'); ?></span></td>
                                         <td class="hide-sm ap-sub"><?php echo $h(trim($r['association'] . ($r['post_select'] ? ' · ' . $r['post_select'] : ''), ' ·')); ?></td>
                                         <td class="hide-sm ap-sub"><?php echo $h($fmt($r['timestamp'], 'd M Y')); ?></td>
                                         <td class="text-end"><a class="ap-btn soft" href="?application_number=<?php echo urlencode($r['application_number']); ?>">Open <i class="bi bi-arrow-right"></i></a></td>
@@ -559,7 +559,7 @@ $localTime = fn($ts) => $ts ? date('Y-m-d\TH:i', strtotime($ts)) : '';
                             </div>
                             <div class="ap-sub"><?php echo $h($a['application_number']); ?> · applied <?php echo $h($fmt($a['timestamp'], 'd M Y')); ?></div>
                             <div class="ap-facts">
-                                <span><i class="bi bi-briefcase"></i><?php echo $h(trim($val('association') . ($val('post_select') !== '' ? ' · ' . $val('post_select') : ''), ' ·') ?: '—'); ?></span>
+                                <span><i class="bi bi-briefcase"></i><?php echo $h(trim($val('association') . ($val('post_select') !== '' ? ' · ' . $val('post_select') : ''), ' ·') ?: '–'); ?></span>
                                 <span><i class="bi bi-geo-alt"></i><?php echo $h($a['branch_name'] ?: $dash($a['branch'])); ?></span>
                                 <span><i class="bi bi-telephone"></i><?php echo $h($dash($a['telephone'])); ?></span>
                                 <span><i class="bi bi-envelope"></i><?php echo $h($dash($a['email'])); ?></span>
@@ -740,12 +740,12 @@ $localTime = fn($ts) => $ts ? date('Y-m-d\TH:i', strtotime($ts)) : '';
                     <div class="ap-card">
                         <h6 class="sec"><i class="bi bi-person"></i> Personal</h6>
                         <dl class="ap-dl">
-                            <dt>Date of birth</dt><dd><?php echo $h($a['date_of_birth'] ? $fmt($a['date_of_birth'], 'd M Y') . ' (' . (new DateTime($a['date_of_birth']))->diff(new DateTime())->y . ' yrs)' : '—'); ?></dd>
+                            <dt>Date of birth</dt><dd><?php echo $h($a['date_of_birth'] ? $fmt($a['date_of_birth'], 'd M Y') . ' (' . (new DateTime($a['date_of_birth']))->diff(new DateTime())->y . ' yrs)' : '–'); ?></dd>
                             <dt>Gender</dt><dd><?php echo $h($dash($a['gender'])); ?></dd>
                             <dt>Current address</dt><dd><?php echo $h($dash($a['postal_address'])); ?></dd>
                             <dt>Permanent address</dt><dd><?php echo $h($dash($a['permanent_address'])); ?></dd>
                             <dt>Caste</dt><dd><?php echo $h($dash($a['caste'])); ?></dd>
-                            <dt>National ID</dt><dd><?php echo $h(trim($val('identifier') . ' ' . $val('identifier_number')) ?: '—'); ?></dd>
+                            <dt>National ID</dt><dd><?php echo $h(trim($val('identifier') . ' ' . $val('identifier_number')) ?: '–'); ?></dd>
                             <dt>Heard about us</dt><dd><?php echo $h($dash($a['heard_about'])); ?></dd>
                         </dl>
                     </div>
@@ -765,7 +765,7 @@ $localTime = fn($ts) => $ts ? date('Y-m-d\TH:i', strtotime($ts)) : '';
                             <dt>Association</dt><dd><?php echo $h($dash($a['association'])); ?></dd>
                             <dt>Post</dt><dd><?php echo $h($dash($a['post_select'])); ?></dd>
                             <dt>Job code</dt><dd><?php echo $h($dash($a['job_select'])); ?></dd>
-                            <dt>Subjects</dt><dd><?php echo $h(implode(', ', array_filter([$val('subject1'), $val('subject2'), $val('subject3')])) ?: '—'); ?></dd>
+                            <dt>Subjects</dt><dd><?php echo $h(implode(', ', array_filter([$val('subject1'), $val('subject2'), $val('subject3')])) ?: '–'); ?></dd>
                             <dt>Medium</dt><dd><?php echo $h($dash($a['medium'])); ?></dd>
                             <dt>Preferred branch</dt><dd><?php echo $h($a['branch_name'] ?: $dash($a['branch'])); ?></dd>
                             <dt>Availability</dt><dd><?php echo $h($dash($a['availability'])); ?></dd>

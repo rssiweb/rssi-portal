@@ -222,7 +222,7 @@ if ($state === 'ok') {
                 <div class="grid2">
                     <div class="box">
                         <div class="k">Received from</div>
-                        <div class="n"><?php echo $h($d['fullname'] ?: '—'); ?></div>
+                        <div class="n"><?php echo $h($d['fullname'] ?: '–'); ?></div>
                         <div class="l">
                             <?php if (!empty($d['postaladdress'])): ?><?php echo nl2br($h($d['postaladdress'])); ?><br><?php endif; ?>
                             <?php if ($maskedId !== ''): ?><?php echo $h(strtoupper($idType)); ?>: <?php echo $h($maskedId); ?><br><?php endif; ?>
@@ -232,7 +232,7 @@ if ($state === 'ok') {
                     <div class="box">
                         <div class="k">Payment</div>
                         <div class="kv">
-                            <span>Transaction ID</span><span><?php echo $h($d['transactionid'] ?: '—'); ?></span>
+                            <span>Transaction ID</span><span><?php echo $h($d['transactionid'] ?: '–'); ?></span>
                             <span>Mode of payment</span><span>Online</span>
                             <?php if (!empty($d['bank_receipt_date'])): ?><span>Received in bank</span><span><?php echo date('d M Y', strtotime($d['bank_receipt_date'])); ?></span><?php endif; ?>
                             <span>Currency</span><span><?php echo $h($cur); ?></span>

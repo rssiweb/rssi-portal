@@ -931,7 +931,7 @@ filtered_students AS (
 -- 2) Expand student_class_days into actual dates ONCE, per location
 --    Includes class_start_time so we can gate 'A' marks on current time.
 --    GROUP BY ensures one row per (category, location, date) even if multiple
---    slots exist — we take the latest class_start_time for that day.
+--    slots exist – we take the latest class_start_time for that day.
 class_day_dates AS (
     SELECT
         cw.category,

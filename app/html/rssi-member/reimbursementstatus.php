@@ -403,7 +403,7 @@ $statusPill = function ($s, $closedon) {
                     <div class="meta"><?php echo @date("d M Y, g:i a", strtotime($array['timestamp'])); ?></div>
                   </td>
                   <?php if ($isAdminUser): ?>
-                    <td><?php echo $h(trim(($array['fullname'] ?? '') . ($array['studentname'] ?? '')) ?: '—'); ?><div class="meta"><?php echo $h($array['registrationid']); ?></div></td>
+                    <td><?php echo $h(trim(($array['fullname'] ?? '') . ($array['studentname'] ?? '')) ?: '–'); ?><div class="meta"><?php echo $h($array['registrationid']); ?></div></td>
                   <?php endif; ?>
                   <td class="purpose">
                     <div><?php echo $h($array['selectclaimheadfromthelistbelow']); ?></div>
@@ -415,7 +415,7 @@ $statusPill = function ($s, $closedon) {
                     <?php endif; ?>
                   </td>
                   <td class="text-end amt" data-order="<?php echo (float)$array['totalbillamount']; ?>"><?php echo $inr($array['totalbillamount']); ?></td>
-                  <td class="text-end amt" data-order="<?php echo (float)$array['approvedamount']; ?>"><?php echo $array['approvedamount'] !== null && $array['approvedamount'] !== '' ? $inr($array['approvedamount']) : '<span class="text-muted">—</span>'; ?></td>
+                  <td class="text-end amt" data-order="<?php echo (float)$array['approvedamount']; ?>"><?php echo $array['approvedamount'] !== null && $array['approvedamount'] !== '' ? $inr($array['approvedamount']) : '<span class="text-muted">–</span>'; ?></td>
                   <td>
                     <?php echo $statusPill($array['claimstatus'], $array['closedon']); ?>
                     <?php if ($array['transfereddate'] != null): ?><div class="meta">Paid <?php echo @date("d M Y", strtotime($array['transfereddate'])); ?></div><?php endif; ?>
@@ -969,7 +969,7 @@ $statusPill = function ($s, $closedon) {
           if (!c) return;
           // tidy the details: amounts in rupees, rows without a value hidden
           document.querySelectorAll('#myModal .totalbillamount').forEach((x) => { x.textContent = inr(c.totalbillamount); });
-          document.querySelectorAll('#myModal .approvedamount').forEach((x) => { x.textContent = c.approvedamount !== null && c.approvedamount !== '' ? inr(c.approvedamount) : '—'; });
+          document.querySelectorAll('#myModal .approvedamount').forEach((x) => { x.textContent = c.approvedamount !== null && c.approvedamount !== '' ? inr(c.approvedamount) : '–'; });
           let hasItems = false;
           try { hasItems = (typeof c.items === 'string' ? JSON.parse(c.items) : (c.items || [])).length > 1; } catch (e) { /* none */ }
           document.querySelectorAll('#myModal .kv').forEach((kv) => {

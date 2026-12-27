@@ -49,7 +49,7 @@ try {
     $newState = $newSold >= (int)$p['quantity'] ? 'sold'
         : ($newSold > 0 ? 'partial' : 'available');
 
-    // Avoid reusing $2 in a CASE comparison — Postgres can't infer a single
+    // Avoid reusing $2 in a CASE comparison – Postgres can't infer a single
     // type for a param that is both assigned to varchar and compared to text.
     $soldAtSql = ($newState === 'sold') ? 'NOW()' : 'sold_at';
 

@@ -364,7 +364,7 @@ $pill = fn($g, $s) => '<span class="dn-pill ' . $g . '">' . $h($g === 'review' ?
                                     $idType = trim((string)($r['id_type'] ?? '')); $idNo = trim((string)($r['id_number'] ?? '')); ?>
                                     <tr data-group="<?php echo $g; ?>">
                                         <td>
-                                            <div class="nm"><?php echo $h($r['fullname'] ?: '—'); ?></div>
+                                            <div class="nm"><?php echo $h($r['fullname'] ?: '–'); ?></div>
                                             <div class="meta"><?php echo $h($r['tel']); ?><?php echo $r['email'] ? ' · ' . $h($r['email']) : ''; ?></div>
                                         </td>
                                         <td>
@@ -373,10 +373,10 @@ $pill = fn($g, $s) => '<span class="dn-pill ' . $g . '">' . $h($g === 'review' ?
                                             <div class="meta"><?php echo $h($r['financial_year']); ?> · Online<?php echo $r['transactionid'] ? ' · Txn ' . $h($r['transactionid']) : ''; ?></div>
                                         </td>
                                         <td data-order="<?php echo $h($r['timestamp']); ?>"><?php echo date('d M Y', strtotime($r['timestamp'])); ?><div class="meta"><?php echo date('g:i a', strtotime($r['timestamp'])); ?></div></td>
-                                        <td data-order="<?php echo $h($r['bank_receipt_date'] ?? ''); ?>"><?php echo !empty($r['bank_receipt_date']) ? date('d M Y', strtotime($r['bank_receipt_date'])) : '<span class="meta">—</span>'; ?></td>
+                                        <td data-order="<?php echo $h($r['bank_receipt_date'] ?? ''); ?>"><?php echo !empty($r['bank_receipt_date']) ? date('d M Y', strtotime($r['bank_receipt_date'])) : '<span class="meta">–</span>'; ?></td>
                                         <td class="text-end amt" data-order="<?php echo (float)$r['amount']; ?>"><?php echo $h($money($r['amount'], $r['currency'])); ?></td>
                                         <td><?php echo $pill($g, $r['status']); ?></td>
-                                        <td><?php echo $idNo !== '' ? ($idType !== '' ? '<span class="meta">' . $h($idType) . '</span><br>' : '') . $h($idNo) : '<span class="meta">—</span>'; ?></td>
+                                        <td><?php echo $idNo !== '' ? ($idType !== '' ? '<span class="meta">' . $h($idType) . '</span><br>' : '') . $h($idNo) : '<span class="meta">–</span>'; ?></td>
                                         <td class="text-end">
                                             <?php if ($isAdmin): ?>
                                                 <div class="dropdown">
@@ -506,18 +506,18 @@ $pill = fn($g, $s) => '<span class="dn-pill ' . $g . '">' . $h($g === 'review' ?
                 if (!d) return;
                 txt(document.querySelector('.donationid'), d.donationid);
                 txt(document.querySelector('.message'), d.message || 'No message provided.');
-                txt(document.getElementById('rvName'), d.fullname || '—');
+                txt(document.getElementById('rvName'), d.fullname || '–');
                 txt(document.getElementById('rvAmount'), fmt(d.amount, d.currency));
-                txt(document.getElementById('rvContact'), [d.tel, d.email].filter(Boolean).join(' · ') || '—');
-                txt(document.getElementById('rvTxn'), d.transactionid || '—');
-                txt(document.getElementById('rvWhen'), d.timestamp ? new Date(d.timestamp.replace(' ', 'T')).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' }) : '—');
-                txt(document.getElementById('rvPan'), [d.id_type, d.id_number].filter(Boolean).join(' ') || '—');
+                txt(document.getElementById('rvContact'), [d.tel, d.email].filter(Boolean).join(' · ') || '–');
+                txt(document.getElementById('rvTxn'), d.transactionid || '–');
+                txt(document.getElementById('rvWhen'), d.timestamp ? new Date(d.timestamp.replace(' ', 'T')).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' }) : '–');
+                txt(document.getElementById('rvPan'), [d.id_type, d.id_number].filter(Boolean).join(' ') || '–');
                 document.getElementById('donationid').value = d.donationid;
                 document.getElementById('reviewer_status').value = d.status || '';
                 document.getElementById('reviewer_remarks').value = d.reviewer_remarks || '';
                 document.getElementById('bank_receipt_date').value = (d.bank_receipt_date || '').slice(0, 10);
-                txt(document.querySelector('.reviewedby'), d.reviewedby || '—');
-                txt(document.querySelector('.reviewedon'), d.reviewedon || '—');
+                txt(document.querySelector('.reviewedby'), d.reviewedby || '–');
+                txt(document.querySelector('.reviewedon'), d.reviewedon || '–');
                 const st = document.getElementById('status'), s = (d.status || '').toLowerCase();
                 st.className = 'dn-pill ms-auto me-3 ' + (s === 'approved' ? 'approved' : s === 'rejected' ? 'rejected' : 'review');
                 st.textContent = d.status || 'Under review';

@@ -425,7 +425,7 @@ $initials = function ($name) use ($h) {
                                                     <td><?= $h($b['contact_number']) ?><?php if (!empty($b['email'])): ?><small class="d-block hh-sub"><?= $h($b['email']) ?></small><?php endif; ?></td>
                                                     <td><?= $h($age) ?> · <?= $h($b['gender']) ?></td>
                                                     <td>
-                                                        <?php if (!$lk): ?><span class="hh-sub">—</span><?php endif; ?>
+                                                        <?php if (!$lk): ?><span class="hh-sub">–</span><?php endif; ?>
                                                         <?php foreach ($lk as $s): ?>
                                                             <div><?= $h($s['studentname']) ?> <span class="hh-chip <?= $s['filterstatus'] === 'Active' ? 'ok' : 'grey' ?>"><?= $h($s['filterstatus'] === 'Active' ? 'Active' : 'Inactive') ?></span><small class="d-block hh-sub"><?= $h($s['student_id']) ?></small></div>
                                                         <?php endforeach; ?>
@@ -532,11 +532,11 @@ $initials = function ($name) use ($h) {
                                                     </div></td>
                                                 <td style="white-space:nowrap"><?= $h($fmt($r['record_date'])) ?></td>
                                                 <td class="num"><?= $h($r['age_at_record']) ?></td>
-                                                <td class="num"><?= $r['height_cm'] !== null ? $h($r['height_cm']) . ' cm' : '—' ?></td>
-                                                <td class="num"><?= $r['weight_kg'] !== null ? $h($r['weight_kg']) . ' kg' : '—' ?></td>
-                                                <td class="num"><?= $r['bmi'] !== null ? number_format((float)$r['bmi'], 1) : '—' ?></td>
-                                                <td><?= $h($r['blood_pressure']) ?: '—' ?></td>
-                                                <td><?= $h($r['vision_left']) ?: '—' ?> / <?= $h($r['vision_right']) ?: '—' ?></td>
+                                                <td class="num"><?= $r['height_cm'] !== null ? $h($r['height_cm']) . ' cm' : '–' ?></td>
+                                                <td class="num"><?= $r['weight_kg'] !== null ? $h($r['weight_kg']) . ' kg' : '–' ?></td>
+                                                <td class="num"><?= $r['bmi'] !== null ? number_format((float)$r['bmi'], 1) : '–' ?></td>
+                                                <td><?= $h($r['blood_pressure']) ?: '–' ?></td>
+                                                <td><?= $h($r['vision_left']) ?: '–' ?> / <?= $h($r['vision_right']) ?: '–' ?></td>
                                                 <td><div class="d-flex flex-wrap gap-1">
                                                         <?php foreach (hh_statuses($r['age_at_record'], $r['bmi'], $r['blood_pressure'], $r['vision_left'], $r['vision_right']) as [$typ, $label, $cl, $ic, $desc]): ?>
                                                             <span class="hh-chip <?= $cl ?>" title="<?= $h($typ . ': ' . $desc) ?>"><i class="bi <?= $ic ?>"></i> <?= $h($label) ?></span>
@@ -557,8 +557,8 @@ $initials = function ($name) use ($h) {
                                                     </div></td>
                                                 <td style="white-space:nowrap"><?= $h($fmt($r['cycle_start_date'])) ?></td>
                                                 <td style="white-space:nowrap"><?= $r['cycle_end_date'] ? $h($fmt($r['cycle_end_date'])) : '<span class="hh-chip info">Ongoing</span>' ?></td>
-                                                <td><?= $days ? $days : '—' ?></td>
-                                                <td style="max-width:260px"><span class="d-inline-block text-truncate" style="max-width:260px" title="<?= $h($r['symptoms']) ?>"><?= $h($r['symptoms']) ?: '<span class="hh-sub">—</span>' ?></span></td>
+                                                <td><?= $days ? $days : '–' ?></td>
+                                                <td style="max-width:260px"><span class="d-inline-block text-truncate" style="max-width:260px" title="<?= $h($r['symptoms']) ?>"><?= $h($r['symptoms']) ?: '<span class="hh-sub">–</span>' ?></span></td>
                                                 <td class="hh-sub"><?= $h($r['recorded_by_name']) ?></td>
                                                 <td><div class="hh-acts">
                                                         <button class="hh-icon view-record" data-type="period" data-id="<?= $h($r['id']) ?>" title="View / print"><i class="bi bi-eye"></i></button>

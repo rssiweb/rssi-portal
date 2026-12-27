@@ -285,7 +285,7 @@ $resultArr = $result ? (pg_fetch_all($result) ?: []) : [];
                                                     <td><?= htmlspecialchars($row['remarks'] ?? '') ?></td>
                                                     <td>
                                                         <small class="text-muted">
-                                                            <?= htmlspecialchars($row['created_by_name'] ?? ($row['created_by'] ?? '—')) ?>
+                                                            <?= htmlspecialchars($row['created_by_name'] ?? ($row['created_by'] ?? '–')) ?>
                                                             <?php if (!empty($row['created_at'])): ?>
                                                                 <br><?= date('d-M-Y h:i A', strtotime($row['created_at'])) ?>
                                                             <?php endif; ?>
@@ -294,11 +294,11 @@ $resultArr = $result ? (pg_fetch_all($result) ?: []) : [];
                                                     <td>
                                                         <?php if (!empty($row['updated_at'])): ?>
                                                             <small class="text-muted">
-                                                                <?= htmlspecialchars($row['updated_by_name'] ?? ($row['updated_by'] ?? '—')) ?>
+                                                                <?= htmlspecialchars($row['updated_by_name'] ?? ($row['updated_by'] ?? '–')) ?>
                                                                 <br><?= date('d-M-Y h:i A', strtotime($row['updated_at'])) ?>
                                                             </small>
                                                         <?php else: ?>
-                                                            <span class="text-muted">—</span>
+                                                            <span class="text-muted">–</span>
                                                         <?php endif; ?>
                                                     </td>
                                                     <?php if (($role ?? '') === 'Admin'): ?>
@@ -350,7 +350,7 @@ $resultArr = $result ? (pg_fetch_all($result) ?: []) : [];
                 });
             <?php endif; ?>
 
-            // Edit button — populate the form
+            // Edit button – populate the form
             $(document).on('click', '.edit-btn', function() {
                 const $btn = $(this);
 

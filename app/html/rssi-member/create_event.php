@@ -144,7 +144,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $message_type = 'warning';
         } else {
             if (!empty($skipped)) {
-                $message = 'No new events created — event already exists at the selected location(s) on this date.';
+                $message = 'No new events created – event already exists at the selected location(s) on this date.';
                 $message_type = 'danger';
             } else {
                 $message = 'Error creating event: ' . implode('; ', $errors);

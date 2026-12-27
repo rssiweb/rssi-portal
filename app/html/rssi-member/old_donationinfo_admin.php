@@ -331,7 +331,7 @@ $fyShort = fn($y) => preg_match('/^(\d{4})-(\d{4})$/', $y, $m) ? 'FY ' . $m[1] .
                                     $name = trim(($r['firstname'] ?? '') . ' ' . ($r['lastname'] ?? '')); ?>
                                     <tr data-group="<?php echo $g; ?>">
                                         <td>
-                                            <div class="nm"><?php echo $h($name ?: '—'); ?></div>
+                                            <div class="nm"><?php echo $h($name ?: '–'); ?></div>
                                             <div class="meta"><?php echo $h($r['mobilenumber']); ?><?php echo $r['emailaddress'] ? ' · ' . $h($r['emailaddress']) : ''; ?></div>
                                         </td>
                                         <td>
@@ -339,14 +339,14 @@ $fyShort = fn($y) => preg_match('/^(\d{4})-(\d{4})$/', $y, $m) ? 'FY ' . $m[1] .
                                             <?php else: ?><span class="fw-medium"><?php echo $h($r['invoice']); ?></span><?php endif; ?>
                                             <div class="meta"><?php echo $h($r['year']); ?><?php echo $r['transactionid'] ? ' · Txn ' . $h($r['transactionid']) : ''; ?></div>
                                         </td>
-                                        <td data-order="<?php echo $h($r['timestamp']); ?>"><?php echo $r['timestamp'] ? date('d M Y', strtotime($r['timestamp'])) : '—'; ?><div class="meta"><?php echo $h($r['modeofpayment']); ?></div></td>
+                                        <td data-order="<?php echo $h($r['timestamp']); ?>"><?php echo $r['timestamp'] ? date('d M Y', strtotime($r['timestamp'])) : '–'; ?><div class="meta"><?php echo $h($r['modeofpayment']); ?></div></td>
                                         <td class="text-end amt" data-order="<?php echo $num($r['donatedamount']); ?>"><?php echo $h($money($num($r['donatedamount']), $r['currencyofthedonatedamount'])); ?></td>
-                                        <td class="purpose"><?php echo $h($r['youwantustospendyourdonationfor'] ?: '—'); ?></td>
+                                        <td class="purpose"><?php echo $h($r['youwantustospendyourdonationfor'] ?: '–'); ?></td>
                                         <td>
                                             <span class="dn-pill <?php echo $g; ?>"><?php echo ['accepted' => 'Accepted', 'hold' => 'On hold', 'rejected' => 'Rejected'][$g]; ?></span>
                                             <?php if ($g === 'accepted' && trim((string)$r['approvedby']) !== ''): ?><div class="meta">by <?php echo $h($r['approvedby']); ?></div><?php endif; ?>
                                         </td>
-                                        <td><?php echo trim((string)$r['uinumber']) !== '' ? '<span class="meta">' . $h($r['uitype']) . '</span><br>' . $h($r['uinumber']) : '<span class="meta">—</span>'; ?></td>
+                                        <td><?php echo trim((string)$r['uinumber']) !== '' ? '<span class="meta">' . $h($r['uitype']) . '</span><br>' . $h($r['uinumber']) : '<span class="meta">–</span>'; ?></td>
                                     </tr>
                                 <?php endforeach; ?>
                             </tbody>

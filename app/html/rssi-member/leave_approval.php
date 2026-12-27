@@ -1048,13 +1048,13 @@ $resultArr = $result ? pg_fetch_all($result) : [];
                 document.getElementById('modal-date').textContent = `${WD[d.getDay()]}, ${d.getDate()} ${MONTH[d.getMonth()]} ${d.getFullYear()}`;
                 document.getElementById('leave-details-content').innerHTML = list.length ? list.map(e => `
                     <div class="lv-item st-${stKey(e.status)}">
-                        <div class="top"><div><div class="nm">${esc(e.applicant_name || '—')}</div><div class="id">${esc(e.applicantid)} · ${esc(e.leaveid)}</div></div>
+                        <div class="top"><div><div class="nm">${esc(e.applicant_name || '–')}</div><div class="id">${esc(e.applicantid)} · ${esc(e.leaveid)}</div></div>
                             <span class="lv-pill st-${stKey(e.status)}">${esc(stLabel(e.status))}</span></div>
                         <div class="kv">
-                            <div><span>Leave type</span>${esc(e.typeofleave || '—')}${e.shift ? ' · ' + esc(e.shift) : ''}</div>
+                            <div><span>Leave type</span>${esc(e.typeofleave || '–')}${e.shift ? ' · ' + esc(e.shift) : ''}</div>
                             <div><span>Period</span>${e.fromdate === e.todate ? fmt(e.fromdate) : fmt(e.fromdate) + ' – ' + fmt(e.todate)}</div>
                             <div><span>Days</span>${num(e.days)}</div>
-                            <div><span>Reviewed by</span>${esc(e.reviewer_name || '—')}</div>
+                            <div><span>Reviewed by</span>${esc(e.reviewer_name || '–')}</div>
                         </div>
                         ${e.comment ? `<div class="note">${esc(e.comment)}</div>` : ''}
                     </div>`).join('') : '<p class="text-muted mb-0">No leave on this day.</p>';
@@ -1258,4 +1258,4 @@ $resultArr = $result ? pg_fetch_all($result) : [];
     </script>
 </body>
 
-</html>
+</html>

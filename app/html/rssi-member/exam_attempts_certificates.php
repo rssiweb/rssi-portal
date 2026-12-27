@@ -613,12 +613,12 @@ $J = JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_UNESCAPE
                 el: '#grid', rows: ROWS, key: 'key', search: '#q', filter: match, pageSize: 25, empty: 'No attempts match these filters.',
                 text: r => [r.name, r.email, r.contact, r.exam, r.group, r.master, r.no, r.session, r.attempt].join(' '),
                 columns: [
-                    { label: 'Candidate', sort: r => r.name, html: r => `<b>${esc(r.name)}</b><span class="ea-sub">${esc(r.email || '—')}</span>${r.contact || r.utype ? `<span class="ea-sub">${esc(r.contact)} ${r.utype ? `<span class="ea-tag">${esc(r.utype)}</span>` : ''}</span>` : ''}` },
-                    { label: 'Exam', sort: r => r.exam, html: r => `${esc(r.exam)}<span class="ea-sub">${esc([r.group, r.master].filter(Boolean).join(' › ') || '—')}</span>${r.cert ? '<span class="ea-tag on">Certification</span> ' : ''}${r.section ? '<span class="ea-tag">Section-wise</span>' : ''}` },
-                    { label: 'Score', sort: r => r.pct, desc: true, cls: 'text-nowrap', html: r => r.status === 'submitted' ? `<b>${esc(r.score || '0')}</b> / ${r.tq} <span class="text-muted small">${esc(r.pct_t)}</span><div class="ea-bar2"><i class="${r.cs === 'eligible' ? 'ok' : r.cs === 'not_met' ? 'no' : ''}" style="width:${Math.max(0, Math.min(100, r.pct || 0))}%"></i></div>${r.mastery !== '-' ? `<span class="ea-sub">Pass ${esc(r.mastery)}</span>` : ''}` : '<span class="text-muted">—</span>' },
+                    { label: 'Candidate', sort: r => r.name, html: r => `<b>${esc(r.name)}</b><span class="ea-sub">${esc(r.email || '–')}</span>${r.contact || r.utype ? `<span class="ea-sub">${esc(r.contact)} ${r.utype ? `<span class="ea-tag">${esc(r.utype)}</span>` : ''}</span>` : ''}` },
+                    { label: 'Exam', sort: r => r.exam, html: r => `${esc(r.exam)}<span class="ea-sub">${esc([r.group, r.master].filter(Boolean).join(' › ') || '–')}</span>${r.cert ? '<span class="ea-tag on">Certification</span> ' : ''}${r.section ? '<span class="ea-tag">Section-wise</span>' : ''}` },
+                    { label: 'Score', sort: r => r.pct, desc: true, cls: 'text-nowrap', html: r => r.status === 'submitted' ? `<b>${esc(r.score || '0')}</b> / ${r.tq} <span class="text-muted small">${esc(r.pct_t)}</span><div class="ea-bar2"><i class="${r.cs === 'eligible' ? 'ok' : r.cs === 'not_met' ? 'no' : ''}" style="width:${Math.max(0, Math.min(100, r.pct || 0))}%"></i></div>${r.mastery !== '-' ? `<span class="ea-sub">Pass ${esc(r.mastery)}</span>` : ''}` : '<span class="text-muted">–</span>' },
                     { label: 'Status', sort: r => r.status, html: r => statusPill(r.status) },
                     { label: 'Certificate', sort: r => r.cs, html: r => certPill(r) + (r.no ? `<span class="ea-sub"><code>${esc(r.no)}</code></span>` : '') },
-                    ...(FB_READY ? [{ label: 'Feedback', sort: r => r.fb, desc: true, cls: 'text-nowrap', html: r => r.fb === null ? '<span class="text-muted small">—</span>' : `${stars(r.fb)}${r.fb_text ? ' <i class="bi bi-chat-left-text text-muted" title="Has a comment"></i>' : ''}${r.fb_issues.length ? ` <i class="bi bi-flag text-warning" title="${esc(r.fb_issues.map(i => FB_ISSUES[i] || i).join(', '))}"></i>` : ''}` }] : []),
+                    ...(FB_READY ? [{ label: 'Feedback', sort: r => r.fb, desc: true, cls: 'text-nowrap', html: r => r.fb === null ? '<span class="text-muted small">–</span>' : `${stars(r.fb)}${r.fb_text ? ' <i class="bi bi-chat-left-text text-muted" title="Has a comment"></i>' : ''}${r.fb_issues.length ? ` <i class="bi bi-flag text-warning" title="${esc(r.fb_issues.map(i => FB_ISSUES[i] || i).join(', '))}"></i>` : ''}` }] : []),
                     { label: 'Taken', sort: r => r.ts, desc: true, cls: 'text-nowrap small', html: r => `${esc(r.date)}<span class="ea-sub">Session ${esc(r.session)}</span>` },
                     { label: '', cls: 'text-end text-nowrap', html: r => `<button class="btn btn-sm btn-light" data-view="${esc(r.key)}" title="Details"><i class="bi bi-eye"></i></button>${r.cs === 'eligible' ? ` <a class="btn btn-sm btn-light" href="?print_cert=${encodeURIComponent(r.session)}" target="_blank" title="View / print certificate"><i class="bi bi-award"></i></a>` : ''}` }
                 ],
@@ -662,14 +662,14 @@ $J = JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_UNESCAPE
                         <div class="d-flex flex-wrap justify-content-between gap-2"><div><b>Certificate</b> ${d.no ? `<code>${esc(d.no)}</code>` : ''}</div>${certPill(d)}</div>
                         <div class="small text-muted mt-1">${esc(d.reason)}</div></div>
                     <div class="ea-dl">
-                        ${item('Candidate', esc(d.name))}${item('Email', esc(d.email || '—'))}${item('Contact', esc(d.contact || '—'))}${item('User type', esc(d.utype || '—'))}
-                        ${item('Exam', esc(d.exam))}${item('Group › master', esc([d.group, d.master].filter(Boolean).join(' › ') || '—'))}
-                        ${item('Score', d.score !== '' ? esc(d.score) + ' / ' + d.tq + ' (' + esc(d.pct_t) + ')' : '—')}${item('Mastery needed', esc(d.mastery))}
+                        ${item('Candidate', esc(d.name))}${item('Email', esc(d.email || '–'))}${item('Contact', esc(d.contact || '–'))}${item('User type', esc(d.utype || '–'))}
+                        ${item('Exam', esc(d.exam))}${item('Group › master', esc([d.group, d.master].filter(Boolean).join(' › ') || '–'))}
+                        ${item('Score', d.score !== '' ? esc(d.score) + ' / ' + d.tq + ' (' + esc(d.pct_t) + ')' : '–')}${item('Mastery needed', esc(d.mastery))}
                         ${item('Session', esc(d.session) + ' · ' + esc(d.status))}${item('Attempt', '#' + d.attempt)}
                         ${item('Certification course', d.cert ? 'Yes' : 'No')}${item('Section-wise', d.section ? 'Yes' : 'No')}
-                        ${item('Language · duration', esc(d.lang || '—') + ' · ' + d.dur + ' min')}${item('Taken', esc(d.date))}
+                        ${item('Language · duration', esc(d.lang || '–') + ' · ' + d.dur + ' min')}${item('Taken', esc(d.date))}
                     </div>` + (FB_READY ? `<hr><div class="fw-semibold mb-2">Candidate feedback</div>` + (d.fb === null ? '<div class="small text-muted">No feedback for this attempt.</div>' :
-                        `<div class="ea-dl">${item('Rating', stars(d.fb) + ' ' + d.fb + ' of 5')}${item('Difficulty', esc(FB_DIFF[d.fb_diff] || '—'))}${item('Sent', esc(d.fb_date))}</div>
+                        `<div class="ea-dl">${item('Rating', stars(d.fb) + ' ' + d.fb + ' of 5')}${item('Difficulty', esc(FB_DIFF[d.fb_diff] || '–'))}${item('Sent', esc(d.fb_date))}</div>
                         ${d.fb_issues.length ? `<div class="mt-2 small"><b>Problems reported:</b> ${d.fb_issues.map(i => esc(FB_ISSUES[i] || i)).join(' · ')}</div>` : ''}
                         ${d.fb_text ? `<div class="fb-quote mt-2">${esc(d.fb_text)}</div>` : ''}`) : '');
                 $('dPrint').hidden = d.cs !== 'eligible';

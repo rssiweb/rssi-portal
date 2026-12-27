@@ -260,11 +260,11 @@ $prefNature = $old['account_nature'] ?? ($missing[0] ?? '');
                                 <span class="k">IFSC</span><span><?php echo $h($a['ifsc_code']); ?></span>
                                 <span class="k">Holder</span><span><?php echo $h($a['account_holder_name']); ?></span>
                                 <span class="k">Document</span>
-                                <span><?php if (!empty($a['passbook_page'])): ?><a href="<?php echo $h($a['passbook_page']); ?>" target="_blank" rel="noopener"><i class="bi bi-file-earmark-text"></i> Passbook page</a><?php else: ?><span class="text-muted">—</span><?php endif; ?></span>
+                                <span><?php if (!empty($a['passbook_page'])): ?><a href="<?php echo $h($a['passbook_page']); ?>" target="_blank" rel="noopener"><i class="bi bi-file-earmark-text"></i> Passbook page</a><?php else: ?><span class="text-muted">–</span><?php endif; ?></span>
                             </div>
                             <div class="acct-f">
                                 <span><i class="bi bi-clock-history"></i> Updated <?php echo $h(date('d M Y, g:i a', strtotime($a['updated_on']))); ?>
-                                    by <?php echo $h(($a['updated_by_name'] ?: $a['updated_by']) ?: '—'); ?></span>
+                                    by <?php echo $h(($a['updated_by_name'] ?: $a['updated_by']) ?: '–'); ?></span>
                                 <button type="button" class="btn btn-light border btn-sm ms-auto js-update" data-nature="<?php echo $n; ?>"><i class="bi bi-pencil"></i> Change</button>
                             </div>
                         </div>

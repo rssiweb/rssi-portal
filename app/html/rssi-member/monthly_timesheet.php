@@ -205,7 +205,7 @@ holiday_dates AS (
     GROUP BY m.associatenumber
 ),
 
--- 7. Punch in/out aggregated ONCE per (user, day) — no status split
+-- 7. Punch in/out aggregated ONCE per (user, day) – no status split
 punch_agg AS (
     SELECT
         a.user_id,

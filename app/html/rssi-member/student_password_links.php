@@ -190,7 +190,7 @@ if ($new) {
                                             <tbody>
                                                 <?php foreach ($log as $l): [$tone, $txt, $when] = $state($l); ?>
                                                     <tr>
-                                                        <td><b><?php echo $h($l['studentname'] ?: '—'); ?></b><div class="small text-muted"><?php echo $h($l['student_id']); ?></div></td>
+                                                        <td><b><?php echo $h($l['studentname'] ?: '–'); ?></b><div class="small text-muted"><?php echo $h($l['student_id']); ?></div></td>
                                                         <td><?php if ($l['created_by'] === SRL_SELF): ?>Student, by email<div class="small text-muted">Forgot password</div><?php else: ?><?php echo $h($l['by_name'] ?: $l['created_by']); ?><div class="small text-muted"><?php echo $h($l['created_by']); ?></div><?php endif; ?></td>
                                                         <td class="small"><?php echo $h(date('d M Y, g:i A', strtotime($l['created_on']))); ?></td>
                                                         <td><span class="rm-pill <?php echo $tone; ?>"><?php echo $h($txt); ?></span><div class="small text-muted"><?php echo $h($when); ?></div></td>

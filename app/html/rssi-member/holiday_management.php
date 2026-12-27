@@ -512,7 +512,7 @@ if ($can_load) {
                                 </div>
                             <?php else: ?>
                                 <h5 class="mb-3">
-                                    Holidays — <?= (int)$filter_year ?>
+                                    Holidays – <?= (int)$filter_year ?>
                                     <?php if ($filter_location): ?>
                                         @ <?= htmlspecialchars($locations[array_search($filter_location, array_column($locations, 'id'))]['name'] ?? '') ?>
                                     <?php endif; ?>
@@ -540,7 +540,7 @@ if ($can_load) {
                                                         <td><?= htmlspecialchars($h['holiday_name']) ?></td>
                                                         <td><?= date('d-M-Y', strtotime($h['holiday_date'])) ?></td>
                                                         <td><?= date('D', strtotime($h['holiday_date'])) ?></td>
-                                                        <td><?= htmlspecialchars($h['location_name'] ?? '—') ?></td>
+                                                        <td><?= htmlspecialchars($h['location_name'] ?? '–') ?></td>
                                                         <td>
                                                             <?php if ($h['is_flexi'] === 't'): ?>
                                                                 <span class="badge bg-warning text-dark type-badge">Flexi</span>

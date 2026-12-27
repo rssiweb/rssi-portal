@@ -56,7 +56,7 @@ try {
         $newState = $newSold >= (int)$p['quantity'] ? 'sold'
             : ($newSold > 0 ? 'partial' : 'available');
 
-        // Same fix as mark_product_sold.php — don't reuse $2 in a CASE comparison,
+        // Same fix as mark_product_sold.php – don't reuse $2 in a CASE comparison,
         // otherwise Postgres fails with "inconsistent types deduced for parameter".
         $soldAtSql = ($newState === 'sold') ? 'NOW()' : 'sold_at';
 

@@ -371,15 +371,15 @@ $link = function ($extra = [], $drop = []) {
                                         <div class="tp-sub"><?php echo $h($r['application_number']); ?> · applied <?php echo $h($fmt($r['timestamp'], 'd M Y')); ?></div>
                                     </td>
                                     <td class="hide-sm">
-                                        <?php echo $h(trim($r['association'] . ($r['post_select'] ? ' · ' . $r['post_select'] : ''), ' ·') ?: '—'); ?>
+                                        <?php echo $h(trim($r['association'] . ($r['post_select'] ? ' · ' . $r['post_select'] : ''), ' ·') ?: '–'); ?>
                                         <?php if ($subjects !== ''): ?><div class="tp-sub"><?php echo $h($subjects); ?></div><?php endif; ?>
                                     </td>
-                                    <td><span class="tp-chip <?php echo $tone($st); ?>"><?php echo $h($st ?: '—'); ?></span></td>
+                                    <td><span class="tp-chip <?php echo $tone($st); ?>"><?php echo $h($st ?: '–'); ?></span></td>
                                     <td>
                                         <?php if ($ivTs): ?>
                                             <span class="<?php echo $isToday ? 'tp-today' : ''; ?>"><?php echo $h($isToday ? 'Today, ' . date('g:i a', strtotime($ivTs)) : $fmt($ivTs)); ?></span>
                                             <div class="tp-sub"><?php echo $ivKind; ?><?php echo ($ivKind === 'Technical' && ($r['online_interview_initiated'] ?? '') === 't') ? ' · online' : ''; ?></div>
-                                        <?php else: ?><span class="tp-sub">—</span><?php endif; ?>
+                                        <?php else: ?><span class="tp-sub">–</span><?php endif; ?>
                                     </td>
                                     <td>
                                         <div class="tp-acts">

@@ -57,7 +57,7 @@ LEFT JOIN rssimyaccount_members c ON p.collected_by = c.associatenumber
 WHERE p.is_settled = FALSE";
 
     // Add location filter if selected
-    // All three location columns now store IDs — compare directly.
+    // All three location columns now store IDs – compare directly.
     if (!empty($location)) {
         $locationId = pg_escape_string($con, $location);
         $paymentsQuery .= " AND (s.preferredbranch::int = '$locationId'::int

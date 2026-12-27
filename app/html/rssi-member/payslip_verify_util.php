@@ -70,7 +70,7 @@ if (!function_exists('psv_key')) {
             if ($w === '') continue;
             $out[] = mb_substr($w, 0, 1) . str_repeat('*', max(2, mb_strlen($w) - 1));
         }
-        return $out ? implode(' ', $out) : '—';
+        return $out ? implode(' ', $out) : '–';
     }
 
     /**

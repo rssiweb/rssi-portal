@@ -116,7 +116,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     if ($location <= 0) {
         $message = 'Please select a valid location.';
         $message_type = 'danger';
-        // (fall through; the update block below will still run — consider adding a guard)
+        // (fall through; the update block below will still run – consider adding a guard)
     }
     $description = pg_escape_string($con, $_POST['description']);
     $updated_by = $associatenumber;

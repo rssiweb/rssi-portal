@@ -170,9 +170,9 @@ $searchTerm = $_SESSION['emart_search'] ?? '';
                 <div class="col-md-6">
                     <h5><i class="bi bi-person"></i> Customer Information</h5>
                     <p>
-                        <strong>Name:</strong> <?= !empty($order['customer_name']) ? htmlspecialchars($order['customer_name']) : '—' ?><br>
-                        <strong>Contact:</strong> <?= !empty($order['customer_contact']) ? htmlspecialchars($order['customer_contact']) : '—' ?><br>
-                        <strong>Email:</strong> <?= !empty($order['customer_email']) ? htmlspecialchars($order['customer_email']) : '—' ?>
+                        <strong>Name:</strong> <?= !empty($order['customer_name']) ? htmlspecialchars($order['customer_name']) : '–' ?><br>
+                        <strong>Contact:</strong> <?= !empty($order['customer_contact']) ? htmlspecialchars($order['customer_contact']) : '–' ?><br>
+                        <strong>Email:</strong> <?= !empty($order['customer_email']) ? htmlspecialchars($order['customer_email']) : '–' ?>
                     </p>
                     <h5><i class="bi bi-credit-card"></i> Payment Information</h5>
                     <p>

@@ -301,7 +301,7 @@ $periodLabel = ($months ? implode(', ', array_map($monthShort, $months)) . ' ' :
                                             </div>
                                         </td>
                                         <?php if ($isAdmin): ?>
-                                            <td><?php echo $h($array['fullname'] ?: '—'); ?><div class="meta"><?php echo $h($array['employeeid']); ?></div></td>
+                                            <td><?php echo $h($array['fullname'] ?: '–'); ?><div class="meta"><?php echo $h($array['employeeid']); ?></div></td>
                                         <?php endif; ?>
                                         <td class="text-end"><?php echo $h($array['dayspaid']); ?></td>
                                         <td class="text-end amt" data-order="<?php echo (float)$array['gross_pay']; ?>"><?php echo $inr($array['gross_pay']); ?>
@@ -310,7 +310,7 @@ $periodLabel = ($months ? implode(', ', array_map($monthShort, $months)) . ' ' :
                                             <?php if ((float)$array['bonus_pay'] > 0): ?><div><span class="tag">incl. <?php echo $inr($array['bonus_pay']); ?> bonus</span></div><?php endif; ?></td>
                                         <td class="cmt" data-ref="<?php echo $h($ref); ?>">
                                             <div class="view d-flex align-items-start gap-1">
-                                                <span class="flex-grow-1"><?php echo trim((string)$array['comment']) !== '' ? '<span class="txt">' . $h($array['comment']) . '</span>' : '<span class="none">—</span>'; ?></span>
+                                                <span class="flex-grow-1"><?php echo trim((string)$array['comment']) !== '' ? '<span class="txt">' . $h($array['comment']) . '</span>' : '<span class="none">–</span>'; ?></span>
                                                 <?php if ($isAdmin): ?><button type="button" class="ic-btn js-edit" title="Edit comment" aria-label="Edit comment"><i class="bi bi-pencil"></i></button><?php endif; ?>
                                             </div>
                                             <?php if ($isAdmin): ?>
@@ -389,7 +389,7 @@ $periodLabel = ($months ? implode(', ', array_map($monthShort, $months)) . ' ' :
                     fd.append('form-type', 'pay_comment'); fd.append('payslip_entry_id', cell.dataset.ref); fd.append('comment', ta.value);
                     fetch(location.pathname, { method: 'POST', body: fd, credentials: 'same-origin' }).then((r) => r.json()).then((d) => {
                         if (!d.ok) throw new Error(d.error || 'The comment could not be saved.');
-                        view.querySelector('.flex-grow-1').innerHTML = d.comment ? `<span class="txt">${esc(d.comment)}</span>` : '<span class="none">—</span>';
+                        view.querySelector('.flex-grow-1').innerHTML = d.comment ? `<span class="txt">${esc(d.comment)}</span>` : '<span class="none">–</span>';
                         edit.hidden = true; view.hidden = false;
                     }).catch((err) => alert(err.message || 'The comment could not be saved.'))
                         .finally(() => { save.disabled = false; save.textContent = 'Save'; });

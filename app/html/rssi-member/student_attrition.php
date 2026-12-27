@@ -125,15 +125,15 @@ $keep = array_filter(['class' => $f['class'], 'category' => $f['category'], 'stu
                                     $rem = trim((string)$s['remarks']); ?>
                                     <tr data-name="<?= $h(mb_strtolower($s['studentname'])) ?>" data-doa="<?= $h($s['doa']) ?>" data-left="<?= $h($s['effectivefrom']) ?>" data-last="<?= $h($s['last_attended_date']) ?>" data-dur="<?= (int)$s['total_duration_days'] ?>" data-due="<?= $s['due_amount'] ?>">
                                         <td><div class="fw-semibold"><?= $h($s['studentname']) ?></div><div class="rm-meta"><?= $h($s['student_id']) ?> · Class <?= $h($s['class']) ?><?= $s['category'] ? ' · ' . $h($s['category']) : '' ?></div></td>
-                                        <td style="white-space:nowrap"><?= $h($day($s['doa'])) ?: '<span class="rm-meta">—</span>' ?></td>
-                                        <td style="white-space:nowrap"><?= $h($day($s['effectivefrom'])) ?: '<span class="rm-meta">—</span>' ?></td>
+                                        <td style="white-space:nowrap"><?= $h($day($s['doa'])) ?: '<span class="rm-meta">–</span>' ?></td>
+                                        <td style="white-space:nowrap"><?= $h($day($s['effectivefrom'])) ?: '<span class="rm-meta">–</span>' ?></td>
                                         <td style="white-space:nowrap"><?= $s['last_attended_date'] ? $h($day($s['last_attended_date'])) : '<span class="rm-meta">Never</span>' ?></td>
-                                        <td style="white-space:nowrap"><?= $h($s['class_attended']) ?: '<span class="rm-meta">—</span>' ?></td>
+                                        <td style="white-space:nowrap"><?= $h($s['class_attended']) ?: '<span class="rm-meta">–</span>' ?></td>
                                         <td class="num">
                                             <?php if ($s['due_amount'] > 0): ?><span class="sa-due"><?= $money($s['due_amount']) ?></span><?php elseif ($s['due_amount'] < 0): ?><span class="text-success"><?= $money(-$s['due_amount']) ?> extra</span><?php else: ?><span class="rm-meta"><?= $s['no_plan'] ? 'No fee plan' : 'Nil' ?></span><?php endif; ?>
                                             <div class="rm-meta">up to <?= $h($s['fees_due_upto']) ?></div>
                                         </td>
-                                        <td><?php if ($rem !== ''): ?><div class="sa-rem <?= mb_strlen($rem) > 80 ? 'clip' : '' ?>"><?= $h($rem) ?></div><?php if (mb_strlen($rem) > 80): ?><button type="button" class="sa-more">Show more</button><?php endif; ?><?php else: ?><span class="rm-meta">—</span><?php endif; ?></td>
+                                        <td><?php if ($rem !== ''): ?><div class="sa-rem <?= mb_strlen($rem) > 80 ? 'clip' : '' ?>"><?= $h($rem) ?></div><?php if (mb_strlen($rem) > 80): ?><button type="button" class="sa-more">Show more</button><?php endif; ?><?php else: ?><span class="rm-meta">–</span><?php endif; ?></td>
                                     </tr>
                                 <?php endforeach; ?>
                             </tbody>

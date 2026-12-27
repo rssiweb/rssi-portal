@@ -440,7 +440,7 @@ $resultArr = pg_fetch_all($result) ?: [];
                                                         <td>
                                                             <?php if (!empty($array['adj_fromdate']) && !empty($array['adj_todate'])) : ?>
                                                                 <?= date("d/m/Y", strtotime($array['adj_fromdate'])); ?>
-                                                                —
+                                                                –
                                                                 <?= date("d/m/Y", strtotime($array['adj_todate'])); ?>
                                                             <?php endif; ?>
                                                         </td>

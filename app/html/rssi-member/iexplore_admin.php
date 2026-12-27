@@ -186,7 +186,7 @@ $cnt = ['all' => count($courses), 'mandatory' => count(array_filter($courses, fn
                 <div class="rm-stats">
                     <div class="rm-stat"><i class="bi bi-journal-richtext"></i><div class="k">Courses</div><div class="v"><?= $cnt['all'] ?></div><div class="n"><?= count(array_filter($courses, fn($c) => $c['type'] === 'Internal')) ?> internal · <?= count(array_filter($courses, fn($c) => $c['type'] === 'External')) ?> external</div></div>
                     <div class="rm-stat hl"><i class="bi bi-exclamation-diamond"></i><div class="k">Mandatory</div><div class="v"><?= $cnt['mandatory'] ?></div><div class="n"><a href="iexplore_defaulters.php">See who is pending</a></div></div>
-                    <div class="rm-stat"><i class="bi bi-translate"></i><div class="k">Languages</div><div class="v"><?= count(array_unique(array_filter(array_column($courses, 'language')))) ?></div><div class="n"><?= $h(implode(', ', array_unique(array_filter(array_column($courses, 'language'))))) ?: '—' ?></div></div>
+                    <div class="rm-stat"><i class="bi bi-translate"></i><div class="k">Languages</div><div class="v"><?= count(array_unique(array_filter(array_column($courses, 'language')))) ?></div><div class="n"><?= $h(implode(', ', array_unique(array_filter(array_column($courses, 'language'))))) ?: '–' ?></div></div>
                     <div class="rm-stat"><i class="bi bi-paperclip"></i><div class="k">Study materials</div><div class="v"><?= array_sum(array_map(fn($c) => count($c['materials']), $courses)) ?></div><div class="n"><?= count(array_filter($courses, fn($c) => !$c['materials'])) ?> courses have none</div></div>
                 </div>
 
@@ -327,9 +327,9 @@ $cnt = ['all' => count($courses), 'mandatory' => count(array_filter($courses, fn
                     columns: [
                         { label: 'Course', sort: c => c.name, html: c => `<b>${esc(c.name)}</b><span class="wb-sub">${esc(c.id)} · ${esc(c.language || '-')} · ${esc(c.type || '-')}</span>` },
                         { label: 'Mandatory', sort: c => c.mandatory ? 0 : 1, html: c => c.mandatory ? '<span class="rm-pill bad">Mandatory</span>' : '<span class="rm-pill muted">Optional</span>' },
-                        { label: 'Mastery', sort: c => c.passing, html: c => c.passing !== null ? c.passing + '%' : '<span class="text-muted">—</span>', cls: 'text-nowrap' },
-                        { label: 'Valid for', sort: c => +c.validity, html: c => esc(VALIDITY[c.validity] || (c.validity ? c.validity + ' yr' : '—')), cls: 'text-nowrap' },
-                        { label: 'Materials', sort: c => c.materials.length, html: c => c.materials.length ? `<i class="bi bi-paperclip"></i> ${c.materials.length}` : '<span class="text-muted">—</span>' },
+                        { label: 'Mastery', sort: c => c.passing, html: c => c.passing !== null ? c.passing + '%' : '<span class="text-muted">–</span>', cls: 'text-nowrap' },
+                        { label: 'Valid for', sort: c => +c.validity, html: c => esc(VALIDITY[c.validity] || (c.validity ? c.validity + ' yr' : '–')), cls: 'text-nowrap' },
+                        { label: 'Materials', sort: c => c.materials.length, html: c => c.materials.length ? `<i class="bi bi-paperclip"></i> ${c.materials.length}` : '<span class="text-muted">–</span>' },
                         { label: 'Updated', sort: c => c.ts, desc: true, html: c => `${esc(c.date)}<span class="wb-sub">${esc(c.by || '')}</span>`, cls: 'text-nowrap' },
                         { label: '', html: c => `<a href="${esc(c.url)}" target="_blank" rel="noopener" class="btn btn-sm btn-light" title="Open the course" data-stop><i class="bi bi-box-arrow-up-right"></i></a> <button type="button" class="btn btn-sm btn-outline-primary">Edit</button>`, cls: 'text-end text-nowrap' }
                     ]

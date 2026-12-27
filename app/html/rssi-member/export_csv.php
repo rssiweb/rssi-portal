@@ -18,7 +18,7 @@ define('MAX_RANGE_DAYS', 90);
 $hasFrom = preg_match('/^\d{4}-\d{2}-\d{2}$/', $from);
 $hasTo   = preg_match('/^\d{4}-\d{2}-\d{2}$/', $to);
 
-// Require both dates for export — no full-dump allowed
+// Require both dates for export – no full-dump allowed
 if (!$hasFrom || !$hasTo) {
     header('Content-Type: application/json');
     echo json_encode([
@@ -205,7 +205,7 @@ fputs($out, "\xEF\xBB\xBF"); // UTF-8 BOM for Excel
 // Header
 fputcsv($out, ['Date', 'Type', 'Category', 'Item Name', 'Notes', 'Amount', 'Receipt (Drive)', 'Created By']);
 
-// Rows — expenses are shown with a negative sign, earnings positive
+// Rows – expenses are shown with a negative sign, earnings positive
 $earn = 0;
 $exp  = 0;
 foreach ($rows as $r) {
@@ -253,7 +253,7 @@ fputcsv($out, ['From date',  $from]);
 fputcsv($out, ['To date',    $to]);
 fputcsv($out, ['Category',   $category !== '' ? $category : 'All']);
 fputcsv($out, ['Type',       $type !== ''     ? $type     : 'All']);
-fputcsv($out, ['Search',     $q !== ''        ? $q        : '—']);
+fputcsv($out, ['Search',     $q !== ''        ? $q        : '–']);
 fputcsv($out, ['Range days', $days]);
 fputcsv($out, ['Row count',  count($rows)]);
 

@@ -380,12 +380,12 @@ $fmtNum = fn($n) => rtrim(rtrim(number_format((float) $n, 1, '.', ''), '0'), '.'
             <div class="tiles">
                 <div class="tile"><i class="bi bi-bullseye"></i><div class="k">Accuracy</div><div class="v"><?= $attemptedAcc ?>%</div><div class="n">Of the <?= $nRight + $nWrong ?> you answered</div></div>
                 <div class="tile"><i class="bi bi-stopwatch"></i><div class="k">Time taken</div><div class="v" style="font-size:1.15rem;margin-top:6px"><?= $e($fmtTime($timeSec)) ?></div><div class="n">of <?= (int) $exam_details['total_duration'] ?> min<?= $perQ !== null ? ' · about ' . $e($fmtTime($perQ)) . ' per question' : '' ?></div></div>
-                <div class="tile"><i class="bi bi-people"></i><div class="k">Rank</div><div class="v"><?= $submitted && $nPeople ? '#' . $rank : '—' ?></div><div class="n"><?= $nPeople ? 'among ' . $nPeople . ' candidate' . ($nPeople === 1 ? '' : 's') : 'No other attempts yet' ?></div></div>
+                <div class="tile"><i class="bi bi-people"></i><div class="k">Rank</div><div class="v"><?= $submitted && $nPeople ? '#' . $rank : '–' ?></div><div class="n"><?= $nPeople ? 'among ' . $nPeople . ' candidate' . ($nPeople === 1 ? '' : 's') : 'No other attempts yet' ?></div></div>
                 <div class="tile"><i class="bi bi-graph-up-arrow"></i><div class="k">Compared to last time</div>
                     <?php if ($prev): $d = round($pct - ((float) $prev['score'] * 100 / max(1, $total)), 1); ?>
                         <div class="v" style="color:<?= $d >= 0 ? 'var(--ok)' : 'var(--bad)' ?>"><?= $d >= 0 ? '+' : '' ?><?= $fmtNum($d) ?>%</div><div class="n">Last attempt <?= $e(date('d M Y', strtotime($prev['created_at']))) ?></div>
                     <?php else: ?>
-                        <div class="v">—</div><div class="n"><?= count($hist) > 1 ? 'This was your first attempt' : 'First attempt at this exam' ?></div>
+                        <div class="v">–</div><div class="n"><?= count($hist) > 1 ? 'This was your first attempt' : 'First attempt at this exam' ?></div>
                     <?php endif; ?>
                 </div>
             </div>

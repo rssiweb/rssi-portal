@@ -272,7 +272,7 @@ $fmtDate = fn($d) => $d ? date('d M', strtotime($d)) : '';
                         <div class="ic"><i class="bi bi-book"></i></div>
                         <div>
                             <h2>Exam guides</h2>
-                            <p>Read the guide for your role before exam day<?= $next ? ' — next up: ' . $h($next['name']) . ', ' . $h($next['label']) : '' ?>.</p>
+                            <p>Read the guide for your role before exam day<?= $next ? ' – next up: ' . $h($next['name']) . ', ' . $h($next['label']) : '' ?>.</p>
                         </div>
                     </div>
                     <div class="ex-modes">

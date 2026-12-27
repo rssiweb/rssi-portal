@@ -303,7 +303,7 @@ if (!empty($item_data)) {
     <link href="../img/favicon.ico" rel="icon">
 
     <!-- ============================================================
-         LIBRARIES — loaded ONCE, in a strict order:
+         LIBRARIES – loaded ONCE, in a strict order:
          1. jQuery first
          2. Bootstrap
          3. SweetAlert
@@ -328,10 +328,10 @@ if (!empty($item_data)) {
     <!-- 5. Template Main CSS -->
     <link href="../assets_new/css/style.css?v=1.1.0" rel="stylesheet">
 
-    <!-- 6. Bootstrap JS (needs jQuery? no — Bootstrap 5 is jQuery-free, but load it after jQuery so plugin order is clear) -->
+    <!-- 6. Bootstrap JS (needs jQuery? no – Bootstrap 5 is jQuery-free, but load it after jQuery so plugin order is clear) -->
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.2.3/dist/js/bootstrap.bundle.min.js" integrity="sha384-kenU1KFdBIe4zVF0s0G1M5b4hcpxyD9F7jL+jjXkk+Q2h455rYXK/7HAuoJl+0I4" crossorigin="anonymous"></script>
 
-    <!-- 7. SweetAlert2 — MUST be available before any inline script -->
+    <!-- 7. SweetAlert2 – MUST be available before any inline script -->
     <script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
 
     <!-- 8. Select2 JS (jQuery plugin) -->
@@ -350,7 +350,7 @@ if (!empty($item_data)) {
         });
     </script>
 
-    <!-- 11. Template Main JS — loaded AFTER jQuery + Bootstrap so it can safely use them -->
+    <!-- 11. Template Main JS – loaded AFTER jQuery + Bootstrap so it can safely use them -->
     <script src="../assets_new/js/main.js"></script>
 
     <style>
@@ -817,11 +817,11 @@ if (!empty($item_data)) {
     <a href="#" class="back-to-top d-flex align-items-center justify-content-center"><i class="bi bi-arrow-up-short"></i></a>
 
     <!-- ============================================================
-         INLINE SCRIPT — runs LAST, after all libraries are loaded
+         INLINE SCRIPT – runs LAST, after all libraries are loaded
     ============================================================ -->
     <script>
         // ===================================================================
-        // Global toggle function — callable from the inline onchange attribute.
+        // Global toggle function – callable from the inline onchange attribute.
         // Uses plain DOM APIs so it works even if jQuery/Select2 aren't ready yet.
         // ===================================================================
         function toggleCashflowMappingGlobal() {

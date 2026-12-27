@@ -289,7 +289,7 @@ if ($view === 'team') {
                         <div class="ml-ring" title="Required courses with a valid certificate">
                             <svg width="92" height="92" viewBox="0 0 92 92"><circle cx="46" cy="46" r="38" fill="none" stroke="#eceff3" stroke-width="9" />
                                 <circle cx="46" cy="46" r="38" fill="none" stroke="<?php echo $pct >= 1 ? '#34a853' : '#1a73e8'; ?>" stroke-width="9" stroke-linecap="round" stroke-dasharray="<?php echo round($C * $pct, 1) . ' ' . round($C, 1); ?>" /></svg>
-                            <div class="v"><div><b><?php echo $tot ? $reqDone . '/' . $tot : '—'; ?></b><span>required</span></div></div>
+                            <div class="v"><div><b><?php echo $tot ? $reqDone . '/' . $tot : '–'; ?></b><span>required</span></div></div>
                         </div>
                         <div class="ml-stat ok"><b><?php echo $nValid; ?></b><span>valid certificate<?php echo $nValid === 1 ? '' : 's'; ?></span></div>
                         <div class="ml-stat <?php echo $nSoon ? 'warn' : ''; ?>"><b><?php echo $nSoon; ?></b><span>expiring in <?php echo ML_SOON_DAYS; ?> days</span></div>

@@ -108,7 +108,7 @@ $catRows = pg_fetch_all($catRes) ?: [];
 $earnCats = [];
 $expCats  = [];
 foreach ($catRows as $r) {
-    // Handle orphaned category_id (null name) — label them clearly
+    // Handle orphaned category_id (null name) – label them clearly
     $catName = $r['category_name'] ?? 'Uncategorized';
 
     if ($r['type'] === 'earning') {

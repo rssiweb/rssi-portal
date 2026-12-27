@@ -497,7 +497,7 @@ validation();
                     '<i class="bi bi-inbox me-2"></i>No vendors found</td></tr>';
                 return;
             }
-            const dash = '<span class="text-muted">—</span>';
+            const dash = '<span class="text-muted">–</span>';
             tbody.innerHTML = rows.map((v, i) => {
                 const badge = v.active ?
                     '<span class="badge badge-active">Active</span>' :

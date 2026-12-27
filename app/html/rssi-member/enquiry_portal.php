@@ -912,7 +912,7 @@ $rupee = fn($n) => '₹' . number_format((float) $n, 0);
 
             const d = s => s ? new Date(String(s).replace(' ', 'T')).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }) : '';
             const dt = s => s ? new Date(String(s).replace(' ', 'T')).toLocaleString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit', hour12: true }) : '';
-            const inr = n => n === null || n === undefined || n === '' ? '—' : '₹' + Number(n).toLocaleString('en-IN', { maximumFractionDigits: 2 });
+            const inr = n => n === null || n === undefined || n === '' ? '–' : '₹' + Number(n).toLocaleString('en-IN', { maximumFractionDigits: 2 });
             const age = dob => { if (!dob) return ''; const b = new Date(dob), n = new Date(); let y = n.getFullYear() - b.getFullYear(); if (n < new Date(n.getFullYear(), b.getMonth(), b.getDate())) y--; return y >= 0 ? y : ''; };
             const famSize = r => REC.filter(x => x.mode === 'both' && x.mobile === r.mobile && x.fee_date === r.fee_date && x.txn === r.txn).length;
             const modeText = r => r.mode === 'both' ? `Part cash, part online (family paid cash ${inr(r.cash)} + online ${inr(r.online)}${famSize(r) > 1 ? ' for ' + famSize(r) + ' children' : ''})` : (r.mode ? r.mode[0].toUpperCase() + r.mode.slice(1) : '');
@@ -932,7 +932,7 @@ $rupee = fn($n) => '₹' . number_format((float) $n, 0);
                     { label: 'Mobile', html: r => `<a href="tel:${esc(r.mobile)}" data-stop>${esc(r.mobile)}</a>`, cls: 'text-nowrap' },
                     { label: 'Visit', sort: r => r.visit, html: r => visitPill(r) + (r.joined ? '<span class="ep-joined d-block"><i class="bi bi-arrow-right-circle"></i> Joined later</span>' : '') },
                     { label: 'System check', sort: r => r.check ? ['exact', 'na', 'review', 'missing'].indexOf(r.check.status) : 9, html: chkPill, cls: 'ep-chkcol', hcls: 'ep-chkcol' },
-                    { label: 'Fee', sort: r => +r.due || 0, desc: true, html: r => r.visit === 'taking admission' ? `${inr(r.paid)}<span class="ep-sub">${+r.due > 0 ? '<span class="ep-due">' + inr(r.due) + ' due</span>' : 'Paid in full'}</span>` : '<span class="text-muted">—</span>', cls: 'text-nowrap' },
+                    { label: 'Fee', sort: r => +r.due || 0, desc: true, html: r => r.visit === 'taking admission' ? `${inr(r.paid)}<span class="ep-sub">${+r.due > 0 ? '<span class="ep-due">' + inr(r.due) + ' due</span>' : 'Paid in full'}</span>` : '<span class="text-muted">–</span>', cls: 'text-nowrap' },
                     { label: 'Ref no.', html: r => `<span class="ep-ref" data-copy="${esc(r.ref)}" title="Click to copy">${esc(r.ref)}</span>` },
                     { label: 'Added', sort: r => r.at, desc: true, html: r => `${esc(d(r.at))}<span class="ep-sub">${r.mine ? 'by you' : esc(r.by_name)}</span>`, cls: 'text-nowrap' },
                     { label: '', html: r => (r.state === 'active' && r.mine ? `<button type="button" class="btn btn-sm btn-light" data-edit="${r.id}" title="Edit"><i class="bi bi-pencil"></i></button> ` : '') + `<button type="button" class="btn btn-sm btn-outline-primary">Open</button>`, cls: 'text-end text-nowrap' }
@@ -1012,7 +1012,7 @@ $rupee = fn($n) => '₹' . number_format((float) $n, 0);
                     <span class="${lvl === 1 ? 'on' : 'done'}"><i class="d"></i>Active</span><em class="${lvl > 1 ? 'done' : ''}"></em>
                     <span class="${lvl === 2 ? 'on' : lvl > 2 ? 'done' : ''}"><i class="d"></i>Admin workflow</span><em class="${lvl > 2 ? 'done' : ''}"></em>
                     <span class="${lvl === 3 ? 'on' : ''}"><i class="d"></i>Closed</span></div>`;
-                const f = (k, v) => `<div><span>${k}</span>${v === '' || v === null || v === undefined ? '<span class="text-muted" style="text-transform:none;font-size:.9rem">—</span>' : v}</div>`;
+                const f = (k, v) => `<div><span>${k}</span>${v === '' || v === null || v === undefined ? '<span class="text-muted" style="text-transform:none;font-size:.9rem">–</span>' : v}</div>`;
                 let h = flow + '<div class="ep-dl">' +
                     f('Date of birth', r.dob ? esc(d(r.dob)) + ' (age ' + age(r.dob) + ')' : '') + f('Class', esc(r.class)) +
                     f('Mobile', r.mobile ? `<a href="tel:${esc(r.mobile)}">${esc(r.mobile)}</a>` : '') + f('School', esc(r.school)) +
@@ -1021,7 +1021,7 @@ $rupee = fn($n) => '₹' . number_format((float) $n, 0);
                 if (r.visit === 'taking admission') {
                     h += '<div class="ep-sec">Admission and fee</div><div class="ep-box ep-dl">' +
                         f('Family members', esc(r.family)) + f('Monthly income', inr(r.income)) +
-                        (r.plan || r.location_id ? f('Centre / plan', esc((LOCS.find(l => l.id === r.location_id) || {}).name || '—') + ' · ' + esc(r.plan || '—')) : '') +
+                        (r.plan || r.location_id ? f('Centre / plan', esc((LOCS.find(l => l.id === r.location_id) || {}).name || '–') + ' · ' + esc(r.plan || '–')) : '') +
                         (+r.disc_value > 0 ? f('Fee before discount', inr(r.gross) + ' · discount ' + (r.disc_type === 'percent' ? esc(+r.disc_value) + '%' : inr(r.disc_value))) : '') +
                         f('Total fee', inr(r.total)) + f('Paid', inr(r.paid) + (+r.due > 0 ? ` · <span class="ep-due">${inr(r.due)} due</span>` : '')) +
                         f('Paid on', esc(d(r.fee_date))) + f('Fee month', r.fee_month ? esc(new Date(r.fee_month + '-01').toLocaleDateString('en-GB', { month: 'long', year: 'numeric' })) : '') +

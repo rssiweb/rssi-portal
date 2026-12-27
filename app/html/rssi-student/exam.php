@@ -101,8 +101,8 @@ sp_header('Exams and results', 'exam');
                                 <?php foreach ($list as $e): ?>
                                     <tr>
                                         <td class="fw-semibold"><?php echo sp_e($e['subject']); ?></td>
-                                        <td><?php echo $e['exam_date_written'] ? sp_e(sp_date($e['exam_date_written'])) . '<br><small class="text-muted">' . (float)$e['full_marks_written'] . ' marks</small>' : '<span class="text-muted">—</span>'; ?></td>
-                                        <td><?php echo $e['exam_date_viva'] ? sp_e(sp_date($e['exam_date_viva'])) . '<br><small class="text-muted">' . (float)$e['full_marks_viva'] . ' marks</small>' : '<span class="text-muted">—</span>'; ?></td>
+                                        <td><?php echo $e['exam_date_written'] ? sp_e(sp_date($e['exam_date_written'])) . '<br><small class="text-muted">' . (float)$e['full_marks_written'] . ' marks</small>' : '<span class="text-muted">–</span>'; ?></td>
+                                        <td><?php echo $e['exam_date_viva'] ? sp_e(sp_date($e['exam_date_viva'])) . '<br><small class="text-muted">' . (float)$e['full_marks_viva'] . ' marks</small>' : '<span class="text-muted">–</span>'; ?></td>
                                     </tr>
                                 <?php endforeach; ?>
                             </tbody>

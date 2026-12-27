@@ -152,7 +152,7 @@ foreach ($validated as $idx => &$v) {
         error_log('Cashflow Drive upload failed: ' . $e->getMessage());
         echo json_encode([
             'success' => false,
-            'error'   => 'Row ' . ($idx + 1) . ': Drive upload failed — ' . $e->getMessage()
+            'error'   => 'Row ' . ($idx + 1) . ': Drive upload failed – ' . $e->getMessage()
         ]);
         exit;
     }

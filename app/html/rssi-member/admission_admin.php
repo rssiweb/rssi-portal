@@ -595,7 +595,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             try {
 
                 // ----------------------------------------------
-                // FETCH PLAN HISTORY COUNT (ALL rows — so invalidated rows don't
+                // FETCH PLAN HISTORY COUNT (ALL rows – so invalidated rows don't
                 // cause a fresh "default plan" insert)
                 // ----------------------------------------------
                 $historyCount = (int) pg_fetch_result(
@@ -1088,7 +1088,7 @@ foreach ($card_access_levels as $card => $required_level) {
         .content .table > tbody > tr > td:first-child label { color: var(--rm-sub); font-size: .84rem; font-weight: 500; margin: 0; }
         .content .table > tbody > tr > td:last-child { color: var(--rm-ink); font-size: .92rem; word-break: break-word; }
         .content .table .form-control, .content .table .form-select { max-width: 520px; }
-        .content .table td > span[id$="Text"]:empty::after { content: '—'; color: #c3cbd6; }
+        .content .table td > span[id$="Text"]:empty::after { content: '–'; color: #c3cbd6; }
         .content .table p { margin-bottom: .25rem; }
         .form-check { margin-bottom: 10px; }
         .input-group .select2-container { flex: 1 1 auto; width: 1% !important; }
@@ -1161,8 +1161,8 @@ foreach ($card_access_levels as $card => $required_level) {
                         <div class="hr-facts">
                             <div><span>Class</span><?= $displayClass !== null ? htmlspecialchars($displayClass) : '<span class="text-muted" style="text-transform:none;letter-spacing:0;font-size:.88rem;display:inline">Class not tagged</span>' ?></div>
                             <div><span>Plan</span><?= $displayCategory !== null ? htmlspecialchars($displayCategory) : '<span class="text-muted" style="text-transform:none;letter-spacing:0;font-size:.88rem;display:inline">No active plan</span>' ?></div>
-                            <div><span>Admitted</span><?= !empty($array['doa']) ? htmlspecialchars(date('d M Y', strtotime($array['doa']))) : '—' ?></div>
-                            <div><span>Location</span><?= $displayLocation !== null ? htmlspecialchars($displayLocation) : '—' ?></div>
+                            <div><span>Admitted</span><?= !empty($array['doa']) ? htmlspecialchars(date('d M Y', strtotime($array['doa']))) : '–' ?></div>
+                            <div><span>Location</span><?= $displayLocation !== null ? htmlspecialchars($displayLocation) : '–' ?></div>
                         </div>
                     </div>
                     <div class="contact-info hr-contact">
@@ -1452,7 +1452,7 @@ foreach ($card_access_levels as $card => $required_level) {
                                                                                     <div class="d-flex align-items-center">
                                                                                         <div class="flex-grow-1">
                                                                                             <?php
-                                                                                            // No defaults from master — we want explicit "not found" states
+                                                                                            // No defaults from master – we want explicit "not found" states
                                                                                             $currentCategory        = null;
                                                                                             $currentClass           = null;
                                                                                             $currentLocationName    = null;
@@ -3131,7 +3131,7 @@ foreach ($card_access_levels as $card => $required_level) {
                 const newLocationName = norm(newLocationDisplay);
                 const locationChanged = locationId && newLocationName !== currentLocationName;
 
-                // Nothing changed — only one combined check
+                // Nothing changed – only one combined check
                 if (!classChanged && !admissionTypeChanged && !dateChanged && !locationChanged) {
                     alert('No changes detected. Please modify at least one field.');
                     return;
@@ -3631,4 +3631,4 @@ foreach ($card_access_levels as $card => $required_level) {
     </script>
 </body>
 
-</html>
+</html>

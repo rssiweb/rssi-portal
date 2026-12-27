@@ -134,7 +134,7 @@ sp_header('My fees', 'fees');
                                 <td><?php echo sp_e($p['category_name']); ?></td>
                                 <td class="text-end fw-semibold"><?php echo sp_money($p['amount']); ?></td>
                                 <td><?php echo sp_e(ucfirst((string)$p['payment_type'])); ?></td>
-                                <td class="text-muted small"><?php echo sp_e($p['transaction_id'] ?: '—'); ?></td>
+                                <td class="text-muted small"><?php echo sp_e($p['transaction_id'] ?: '–'); ?></td>
                             </tr>
                         <?php endforeach; ?>
                     </tbody>

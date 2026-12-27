@@ -242,7 +242,7 @@ if ($isAdmin) {
                                         <td><?= $h($x['allo_leavetype']) ?></td>
                                         <td class="text-end"><span class="la-days <?= $d < 0 ? 'neg' : '' ?>"><?= $d > 0 ? '+' : '' ?><?= lv_num($d) ?></span></td>
                                         <td><?= $h($x['allo_academicyear']) ?></td>
-                                        <td><?= $x['allo_remarks'] !== null && $x['allo_remarks'] !== '' ? $h($x['allo_remarks']) : '<span class="rm-meta">—</span>' ?></td>
+                                        <td><?= $x['allo_remarks'] !== null && $x['allo_remarks'] !== '' ? $h($x['allo_remarks']) : '<span class="rm-meta">–</span>' ?></td>
                                         <td style="white-space:nowrap"><?= $x['allo_date'] ? $h(date('d M Y, g:i a', strtotime($x['allo_date']))) : '' ?>
                                             <div class="rm-meta"><?= $x['allocatedbyid'] ? 'by ' . $h($x['allocated_by_name'] ?: $x['allocatedbyid']) . ' · ' : '' ?><?= $h($x['leaveallocationid']) ?></div></td>
                                     </tr>

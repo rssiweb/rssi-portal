@@ -94,9 +94,9 @@ sp_header('Library', 'library');
                             <tr>
                                 <td><b><?php echo sp_e($o['title']); ?></b><?php echo $o['author'] ? '<br><small class="text-muted">' . sp_e($o['author']) . '</small>' : ''; ?></td>
                                 <td><span class="sp-pill <?php echo $pill[0]; ?>"><?php echo $pill[1]; ?></span><?php echo $o['status'] === 'pending' ? '<br><small class="text-muted">Collect from your centre</small>' : ''; ?></td>
-                                <td><?php echo sp_e(sp_date($o['issue_date']) ?: '—'); ?></td>
-                                <td class="<?php echo $o['overdue'] ? 'text-danger fw-semibold' : ''; ?>"><?php echo sp_e(sp_date($o['due_date']) ?: '—'); ?></td>
-                                <td><?php echo sp_e(sp_date($o['return_date']) ?: '—'); ?><?php echo (float)$o['fine_amount'] > 0 ? '<br><small class="text-danger">Fine ' . sp_money($o['fine_amount']) . ($o['fine_settled'] === 't' ? ' (paid)' : '') . '</small>' : ''; ?></td>
+                                <td><?php echo sp_e(sp_date($o['issue_date']) ?: '–'); ?></td>
+                                <td class="<?php echo $o['overdue'] ? 'text-danger fw-semibold' : ''; ?>"><?php echo sp_e(sp_date($o['due_date']) ?: '–'); ?></td>
+                                <td><?php echo sp_e(sp_date($o['return_date']) ?: '–'); ?><?php echo (float)$o['fine_amount'] > 0 ? '<br><small class="text-danger">Fine ' . sp_money($o['fine_amount']) . ($o['fine_settled'] === 't' ? ' (paid)' : '') . '</small>' : ''; ?></td>
                             </tr>
                         <?php endforeach; ?>
                     </tbody>

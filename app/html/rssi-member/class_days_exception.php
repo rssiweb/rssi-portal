@@ -53,7 +53,7 @@ if (isset($_GET['delete_exception']) && $is_admin) {
 }
 
 /* =========================================================
-   HANDLER — Filter students (student scope)
+   HANDLER – Filter students (student scope)
    ========================================================= */
 if (@$_POST['form-type'] == "exception_filter") {
     $class        = $_POST['class']         ?? [];
@@ -99,7 +99,7 @@ if (@$_POST['form-type'] == "exception_filter") {
 }
 
 /* =========================================================
-   HANDLER — Create exception
+   HANDLER – Create exception
    ========================================================= */
 if (isset($_POST['form-type']) && $_POST['form-type'] == "exception") {
     $scope_type = $_POST['scope_type'] ?? 'student';
@@ -185,7 +185,7 @@ if (isset($_POST['form-type']) && $_POST['form-type'] == "exception") {
                         [$new_id, $row['student_id']]
                     );
                 }
-                $messages[] = "$exception_date — " . count($resultArr) . " student(s)";
+                $messages[] = "$exception_date – " . count($resultArr) . " student(s)";
             } else {
                 foreach ($scope_classes as $cls) {
                     pg_query_params(
@@ -205,7 +205,7 @@ if (isset($_POST['form-type']) && $_POST['form-type'] == "exception") {
                 }
                 $clsLabel = implode(', ', $scope_classes);
                 $locLabel = empty($scope_locations) ? 'all locations' : count($scope_locations) . ' location(s)';
-                $messages[] = "$exception_date — classes: $clsLabel ($locLabel)";
+                $messages[] = "$exception_date – classes: $clsLabel ($locLabel)";
             }
         }
         pg_query($con, "COMMIT");
@@ -560,7 +560,7 @@ function scope_label($row)
                                                                 <?php if ($ex['classes_affected']): ?>
                                                                     <?= implode(', ', array_unique(explode(', ', $ex['classes_affected']))) ?>
                                                                 <?php else: ?>
-                                                                    <span class="text-muted">—</span>
+                                                                    <span class="text-muted">–</span>
                                                                 <?php endif; ?>
                                                             </td>
                                                             <td>
@@ -672,7 +672,7 @@ function scope_label($row)
                                                             <h6 class="text-muted">Declared Classes</h6>
                                                             <p>
                                                                 <?php if (empty($declared_classes)): ?>
-                                                                    <span class="text-muted">—</span>
+                                                                    <span class="text-muted">–</span>
                                                                 <?php else: ?>
                                                                     <?php foreach ($declared_classes as $c): ?>
                                                                         <span class="badge bg-light text-dark border me-1"><?= htmlspecialchars($c) ?></span>
@@ -687,7 +687,7 @@ function scope_label($row)
                                                                     <span class="text-muted">All locations</span>
                                                                 <?php else: ?>
                                                                     <?php foreach ($declared_locations as $l): ?>
-                                                                        <span class="badge bg-light text-dark border me-1"><?= htmlspecialchars($l['name'] ?? '—') ?></span>
+                                                                        <span class="badge bg-light text-dark border me-1"><?= htmlspecialchars($l['name'] ?? '–') ?></span>
                                                                     <?php endforeach; ?>
                                                                 <?php endif; ?>
                                                             </p>
@@ -726,8 +726,8 @@ function scope_label($row)
                                                             <tr>
                                                                 <td><?= htmlspecialchars($s['student_id']) ?></td>
                                                                 <td><?= htmlspecialchars($s['studentname']) ?></td>
-                                                                <td><?= htmlspecialchars($s['class'] ?? '—') ?></td>
-                                                                <td><?= htmlspecialchars($locationMap[$s['location_id']] ?? '—') ?></td>
+                                                                <td><?= htmlspecialchars($s['class'] ?? '–') ?></td>
+                                                                <td><?= htmlspecialchars($locationMap[$s['location_id']] ?? '–') ?></td>
                                                             </tr>
                                                         <?php endforeach; ?>
                                                     <?php endif; ?>
@@ -844,7 +844,7 @@ function scope_label($row)
                                                     <small class="text-muted">Pick one or more classes</small>
                                                 </div>
                                                 <div class="col-md-6">
-                                                    <label class="form-label">Locations <span class="text-muted small">(optional — blank = all)</span></label>
+                                                    <label class="form-label">Locations <span class="text-muted small">(optional – blank = all)</span></label>
                                                     <select class="form-select" id="scope_locations" multiple>
                                                         <?php foreach ($location_options as $loc): ?>
                                                             <option value="<?= (int)$loc['id'] ?>"><?= htmlspecialchars($loc['name']) ?></option>

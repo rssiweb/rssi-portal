@@ -193,9 +193,9 @@ $look = [
                             </div>
                             <dl>
                                 <dt>ID type</dt>
-                                <dd><?php echo tj_e($a['identifier'] ?: '—'); ?></dd>
+                                <dd><?php echo tj_e($a['identifier'] ?: '–'); ?></dd>
                                 <dt>Number</dt>
-                                <dd><?php echo tj_e($masked ?: '—'); ?></dd>
+                                <dd><?php echo tj_e($masked ?: '–'); ?></dd>
                                 <dt>Status</dt>
                                 <dd><?php
                                     $pill = ['approved' => ['ok', 'Verified'], 'submitted' => ['info', 'Being checked'], 'rejected' => ['bad', 'Not accepted'], 'open' => ['', '']][$state];

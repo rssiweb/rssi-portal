@@ -187,14 +187,14 @@ $nice = fn($v) => ucfirst(str_replace(['-', '_'], ' ', (string)($v ?? '')));
                                         <?php if ($isAdmin): ?><td><?php if ($open): ?><input type="checkbox" class="form-check-input js-pick" value="<?= $h($x['id']) ?>" aria-label="Select request <?= $h($x['id']) ?>"><?php endif; ?></td><?php endif; ?>
                                         <td><div class="b"><?= $h($x['person'] ?: $x['submitted_by']) ?></div><div class="rm-meta"><?= $h($x['submitted_by']) ?> · #<?= $h($x['id']) ?></div></td>
                                         <td><?= $h($nice($x['sub_exception_type'] ?: $x['exception_type'])) ?><?php if ($x['sub_exception_type'] && $x['exception_type']): ?><div class="rm-meta"><?= $h($nice($x['exception_type'])) ?></div><?php endif; ?></td>
-                                        <td style="white-space:nowrap"><?= $when ? $h($dt($when)) : '<span class="rm-meta">—</span>' ?><div class="rm-meta">Sent <?= $h($dt($x['submitted_on'])) ?></div></td>
-                                        <td><?php if ($reason !== ''): ?><div class="ex-reason <?= mb_strlen($reason) > 90 ? 'clip' : '' ?>"><?= nl2br($h($reason)) ?></div><?php if (mb_strlen($reason) > 90): ?><button type="button" class="ex-more">Show more</button><?php endif; ?><?php else: ?><span class="rm-meta">—</span><?php endif; ?></td>
+                                        <td style="white-space:nowrap"><?= $when ? $h($dt($when)) : '<span class="rm-meta">–</span>' ?><div class="rm-meta">Sent <?= $h($dt($x['submitted_on'])) ?></div></td>
+                                        <td><?php if ($reason !== ''): ?><div class="ex-reason <?= mb_strlen($reason) > 90 ? 'clip' : '' ?>"><?= nl2br($h($reason)) ?></div><?php if (mb_strlen($reason) > 90): ?><button type="button" class="ex-more">Show more</button><?php endif; ?><?php else: ?><span class="rm-meta">–</span><?php endif; ?></td>
                                         <td><?= $pill($x['status']) ?></td>
                                         <td>
                                             <?php if ($x['reviewer_id']): ?>
                                                 <?php if ($x['reviewer_remarks']): ?><div><?= $h($plain($x['reviewer_remarks'])) ?></div><?php endif; ?>
                                                 <div class="rm-meta"><?= $h($x['reviewer_name'] ?: $x['reviewer_id']) ?><?= $x['reviewer_status_updated_on'] ? ' · ' . $h(date('d M Y', strtotime($x['reviewer_status_updated_on']))) : '' ?></div>
-                                            <?php else: ?><span class="rm-meta">—</span><?php endif; ?>
+                                            <?php else: ?><span class="rm-meta">–</span><?php endif; ?>
                                         </td>
                                     </tr>
                                 <?php endforeach; ?>

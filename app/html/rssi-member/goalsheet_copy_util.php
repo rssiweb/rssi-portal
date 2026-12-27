@@ -41,7 +41,7 @@ if (!function_exists('gc_latest')) {
     function gc_t($s): string
     {
         $s = html_entity_decode(strip_tags(str_ireplace(['<br>', '<br/>', '<br />'], "\n", (string)$s)), ENT_QUOTES, 'UTF-8');
-        $s = str_replace(['–', '—', '‘', '’', '“', '”', '…', '•', '₹', "\r"], ['-', '-', "'", "'", '"', '"', '...', '-', 'Rs.', ''], $s);
+        $s = str_replace(['–', '–', '‘', '’', '“', '”', '…', '•', '₹', "\r"], ['-', '-', "'", "'", '"', '"', '...', '-', 'Rs.', ''], $s);
         return mb_convert_encoding($s, 'Windows-1252', 'UTF-8');
     }
 

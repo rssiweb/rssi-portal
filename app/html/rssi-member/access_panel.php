@@ -329,7 +329,7 @@ $missing = count(array_filter($pages, fn($p) => !$p['f']));
                 if (p.s) extra.push(esc(p.s));
                 return `<td class="rc"><input type="checkbox" class="form-check-input" data-sel ${sel.has(p.p) ? 'checked' : ''}></td>
                     <td class="ap-name">${p.t ? `<b>${esc(p.t)}</b><br>` : ''}<code>${esc(p.p)}</code>${extra.length ? ' <small class="text-muted">· ' + extra.join(' · ') + '</small>' : ''}</td>
-                    <td><input class="form-control ap-cat" data-cat list="catList" value="${esc(p.c)}" placeholder="—"></td>
+                    <td><input class="form-control ap-cat" data-cat list="catList" value="${esc(p.c)}" placeholder="–"></td>
                     <td class="rc"><div class="form-check form-switch d-inline-block m-0"><input class="form-check-input" type="checkbox" data-pc ${p.pc ? 'checked' : ''}></div></td>
                     ${roleCells}<td data-who>${who(p)}</td>`;
             }

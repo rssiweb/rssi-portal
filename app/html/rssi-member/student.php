@@ -443,11 +443,11 @@ $pct = fn($n) => $totalStudents > 0 ? round($n / $totalStudents * 100) : 0;
                         <div><b><?= $h($s['studentname']) ?></b><span class="rm-meta"><?= $h($s['student_id']) ?><?= $s['gender'] ? ' · ' . $h($s['gender']) : '' ?><?= $age !== null ? ' · ' . $age . ' yrs' : '' ?></span></div>
                       </div>
                     </td>
-                    <td style="white-space:nowrap"><?= $h($s['class']) ?> · <?= $h($s['category']) ?><div class="rm-meta"><?= $h($s['type_of_admission']) ?: '—' ?></div></td>
-                    <td style="white-space:nowrap"><?= !empty($s['doa']) ? $h(date('d M Y', strtotime($s['doa']))) : '—' ?><?php if (!empty($s['effectivefrom'])): ?><div class="rm-meta">Left <?= $h(date('d M Y', strtotime($s['effectivefrom']))) ?></div><?php endif; ?></td>
-                    <td><?= $h($s['nameoftheschool']) ?: '<span class="rm-meta">—</span>' ?></td>
+                    <td style="white-space:nowrap"><?= $h($s['class']) ?> · <?= $h($s['category']) ?><div class="rm-meta"><?= $h($s['type_of_admission']) ?: '–' ?></div></td>
+                    <td style="white-space:nowrap"><?= !empty($s['doa']) ? $h(date('d M Y', strtotime($s['doa']))) : '–' ?><?php if (!empty($s['effectivefrom'])): ?><div class="rm-meta">Left <?= $h(date('d M Y', strtotime($s['effectivefrom']))) ?></div><?php endif; ?></td>
+                    <td><?= $h($s['nameoftheschool']) ?: '<span class="rm-meta">–</span>' ?></td>
                     <td style="white-space:nowrap">
-                      <?= $h(formatContact($role, $s['contact'])) ?: '<span class="rm-meta">—</span>' ?>
+                      <?= $h(formatContact($role, $s['contact'])) ?: '<span class="rm-meta">–</span>' ?>
                       <?php if (!empty($s['emailaddress'])): ?><div class="rm-meta"><?= $h($s['emailaddress']) ?></div><?php endif; ?>
                       <?php if ($emerg): ?><div class="rm-meta" title="Emergency / alternate">Alt: <?= $h(implode(', ', array_map(fn($n) => formatContact($role, $n), $emerg))) ?></div><?php endif; ?>
                     </td>
@@ -540,8 +540,8 @@ $pct = fn($n) => $totalStudents > 0 ? round($n / $totalStudents * 100) : 0;
       const m = document.getElementById('exampleModal');
       m.querySelector('.studentname').textContent = d.studentname || '';
       m.querySelector('.student_id').textContent = d.student_id || '';
-      m.querySelector('.nameofthesubjects').textContent = d.nameofthesubjects || '—';
-      m.querySelector('.remarks').textContent = d.remarks || '—';
+      m.querySelector('.nameofthesubjects').textContent = d.nameofthesubjects || '–';
+      m.querySelector('.remarks').textContent = d.remarks || '–';
       document.getElementById('profileimage').src = d.photourl || 'data:,';
       const st = document.getElementById('status');
       st.textContent = d.filterstatus || '';

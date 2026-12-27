@@ -334,7 +334,7 @@ function ma_steps(array $a): array
                                     <div class="ma-steps" title="<?php echo $h($stage); ?>"><?php foreach (ma_steps($a) as $i => [$lab, $st]): ?><div class="s <?php echo $st; ?>"><i><?php echo $st === 'done' ? '<span class="bi bi-check-lg"></span>' : $i + 1; ?></i><?php echo $h($lab); ?></div><?php endforeach; ?></div>
                                     <?php if ($act): ?><div class="ma-what text-center"><?php echo $h($act[0]); ?></div><?php endif; ?>
                                 </div>
-                                <div class="ma-ipf"><b><?php echo !$released ? '—' : ($locked ? '<i class="bi bi-lock" title="Share feedback to see it"></i>' : $h($a['ipf'] ?: '—')); ?></b><?php if (!empty($a['ipf_response'])): ?><?php echo $h($a['ipf_response']); ?><?php endif; ?></div>
+                                <div class="ma-ipf"><b><?php echo !$released ? '–' : ($locked ? '<i class="bi bi-lock" title="Share feedback to see it"></i>' : $h($a['ipf'] ?: '–')); ?></b><?php if (!empty($a['ipf_response'])): ?><?php echo $h($a['ipf_response']); ?><?php endif; ?></div>
                                 <div class="ma-act"><a class="ma-go <?php echo $act ? 'do' : ''; ?>" href="<?php echo $h($link); ?>"><?php echo $h($act ? $act[1] : 'Open'); ?></a></div>
                                 <?php if ($tab === 'me' && $released && !$locked):
                                     // PDF copy: after the IPF is released; Admin / HR approves; the copy is emailed

@@ -419,7 +419,7 @@ if ($show_history && $historyTotal > 0) {
                                             <?php foreach ($activeSettings as $setting): ?>
                                                 <tr>
                                                     <td><?= htmlspecialchars($setting['category'] ?? '') ?></td>
-                                                    <td><?= htmlspecialchars($locationMap[$setting['location']] ?? '—') ?></td>
+                                                    <td><?= htmlspecialchars($locationMap[$setting['location']] ?? '–') ?></td>
                                                     <td>
                                                         <?php
                                                         $days = array_filter(array_map('trim', explode(',', $setting['class_days'] ?? '')));
@@ -428,7 +428,7 @@ if ($show_history && $historyTotal > 0) {
                                                                 echo '<span class="day-chip">' . htmlspecialchars($d) . '</span>';
                                                             }
                                                         } else {
-                                                            echo '<span class="text-muted">—</span>';
+                                                            echo '<span class="text-muted">–</span>';
                                                         }
                                                         ?>
                                                     </td>
@@ -441,13 +441,13 @@ if ($show_history && $historyTotal > 0) {
                                                                 <?= htmlspecialchars(date('h:i A', strtotime($setting['class_end_time']))) ?>
                                                             </span>
                                                         <?php else: ?>
-                                                            <span class="text-muted">—</span>
+                                                            <span class="text-muted">–</span>
                                                         <?php endif; ?>
                                                     </td>
                                                     <td>
                                                         <?= !empty($setting['effective_from'])
                                                             ? htmlspecialchars(date('d-M-Y', strtotime($setting['effective_from'])))
-                                                            : '—' ?>
+                                                            : '–' ?>
                                                     </td>
                                                     <td class="text-end">
                                                         <button type="button"
@@ -528,7 +528,7 @@ if ($show_history && $historyTotal > 0) {
                                                 <?php foreach ($historySettings as $setting): ?>
                                                     <tr>
                                                         <td><?= htmlspecialchars($setting['category'] ?? '') ?></td>
-                                                        <td><?= htmlspecialchars($locationMap[$setting['location']] ?? '—') ?></td>
+                                                        <td><?= htmlspecialchars($locationMap[$setting['location']] ?? '–') ?></td>
                                                         <td>
                                                             <?php
                                                             $days = array_filter(array_map('trim', explode(',', $setting['class_days'] ?? '')));
@@ -537,7 +537,7 @@ if ($show_history && $historyTotal > 0) {
                                                                     echo '<span class="day-chip">' . htmlspecialchars($d) . '</span>';
                                                                 }
                                                             } else {
-                                                                echo '<span class="text-muted">—</span>';
+                                                                echo '<span class="text-muted">–</span>';
                                                             }
                                                             ?>
                                                         </td>
@@ -550,10 +550,10 @@ if ($show_history && $historyTotal > 0) {
                                                                     <?= htmlspecialchars(date('h:i A', strtotime($setting['class_end_time']))) ?>
                                                                 </span>
                                                             <?php else: ?>
-                                                                <span class="text-muted">—</span>
+                                                                <span class="text-muted">–</span>
                                                             <?php endif; ?>
-                                                        <td><?= !empty($setting['effective_from']) ? htmlspecialchars(date('d-M-Y', strtotime($setting['effective_from']))) : '—' ?></td>
-                                                        <td><?= !empty($setting['effective_to']) ? htmlspecialchars(date('d-M-Y', strtotime($setting['effective_to']))) : '—' ?></td>
+                                                        <td><?= !empty($setting['effective_from']) ? htmlspecialchars(date('d-M-Y', strtotime($setting['effective_from']))) : '–' ?></td>
+                                                        <td><?= !empty($setting['effective_to']) ? htmlspecialchars(date('d-M-Y', strtotime($setting['effective_to']))) : '–' ?></td>
                                                         <td class="text-end">
                                                             <button type="button"
                                                                 class="btn btn-sm btn-outline-primary"

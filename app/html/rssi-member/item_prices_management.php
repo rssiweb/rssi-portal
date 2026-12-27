@@ -343,7 +343,7 @@ $units_result = pg_query($con, "SELECT unit_id, unit_name FROM stock_item_unit O
 $units = pg_fetch_all($units_result) ?: [];
 
 // -----------------------------------------------------------------------------
-// Filters — item_id is an ARRAY
+// Filters – item_id is an ARRAY
 // -----------------------------------------------------------------------------
 $filters = [
     'item_id' => $_GET['item_id'] ?? [],
@@ -592,7 +592,7 @@ if (!empty($item_ids)) {
                                             <?php else: ?>
                                                 <select class="form-select" id="unit_id" name="unit_id" required></select>
                                                 <small class="text-muted" id="unit-hint">
-                                                    Pick an item first — the unit is set from that item's stock records.
+                                                    Pick an item first – the unit is set from that item's stock records.
                                                 </small>
                                             <?php endif; ?>
                                         </div>
@@ -605,7 +605,7 @@ if (!empty($item_ids)) {
                                         <?= (!empty($price_data) && ($price_data['is_fixed_price'] ?? 't') === 'f') ? 'checked' : '' ?>>
                                     <label class="form-check-label" for="is_dynamic_price">
                                         Dynamic Price
-                                        <small class="text-muted">(price varies — no fixed value)</small>
+                                        <small class="text-muted">(price varies – no fixed value)</small>
                                     </label>
                                 </div>
 
@@ -824,12 +824,12 @@ if (!empty($item_ids)) {
                                                     <td>
                                                         <?= !empty($price['unit_quantity'])
                                                             ? number_format((float)$price['unit_quantity'], 3)
-                                                            : '—' ?>
+                                                            : '–' ?>
                                                     </td>
                                                     <td>
                                                         <?= !empty($price['discount_percentage'])
                                                             ? number_format((float)$price['discount_percentage'], 1) . '%'
-                                                            : '—' ?>
+                                                            : '–' ?>
                                                     </td>
                                                     <td>
                                                         <?= date('d M Y', strtotime($price['effective_start_date'])) ?>
@@ -970,7 +970,7 @@ if (!empty($item_ids)) {
                 };
             }
 
-            // Filter item picker — search by item name (like student-id/name search)
+            // Filter item picker – search by item name (like student-id/name search)
             $('#filter_item_id').select2({
                 ajax: {
                     url: 'search_products.php',
@@ -1035,7 +1035,7 @@ if (!empty($item_ids)) {
                     minimumInputLength: 0,
                     width: '100%',
                     ajax: {
-                        // We don't need a remote search here — options come from the item.
+                        // We don't need a remote search here – options come from the item.
                         // Return nothing so the user can't type arbitrary units.
                         transport: function(params, success) {
                             success({
@@ -1116,7 +1116,7 @@ if (!empty($item_ids)) {
                     });
                 });
 
-                // Initial state — if item is already selected (e.g. via ?add=), fetch now
+                // Initial state – if item is already selected (e.g. via ?add=), fetch now
                 const initialItemId = $('#item_id').val();
                 if (initialItemId) {
                     $('#item_id').trigger('change');
@@ -1398,13 +1398,13 @@ if (!empty($item_ids)) {
             });
 
             // -----------------------------------------------------------------
-            // FILTER SUBMIT — validate item+unit combination, then fetch
+            // FILTER SUBMIT – validate item+unit combination, then fetch
             //
             // Rule: if a Unit is selected AND any selected item does NOT belong
             // to that unit (per stock_add), block and name the offending items.
             // No auto-deselect, no auto-filter.
             //
-            // IMPORTANT: If the validator cannot be reached, we DO NOT fail open —
+            // IMPORTANT: If the validator cannot be reached, we DO NOT fail open –
             // we block the search and inform the user.
             // -----------------------------------------------------------------
             const filterForm = document.getElementById('filter-form');
@@ -1502,7 +1502,7 @@ if (!empty($item_ids)) {
                         'The unit <strong>' + escapeHtml(unitName) + '</strong> you selected ' +
                         'does not match all the items you have chosen.<br><br>' +
                         'Please remove the following item(s) so that all selected items ' +
-                        'share the same unit — you can only search items of the same unit together:' +
+                        'share the same unit – you can only search items of the same unit together:' +
                         '<ul style="margin-top:8px;">' + listHtml + '</ul>' +
                         '</div>',
                     confirmButtonText: 'OK',
@@ -1510,12 +1510,12 @@ if (!empty($item_ids)) {
                     allowOutsideClick: false,
                     allowEscapeKey: false
                 });
-                // Do NOT submit — user must remove the offending items manually.
+                // Do NOT submit – user must remove the offending items manually.
             });
 
             // -----------------------------------------------------------------
             // Show "Fetching data…" then submit the filter form for real.
-            // The loader is intentionally not closed — the browser will navigate
+            // The loader is intentionally not closed – the browser will navigate
             // away and the modal disappears with the page.
             // -----------------------------------------------------------------
             function showFetchingLoaderThenSubmit() {
