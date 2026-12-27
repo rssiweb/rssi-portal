@@ -4,6 +4,8 @@ require_once __DIR__ . "/../../bootstrap.php";
 include("../../util/login_util.php");
 include("../../util/email.php");
 include(__DIR__ . "/../image_functions.php");
+require_once __DIR__ . "/../../util/interview_outcome.php";
+require_once __DIR__ . "/../../util/interview_slots_util.php";
 
 if (!isLoggedIn("aid")) {
     $_SESSION["login_redirect"] = $_SERVER["PHP_SELF"];
@@ -111,7 +113,8 @@ $association = $applicant['association'] ?? null;
 $isRequired = fn($field) => $association && in_array($field, $associationRequirements[$association] ?? [], true);
 $scheduled = $applicant && !empty($applicant['tech_interview_schedule']);
 $isNoShow = $applicant && ($applicant['application_status'] ?? '') === 'No-Show';
-$canSubmit = !$isNoShow && $applicant && $scheduled && $documentVerification && !$isLocked;
+$isWaiting = $applicant && in_array(($applicant['application_status'] ?? ''), ['Technical Interview Incomplete', 'Interview Not Completed'], true);
+$canSubmit = !$isNoShow && !$isWaiting && $applicant && $scheduled && $documentVerification && !$isLocked;
 
 // Who was asked to take this interview (applicant_profile.php): a person, or 'role:<Role>'
 $assignedTo = (string)($applicant['tech_interviewer'] ?? '');
@@ -129,34 +132,38 @@ if ($assignedTo !== '') {
 
 $interview_exists = (bool)$interview;
 
-// ---------------------------------------------------------------- Applicant didn't come: same as "No Show" in the applicant profile
-if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'no_show') {
-    if ($applicant && $canSubmit && ($applicant['application_status'] ?? '') === 'Technical Interview Scheduled') {
-        $res = pg_query_params($con, "UPDATE signup SET no_show = TRUE, application_status = 'No-Show' WHERE application_number = $1 AND application_status = $2",
-            [$applicationNumber, 'Technical Interview Scheduled']);
-        if ($res && pg_affected_rows($res) === 1) {
-            if (!empty($applicant['email'])) {
-                try {
-                    sendEmail("tap_no_show", ["application_number" => $applicationNumber, "applicant_name" => (string)$applicant['applicant_name']], $applicant['email'], false);
-                } catch (Throwable $e) {
-                    error_log('technical_interview.php no-show email failed: ' . $e->getMessage());
-                }
-            }
-            header('Location: technical_interview.php?applicationNumber_verify=' . urlencode($applicationNumber) . '&noshow=1');
+// ---------------------------------------------------------------- Interview didn't go ahead: reschedule / incomplete / no-show
+// Only the assigned interviewer (or anyone with the assigned role) and Admin; see util/interview_outcome.php
+$outcomeActions = ['reschedule', 'incomplete', 'no_show'];
+$ioOpen = $applicant && !$interview && io_is_open($applicant, 'tech');
+$ioCanAct = io_can_act($applicant, 'tech', $associatenumber, $role ?? '');
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && in_array(($_POST['action'] ?? ''), $outcomeActions, true)) {
+    if (!$ioCanAct) {
+        $error = 'Only the person this interview is assigned to (or Admin) can change it.';
+    } elseif (!$ioOpen) {
+        $error = 'This interview is no longer open, so nothing was changed.';
+    } else {
+        $out = io_apply($con, $applicant, 'tech', $_POST['action'], $_POST, $associatenumber);
+        if ($out['ok']) {
+            $_SESSION['io_flash'] = $out['msg'];
+            header('Location: technical_interview.php?applicationNumber_verify=' . urlencode($applicationNumber));
             exit;
         }
+        $error = $out['msg'];
     }
-    $error = 'This applicant can no longer be marked as a no-show.';
     $_SERVER['REQUEST_METHOD'] = 'GET';   // don't treat it as an assessment
 }
+$ioFlash = $_SESSION['io_flash'] ?? '';
+unset($_SESSION['io_flash']);
+$ioEvents = $applicant ? io_events($con, $applicationNumber) : [];
 
 // ---------------------------------------------------------------- Save the assessment
-if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') !== 'no_show') {
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && !in_array(($_POST['action'] ?? ''), $outcomeActions, true)) {
     if (!$applicant) {
         $error = 'Open an applicant before submitting an assessment.';
     } elseif (!$canSubmit) {
         $error = $isLocked ? 'This assessment is already submitted and locked.'
-            : (!$scheduled ? 'The technical interview has not been scheduled yet.' : 'Finish document verification before submitting the assessment.');
+            : ($isWaiting ? 'This interview is waiting for a new date, so the assessment can\'t be submitted yet.' : (!$scheduled ? 'The technical interview has not been scheduled yet.' : 'Finish document verification before submitting the assessment.'));
     } else {
         // A score left blank is saved as empty (NULL), not 0
         $scoreOrNull = function ($key) {
@@ -249,6 +256,7 @@ if ($applicationNumber === '') {
         SELECT s.application_number, s.applicant_name, s.association, " . $takenBySql . "s.tech_interview_schedule, s.application_status
         FROM signup s
         WHERE s.tech_interview_schedule IS NOT NULL
+          AND s.application_status IN ('Technical Interview Scheduled', 'Technical Interview Incomplete') AND COALESCE(s.is_active, true)
           AND NOT EXISTS (SELECT 1 FROM interview i WHERE i.application_number = s.application_number)
         ORDER BY (s.tech_interview_schedule::date < CURRENT_DATE), abs(extract(epoch from (s.tech_interview_schedule::timestamp - now())))
         LIMIT 40");
@@ -256,7 +264,7 @@ if ($applicationNumber === '') {
 }
 
 // Values to show in the form: what was just posted (after an error), else what is saved
-$posted = $_SERVER['REQUEST_METHOD'] === 'POST' && $error && ($_POST['action'] ?? '') !== 'no_show';
+$posted = $_SERVER['REQUEST_METHOD'] === 'POST' && $error && !in_array(($_POST['action'] ?? ''), $outcomeActions, true);
 $val = function ($field, $col) use ($posted, $interview) {
     if ($posted) return trim((string)($_POST[$field] ?? ''));
     return $interview[$col] ?? '';
@@ -438,7 +446,7 @@ $docState = function ($name) use ($uploadedFiles) {
                                     $past = $t && date('Y-m-d', $t) < date('Y-m-d'); ?>
                                     <tr>
                                         <td><strong><?php echo $h($u['applicant_name']); ?></strong><div class="ti-sub"><?php echo $h($u['application_number']); ?></div></td>
-                                        <td><span class="ti-chip <?php echo $past ? 'grey' : 'blue'; ?>"><?php echo $h($when); ?></span></td>
+                                        <td><?php if ($u['application_status'] === 'Technical Interview Incomplete'): ?><span class="ti-chip waiting">Incomplete · needs a new date</span><?php else: ?><span class="ti-chip <?php echo $past ? 'grey' : 'blue'; ?>"><?php echo $h($when); ?></span><?php endif; ?></td>
                                         <td class="hide-sm ti-sub"><?php echo $h($u['taken_by'] ?: 'Admin (not assigned)'); ?></td>
                                         <td class="hide-sm ti-sub"><?php echo $h($u['association']); ?></td>
                                         <td class="hide-sm ti-sub"><?php echo $h($u['application_status']); ?></td>
@@ -492,18 +500,23 @@ $docState = function ($name) use ($uploadedFiles) {
                     </div>
                 </div>
 
+                <?php if ($ioFlash): ?>
+                    <div class="ti-note ok mb-3"><i class="bi bi-check-circle-fill"></i><div><?php echo $h($ioFlash); ?></div></div>
+                <?php endif; ?>
                 <?php if (isset($_GET['saved']) && $interview): ?>
                     <div class="ti-note ok mb-3"><i class="bi bi-check-circle-fill"></i><div>Assessment saved. Reference <strong><?php echo $h($_GET['saved']); ?></strong>. The panel has been emailed.</div></div>
-                <?php endif; ?>
-                <?php if (isset($_GET['noshow']) && $isNoShow): ?>
-                    <div class="ti-note ok mb-3"><i class="bi bi-check-circle-fill"></i><div>Marked as a no-show. The applicant has been emailed and the interview is off everyone's list.</div></div>
                 <?php endif; ?>
                 <?php if ($error): ?>
                     <div class="ti-note err mb-3"><i class="bi bi-exclamation-octagon-fill"></i><div><?php echo $h($error); ?></div></div>
                 <?php endif; ?>
 
+                <?php $ioRound = 'tech'; $ioSelf = 'technical_interview.php?applicationNumber_verify=' . urlencode($applicationNumber); include __DIR__ . '/includes/interview_outcome_ui.php'; ?>
+
                 <?php if ($isNoShow): ?>
-                    <div class="ti-card"><div class="ti-note warn"><i class="bi bi-person-slash"></i><div>This applicant didn't attend and is marked as a <strong>no-show</strong>. To give them another chance, change their status in the <a href="applicant_profile.php?application_number=<?php echo urlencode($applicant['application_number']); ?>">applicant profile</a>.</div></div></div>
+                    <div class="ti-card"><div class="ti-note warn"><i class="bi bi-person-slash"></i><div>This applicant didn't attend and is marked as a <strong>no-show</strong>. To give them another chance, set a new interview time in the <a href="applicant_profile.php?application_number=<?php echo urlencode($applicant['application_number']); ?>">applicant profile</a>.</div></div></div>
+
+                <?php elseif ($isWaiting): ?>
+                    <?php /* explained in the box above */ ?>
 
                 <?php elseif (!$scheduled): ?>
                     <div class="ti-card"><div class="ti-note info"><i class="bi bi-calendar-x"></i><div>The technical interview hasn't been scheduled for this applicant yet.</div></div></div>
@@ -629,15 +642,7 @@ $docState = function ($name) use ($uploadedFiles) {
                                 <button type="submit" class="ti-btn blue big" id="tiSubmit"><i class="bi bi-send"></i> Submit assessment</button>
                                 <span class="ti-sub">Once submitted, the assessment can't be changed.</span>
                             </div>
-                            <?php if (($applicant['application_status'] ?? '') === 'Technical Interview Scheduled' && !$interview_exists): ?>
-                                <div class="ti-sub mt-3 pt-3" style="border-top:1px dashed #e3e7ee">Applicant didn't turn up?
-                                    <button type="submit" form="tiNoShow" class="ti-btn soft ms-1" style="color:#b3261e"><i class="bi bi-person-slash"></i> Mark as no-show</button>
-                                </div>
-                            <?php endif; ?>
                         </div>
-                    </form>
-                    <form id="tiNoShow" method="post" action="technical_interview.php?applicationNumber_verify=<?php echo urlencode($applicationNumber); ?>" onsubmit="return confirm('Mark this applicant as a no-show? They will be emailed and the interview closes.');">
-                        <input type="hidden" name="action" value="no_show">
                     </form>
                 <?php endif; ?>
             <?php endif; ?>

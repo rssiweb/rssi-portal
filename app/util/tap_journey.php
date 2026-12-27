@@ -76,7 +76,7 @@ function tj_extras($con, array $a): array
 {
     $app = (string)$a['application_number'];
     $x = ['docs' => [], 'docs_needed' => tj_required_docs($a['education_qualification'] ?? null), 'video' => null,
-          'exam' => null, 'prefs' => [], 'prefs_ready' => false];
+          'exam' => null, 'prefs' => [], 'prefs_ready' => false, 'moved' => [], 'stopped' => [], 'cool_until' => null];
 
     // latest upload of each document
     $r = pg_query_params($con, "SELECT DISTINCT ON (file_name) file_name, verification_status, remarks, uploaded_on
@@ -103,6 +103,22 @@ function tj_extras($con, array $a): array
             $x['prefs'] = isl_get_prefs($con, $app);
         }
     }
+
+    // Interviews that were moved or stopped (util/interview_outcome.php), and the wait before applying again
+    $io = __DIR__ . '/interview_outcome.php';
+    if (is_file($io)) {
+        require_once $io;
+        $x['cool_until'] = io_cooling_until($a);
+        foreach (io_events($con, $app) as $e) {
+            if (!in_array($e['round'], ['tech', 'hr'], true)) continue;
+            $now = $a[$e['round'] === 'tech' ? 'tech_interview_schedule' : 'hr_interview_schedule'] ?? null;
+            // "moved from": the latest change that led to the time now set
+            if (in_array($e['action'], ['rescheduled', 'incomplete', 'reopened'], true) && $e['new_time'] && $now && strtotime($e['new_time']) === strtotime($now) && $e['old_time']) {
+                $x['moved'][$e['round']] = $e['old_time'];
+            }
+            if (in_array($e['action'], ['incomplete', 'closed'], true)) $x['stopped'][$e['round']] = $e['old_time'];
+        }
+    }
     return $x;
 }
 
@@ -110,7 +126,7 @@ function tj_extras($con, array $a): array
 function tj_after(string $st, string $stage): bool
 {
     $order = [
-        'tech' => ['Technical Interview Completed', 'HR Interview Scheduled', 'Recommended', 'Not Recommended', 'On Hold', 'Offer Extended', 'Offer Not Extended', 'Joined'],
+        'tech' => ['Technical Interview Completed', 'HR Interview Scheduled', 'HR Interview Incomplete', 'Recommended', 'Not Recommended', 'On Hold', 'Offer Extended', 'Offer Not Extended', 'Joined'],
         'hr' => ['Recommended', 'Not Recommended', 'On Hold', 'Offer Extended', 'Offer Not Extended', 'Joined'],
         'result' => ['Offer Extended', 'Offer Not Extended', 'Joined'],
     ];
@@ -132,6 +148,11 @@ function tj_steps(array $a, array $x): array
     $hr = $a['hr_interview_schedule'] ?? null;
     $noShow = ($a['no_show'] ?? '') === 't' || $st === 'No-Show';
     $online = ($a['online_interview_initiated'] ?? '') === 't';
+    $until = $x['cool_until'] ?? null;
+    $againText = $until && $until > date('Y-m-d') ? ' Under our re-application policy you can apply again from ' . tj_date($until) . '.'
+        : ' You are welcome to apply again.';
+    $againAction = (!$until || $until <= date('Y-m-d')) ? ['Apply again', 'https://www.rssi.in/signup'] : null;
+    $movedText = fn($round) => !empty($x['moved'][$round]) ? ' (moved from ' . tj_date($x['moved'][$round], 'd M, g:i A') . ')' : '';
     $steps = [];
     $add = function ($key, $title, $state, $text, $when = '', $action = null) use (&$steps) {
         $steps[] = compact('key', 'title', 'state', 'text', 'when', 'action');
@@ -177,20 +198,25 @@ function tj_steps(array $a, array $x): array
     $round = tj_is_faculty($a) ? 'Test and demo class' : 'Interview';
     if (($a['skip_tech_interview'] ?? '') === 't') {
         $add('tech', $round, 'skipped', 'Not needed for your application.');
-    } elseif (tj_after($st, 'tech')) {
+    } elseif (tj_after($st, 'tech') || (($noShow || $st === 'Interview Not Completed') && $hr)) {
         $add('tech', $round, 'done', 'Completed.', tj_date($tech));
+    } elseif ($st === 'Technical Interview Incomplete') {
+        $add('tech', $round, 'now', 'Your ' . strtolower($round) . ' on ' . tj_date($x['stopped']['tech'] ?? $tech, 'd M Y') . ' could not be completed. We will email you a new date to continue. You do not need to apply again.');
+    } elseif ($st === 'Interview Not Completed' && !$hr) {
+        $add('tech', $round, 'closed', 'Your ' . strtolower($round) . ' on ' . tj_date($tech, 'd M Y') . ' could not be completed, so your application is closed for now.' . $againText,
+            tj_date($tech), $againAction);
     } elseif ($noShow && $tech && !$hr) {
-        $add('tech', $round, 'missed', 'You were marked as not attending the interview on ' . tj_date($tech, 'd M Y, g:i A') . '. If this is a mistake, please contact us.', tj_date($tech));
+        $add('tech', $round, 'missed', 'You were marked as not attending the interview on ' . tj_date($tech, 'd M Y, g:i A') . '. If this is a mistake, please contact us.' . $againText, tj_date($tech), $againAction);
     } elseif ($tech && $online) {
         if ($x['video'] && ($x['video']['status'] ?? '') !== 'rejected') {
             $add('tech', 'Online interview', 'now', 'We have your recorded video interview and are reviewing it.', tj_date($x['video']['timestamp'] ?? null));
         } else {
-            $add('tech', 'Online interview', 'action', 'Please upload your documents and record your video interview by ' . tj_date($tech, 'd M Y') . '.'
+            $add('tech', 'Online interview', 'action', 'Please upload your documents and record your video interview by ' . tj_date($tech, 'd M Y') . $movedText('tech') . '.'
                 . (($x['video']['status'] ?? '') === 'rejected' ? ' Your last video could not be accepted, so please record it again.' : ''),
                 tj_date($tech), ['Record video interview', 'ivr.php']);
         }
     } elseif ($tech) {
-        $add('tech', $round, 'action', 'Scheduled for ' . tj_date($tech, 'l, d M Y \a\t g:i A') . '. Please arrive on time with your original documents.', tj_date($tech),
+        $add('tech', $round, 'action', 'Scheduled for ' . tj_date($tech, 'l, d M Y \a\t g:i A') . $movedText('tech') . '. Please arrive on time with your original documents.', tj_date($tech),
             ['See interview details', 'dashboard.php#interview']);
     } elseif ($idv === 'Approved') {
         $pref = $x['prefs_ready'] && !$x['prefs'];
@@ -207,10 +233,14 @@ function tj_steps(array $a, array $x): array
         $add('hr', 'HR interview', 'skipped', 'Not needed for your application.');
     } elseif (tj_after($st, 'hr')) {
         $add('hr', 'HR interview', 'done', 'Completed.', tj_date($hr));
+    } elseif ($st === 'HR Interview Incomplete') {
+        $add('hr', 'HR interview', 'now', 'Your HR interview on ' . tj_date($x['stopped']['hr'] ?? $hr, 'd M Y') . ' could not be completed. We will email you a new date to continue. You do not need to apply again.');
+    } elseif ($st === 'Interview Not Completed' && $hr) {
+        $add('hr', 'HR interview', 'closed', 'Your HR interview on ' . tj_date($hr, 'd M Y') . ' could not be completed, so your application is closed for now.' . $againText, tj_date($hr), $againAction);
     } elseif ($noShow && $hr) {
-        $add('hr', 'HR interview', 'missed', 'You were marked as not attending the HR interview on ' . tj_date($hr, 'd M Y, g:i A') . '. If this is a mistake, please contact us.', tj_date($hr));
+        $add('hr', 'HR interview', 'missed', 'You were marked as not attending the HR interview on ' . tj_date($hr, 'd M Y, g:i A') . '. If this is a mistake, please contact us.' . $againText, tj_date($hr), $againAction);
     } elseif ($hr && $st === 'HR Interview Scheduled') {
-        $add('hr', 'HR interview', 'action', 'Scheduled for ' . tj_date($hr, 'l, d M Y \a\t g:i A') . '. The joining link and details are in your email.', tj_date($hr),
+        $add('hr', 'HR interview', 'action', 'Scheduled for ' . tj_date($hr, 'l, d M Y \a\t g:i A') . $movedText('hr') . '. The joining link and details are in your email.', tj_date($hr),
             ['See interview details', 'dashboard.php#interview']);
     } elseif ($st === 'Technical Interview Completed') {
         $add('hr', 'HR interview', 'now', 'Well done on the first round. We will email you the HR interview time.');
@@ -222,7 +252,7 @@ function tj_steps(array $a, array $x): array
     if ($st === 'Recommended' || tj_after($st, 'result')) {
         $add('result', 'Result', 'done', 'You have been recommended for selection.');
     } elseif ($st === 'Not Recommended') {
-        $add('result', 'Result', 'closed', 'Thank you for your time. You have not been selected this time. You are welcome to apply again in future.');
+        $add('result', 'Result', 'closed', 'Thank you for your time. You have not been selected this time.' . $againText, '', $againAction);
     } elseif ($st === 'On Hold') {
         $add('result', 'Result', 'now', 'Your application is on hold for now. We will contact you if a suitable place opens.');
     } else {
@@ -248,7 +278,7 @@ function tj_steps(array $a, array $x): array
 function tj_headline(array $a, array $steps): array
 {
     $st = (string)($a['application_status'] ?? '');
-    foreach ($steps as $s) if (in_array($s['state'], ['missed', 'closed'], true)) return ['tone' => 'bad', 'title' => $s['title'] . ': ' . ($s['state'] === 'missed' ? 'missed' : 'closed'), 'text' => $s['text'], 'action' => null, 'step' => $s['key']];
+    foreach ($steps as $s) if (in_array($s['state'], ['missed', 'closed'], true)) return ['tone' => 'bad', 'title' => $s['title'] . ': ' . ($s['state'] === 'missed' ? 'missed' : 'closed'), 'text' => $s['text'], 'action' => $s['action'], 'step' => $s['key']];
     if (in_array($st, ['Offer Extended', 'Joined'], true)) return ['tone' => 'ok', 'title' => $st === 'Joined' ? 'Welcome to RSSI!' : 'Congratulations, you have an offer!', 'text' => end($steps)['text'], 'action' => null, 'step' => 'offer'];
     foreach ($steps as $s) if ($s['state'] === 'action') return ['tone' => 'warn', 'title' => 'Action needed: ' . $s['title'], 'text' => $s['text'], 'action' => $s['action'], 'step' => $s['key']];
     foreach ($steps as $s) if ($s['state'] === 'now') return ['tone' => 'info', 'title' => 'In progress: ' . $s['title'], 'text' => $s['text'], 'action' => $s['action'], 'step' => $s['key']];
@@ -432,7 +462,7 @@ function tj_steps_html(array $steps, bool $compact = false): string
             . '<div class="t">' . tj_e($s['title']) . ' <span class="tj-pill ' . $tone . '">' . $pill . '</span>'
             . ($s['when'] ? '<span class="w">' . tj_e($s['when']) . '</span>' : '') . '</div>';
         if (!$compact || in_array($s['state'], ['now', 'action', 'missed', 'closed'], true)) $h .= '<p>' . tj_e($s['text']) . '</p>';
-        if ($s['action'] && in_array($s['state'], ['action', 'now', 'later'], true) && !$compact)
+        if ($s['action'] && in_array($s['state'], ['action', 'now', 'later', 'missed', 'closed'], true) && !$compact)
             $h .= '<a class="btn btn-sm ' . ($s['state'] === 'action' ? 'btn-primary' : 'btn-outline-primary') . '" href="' . tj_e($s['action'][1]) . '">' . tj_e($s['action'][0]) . '</a>';
         $h .= '</li>';
     }

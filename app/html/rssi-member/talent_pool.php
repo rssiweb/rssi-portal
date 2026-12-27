@@ -20,8 +20,8 @@ $isDate = fn($d) => is_string($d) && preg_match('/^\d{4}-\d{2}-\d{2}$/', $d) && 
 $stageOf = [
     'New' => ['Application Submitted', 'Application Re-Submitted', 'Identity verification document submitted'],
     'Verification' => ['Photo Verification Completed', 'Photo Verification Failed', 'Identity Verification Completed', 'Identity Verification Failed'],
-    'Interviews' => ['Technical Interview Scheduled', 'Technical Interview Completed', 'HR Interview Scheduled', 'On Hold'],
-    'Decision' => ['Recommended', 'Not Recommended', 'No-Show'],
+    'Interviews' => ['Technical Interview Scheduled', 'Technical Interview Incomplete', 'Technical Interview Completed', 'HR Interview Scheduled', 'HR Interview Incomplete', 'On Hold'],
+    'Decision' => ['Recommended', 'Not Recommended', 'No-Show', 'Interview Not Completed'],
     'Offer' => ['Offer Extended', 'Offer Not Extended'],
 ];
 $allStatuses = array_merge(...array_values($stageOf));
@@ -152,9 +152,9 @@ function tp_suggest($array)
 }
 
 $tone = function ($st) {
-    if (in_array($st, ['No-Show', 'Photo Verification Failed', 'Identity Verification Failed', 'Not Recommended', 'Offer Not Extended'], true)) return 'rejected';
+    if (in_array($st, ['No-Show', 'Photo Verification Failed', 'Identity Verification Failed', 'Not Recommended', 'Offer Not Extended', 'Interview Not Completed'], true)) return 'rejected';
     if (in_array($st, ['Offer Extended', 'Recommended'], true)) return 'ok';
-    if (in_array($st, ['On Hold', 'Identity verification document submitted', 'Technical Interview Completed', 'Application Re-Submitted'], true)) return 'waiting';
+    if (in_array($st, ['On Hold', 'Technical Interview Incomplete', 'HR Interview Incomplete', 'Identity verification document submitted', 'Technical Interview Completed', 'Application Re-Submitted'], true)) return 'waiting';
     if (stripos((string)$st, 'Scheduled') !== false) return 'blue';
     return 'grey';
 };
@@ -361,7 +361,7 @@ $link = function ($extra = [], $drop = []) {
                                 if (!empty($r['hr_interview_schedule']) && in_array($st, ['HR Interview Scheduled', 'Recommended'], true)) { $ivTs = $r['hr_interview_schedule']; $ivKind = 'HR'; }
                                 elseif (!empty($r['tech_interview_schedule']) && empty($r['hr_interview_schedule']) && in_array($st, ['Technical Interview Scheduled', 'Technical Interview Completed'], true)) { $ivTs = $r['tech_interview_schedule']; $ivKind = 'Technical'; }
                                 $isToday = $ivTs && date('Y-m-d', strtotime($ivTs)) === date('Y-m-d');
-                                $ivPage = !empty($r['hr_interview_schedule']) ? 'hr_interview.php' : ((!empty($r['tech_interview_schedule']) && $st !== 'No-Show') ? 'technical_interview.php' : null);
+                                $ivPage = !empty($r['hr_interview_schedule']) ? 'hr_interview.php' : ((!empty($r['tech_interview_schedule']) && !in_array($st, ['No-Show', 'Interview Not Completed'], true)) ? 'technical_interview.php' : null);
                                 $subjects = implode(', ', array_filter([trim((string)$r['subject1']), trim((string)$r['subject2']), trim((string)$r['subject3'])]));
                                 $search = strtolower($r['applicant_name'] . ' ' . $r['application_number'] . ' ' . $r['telephone'] . ' ' . $st . ' ' . $r['association'] . ' ' . $r['post_select']);
                             ?>

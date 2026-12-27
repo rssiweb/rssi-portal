@@ -16,6 +16,7 @@ validation();
 date_default_timezone_set('Asia/Kolkata');
 
 require_once __DIR__ . "/../../util/interview_slots_util.php";
+require_once __DIR__ . "/../../util/interview_outcome.php";
 
 $h = fn($v) => htmlspecialchars((string)($v ?? ''), ENT_QUOTES, 'UTF-8');
 $fmt = fn($ts, $f = 'd M Y, g:i a') => ($ts && ($t = strtotime($ts))) ? date($f, $t) : '';
@@ -65,21 +66,29 @@ $a = $application_number !== '' ? ap_load($con, $application_number) : null;
 // What may be done now. Same rules as before; the server checks them too.
 function ap_rules($a)
 {
+    global $role;
     $st = (string)($a['application_status'] ?? '');
     $active = ($a['is_active'] ?? 't') !== 'f';
+    // A closed interview (no-show / not completed) can be given another chance by setting a new time for that round
+    $closed = in_array($st, ['No-Show', 'Interview Not Completed'], true);
+    $hasHr = !empty($a['hr_interview_schedule']);
     return [
         'photo' => $active && in_array($st, ['Application Submitted', 'Application Re-Submitted', 'Identity verification document submitted'], true) && $a['photo_verification'] !== 'Approved',
         'identity' => $active && $a['photo_verification'] === 'Approved' && $a['identity_verification'] !== 'Approved' && !empty($a['supporting_document'])
             && !($a['identity_verification'] === 'Rejected' && $st !== 'Identity verification document submitted'),
-        'tech_schedule' => $active && (($st === 'Identity Verification Completed' && empty($a['tech_interview_schedule']) && empty($a['hr_interview_schedule'])) || $st === 'Technical Interview Scheduled'),
+        'tech_schedule' => $active && (($st === 'Identity Verification Completed' && empty($a['tech_interview_schedule']) && empty($a['hr_interview_schedule']))
+            || in_array($st, ['Technical Interview Scheduled', 'Technical Interview Incomplete'], true) || ($closed && !$hasHr && !empty($a['tech_interview_schedule']))),
         'tech_skip' => $active && $st === 'Identity Verification Completed' && ($a['skip_tech_interview'] ?? '') !== 't',
-        'hr_schedule' => $active && (($st === 'Technical Interview Completed' && empty($a['hr_interview_schedule'])) || $st === 'HR Interview Scheduled'),
+        'hr_schedule' => $active && (($st === 'Technical Interview Completed' && empty($a['hr_interview_schedule'])) || in_array($st, ['HR Interview Scheduled', 'HR Interview Incomplete'], true)
+            || ($closed && $hasHr)),
         'hr_skip' => $active && $st === 'Technical Interview Completed' && ($a['skip_hr_interview'] ?? '') !== 't',
-        'no_show' => $active && in_array($st, ['Technical Interview Scheduled', 'HR Interview Scheduled'], true) && ($a['no_show'] ?? '') !== 't',
+        'no_show' => $active && in_array($st, ['Technical Interview Scheduled', 'HR Interview Scheduled', 'Technical Interview Incomplete', 'HR Interview Incomplete'], true),
         'offer' => $active && $st === 'Recommended' && empty($a['offer_extended']),
         'cancel' => $active,
-        'tech_interviewer' => in_array($st, ['Identity Verification Completed', 'Technical Interview Scheduled'], true),
-        'hr_interviewer' => in_array($st, ['Technical Interview Completed', 'HR Interview Scheduled', 'On Hold'], true),
+        'tech_interviewer' => in_array($st, ['Identity Verification Completed', 'Technical Interview Scheduled', 'Technical Interview Incomplete'], true) || ($closed && !$hasHr),
+        'hr_interviewer' => in_array($st, ['Technical Interview Completed', 'HR Interview Scheduled', 'HR Interview Incomplete', 'On Hold'], true) || ($closed && $hasHr),
+        // the 6-month wait before applying again (util/interview_outcome.php); only Admin can waive it
+        'waive' => (string)$role === 'Admin' && io_ready($GLOBALS['con']) && io_cooling_until($a) !== null,
     ];
 }
 
@@ -104,6 +113,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && $a) {
         return $t ? date('Y-m-d H:i:s', $t) : null;
     };
     $sameTime = fn($old, $new) => $old && $new && strtotime($old) === strtotime($new);
+    $log = [];          // interview history to add once the change is saved: [round, action, fields]
+    $by = (string)$associatenumber;
+    $histFor = function ($round, $old, $new) use ($a, $sameTime, $by) {
+        if (in_array($a['application_status'], ['No-Show', 'Interview Not Completed'], true)) return [$round, 'reopened', ['old' => $old, 'new' => $new, 'by' => $by, 'note' => 'Another chance given in the applicant profile']];
+        if (!$old) return [$round, 'scheduled', ['new' => $new, 'by' => $by]];
+        if (!$sameTime($old, $new)) return [$round, 'rescheduled', ['old' => $old, 'new' => $new, 'by' => $by, 'note' => 'Changed in the applicant profile']];
+        return null;
+    };
 
     switch ($action) {
         case 'photo':
@@ -127,6 +144,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && $a) {
             if (!$can['tech_schedule'] || !$t) { $flash = ['err', 'Pick a date and time for the technical interview.']; $set = null; break; }
             $online = !empty($_POST['online_interview_initiated']);
             $set = ['tech_interview_schedule' => $t, 'application_status' => 'Technical Interview Scheduled', 'online_interview_initiated' => $online ? 'true' : 'false'];
+            if (in_array($a['application_status'], ['No-Show', 'Interview Not Completed'], true)) $set['no_show'] = 'false';
+            if ($ev = $histFor('tech', $a['tech_interview_schedule'] ?: null, $t)) $log[] = $ev;
             $assign('tech_interviewer');
             // The applicant is emailed when the time is new or changed (not when only the interviewer changes)
             if (!$sameTime($a['tech_interview_schedule'], $t) || ($a['online_interview_initiated'] === 't') !== $online || $a['application_status'] !== 'Technical Interview Scheduled') {
@@ -153,6 +172,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && $a) {
             $t = $when('hr_interview_schedule');
             if (!$can['hr_schedule'] || !$t) { $flash = ['err', 'Pick a date and time for the HR interview.']; $set = null; break; }
             $set = ['hr_interview_schedule' => $t, 'application_status' => 'HR Interview Scheduled'];
+            if (in_array($a['application_status'], ['No-Show', 'Interview Not Completed'], true)) $set['no_show'] = 'false';
+            if ($ev = $histFor('hr', $a['hr_interview_schedule'] ?: null, $t)) $log[] = $ev;
             $assign('hr_interviewer');
             if (!$sameTime($a['hr_interview_schedule'], $t) || $a['application_status'] !== 'HR Interview Scheduled') {
                 $mail = ['tap_hr_interview_schedule', $baseMail + ["hr_interview_schedule" => date("d/m/Y g:i a", strtotime($t))]];
@@ -178,8 +199,18 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && $a) {
         case 'no_show':
             if (!$can['no_show']) break;
             $set = ['no_show' => 'true', 'application_status' => 'No-Show'];
+            $log[] = [strpos($a['application_status'], 'HR') === 0 ? 'hr' : 'tech', 'no_show', ['old' => null, 'by' => $by, 'note' => 'Marked in the applicant profile']];
             $mail = ['tap_no_show', $baseMail];
             $flash = ['ok', 'Marked as a no-show. The applicant has been emailed.'];
+            break;
+
+        case 'waive_cooling':
+            $why = trim((string)($_POST['waive_reason'] ?? ''));
+            if (!$can['waive']) break;
+            if ($why === '') { $flash = ['err', 'Please write why the wait is being waived.']; $set = null; break; }
+            $set = ['cooling_waived' => 'true'];
+            $log[] = [null, 'cooling_waived', ['by' => $by, 'note' => mb_substr($why, 0, 1000)]];
+            $flash = ['ok', 'The ' . IO_COOLING_MONTHS . '-month wait is waived. This person can apply again now.'];
             break;
 
         case 'cancel':
@@ -246,6 +277,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && $a) {
         $vals[] = $application_number;
         $res = pg_query_params($con, "UPDATE signup SET " . implode(', ', $cols) . " WHERE application_number = $" . count($vals), $vals);
         if ($res && pg_affected_rows($res) === 1) {
+            foreach ($log as [$lr, $la, $lf]) io_log($con, $application_number, $lr, $la, $lf);
             if ($mail && $email !== '') {
                 try {
                     sendEmail($mail[0], $mail[1], $email, false);
@@ -304,13 +336,18 @@ if ($a) {
     $hr = $res ? pg_fetch_assoc($res) : null;
     $interviewPrefs = isl_get_prefs($con, $application_number);
 }
+$ioEvents = $a ? io_events($con, $application_number) : [];
+$coolUntil = $a ? io_cooling_until($a) : null;
+// Applied again while an earlier unsuccessful application was still in its wait (same email, phone or Aadhaar)
+$reapply = $a ? io_cooling_match($con, (string)$a['email'], (string)$a['telephone'], (string)($a['identifier_number'] ?? ''),
+                                 $a['timestamp'] ? date('Y-m-d', strtotime($a['timestamp'])) : null, $application_number) : null;
 
 // Status colours
 $tone = function ($st) {
     $st = (string)$st;
-    if (in_array($st, ['Cancelled', 'No-Show', 'Photo Verification Failed', 'Identity Verification Failed', 'Not Recommended', 'Offer Not Extended'], true)) return 'rejected';
+    if (in_array($st, ['Cancelled', 'No-Show', 'Photo Verification Failed', 'Identity Verification Failed', 'Not Recommended', 'Offer Not Extended', 'Interview Not Completed'], true)) return 'rejected';
     if (in_array($st, ['Offer Extended', 'Recommended'], true)) return 'ok';
-    if (in_array($st, ['On Hold'], true)) return 'waiting';
+    if (in_array($st, ['On Hold', 'Technical Interview Incomplete', 'HR Interview Incomplete'], true)) return 'waiting';
     if (stripos($st, 'Scheduled') !== false) return 'blue';
     return 'grey';
 };
@@ -334,6 +371,8 @@ if ($a) {
     if (($a['skip_tech_interview'] ?? '') === 't') $stages[] = ['Technical interview', 'done', 'Skipped'];
     elseif ($tech) $stages[] = ['Technical interview', 'done', $avg !== null ? "Average $avg/10" : 'Assessed'];
     elseif ($st === 'No-Show' && !empty($a['tech_interview_schedule']) && empty($a['hr_interview_schedule'])) $stages[] = ['Technical interview', 'fail', 'No-show'];
+    elseif ($st === 'Interview Not Completed' && empty($a['hr_interview_schedule'])) $stages[] = ['Technical interview', 'fail', 'Not completed'];
+    elseif ($st === 'Technical Interview Incomplete') $stages[] = ['Technical interview', 'now', 'Incomplete · needs a date'];
     elseif (!empty($a['tech_interview_schedule'])) $stages[] = ['Technical interview', 'now', $fmt($a['tech_interview_schedule'], 'd M, g:i a')];
     else $stages[] = ['Technical interview', $ident === 'Approved' ? 'now' : 'todo', $ident === 'Approved' ? 'To schedule' : ''];
 
@@ -341,6 +380,8 @@ if ($a) {
     if (($a['skip_hr_interview'] ?? '') === 't') $stages[] = ['HR interview', 'done', 'Skipped'];
     elseif ($hr && in_array($hr['hr_interview_status'], ['Recommended', 'Not Recommended'], true)) $stages[] = ['HR interview', $hr['hr_interview_status'] === 'Recommended' ? 'done' : 'fail', $hr['hr_interview_status']];
     elseif ($st === 'No-Show' && !empty($a['hr_interview_schedule'])) $stages[] = ['HR interview', 'fail', 'No-show'];
+    elseif ($st === 'Interview Not Completed' && !empty($a['hr_interview_schedule'])) $stages[] = ['HR interview', 'fail', 'Not completed'];
+    elseif ($st === 'HR Interview Incomplete') $stages[] = ['HR interview', 'now', 'Incomplete · needs a date'];
     elseif ($hr && $hr['hr_interview_status'] === 'On Hold') $stages[] = ['HR interview', 'now', 'On hold'];
     elseif (!empty($a['hr_interview_schedule'])) $stages[] = ['HR interview', 'now', $fmt($a['hr_interview_schedule'], 'd M, g:i a')];
     else $stages[] = ['HR interview', $techDone ? 'now' : 'todo', $techDone ? 'To schedule' : ''];
@@ -447,6 +488,9 @@ $localTime = fn($ts) => $ts ? date('Y-m-d\TH:i', strtotime($ts)) : '';
         .ap-dl dd { margin: 0; color: #111827; overflow-wrap: anywhere; white-space: pre-line; }
         .ap-card h6.sec { font-weight: 700; color: #111827; margin-bottom: 12px; display: flex; align-items: center; gap: 8px; }
         .ap-card h6.sec i { color: #9aa4b2; }
+        .ap-hist { list-style: none; margin: 0; padding: 0; font-size: 14px; }
+        .ap-hist li { padding: 8px 0; border-bottom: 1px solid #eceff4; }
+        .ap-hist li:last-child { border-bottom: 0; }
         .ap-files { display: flex; flex-wrap: wrap; gap: 8px; }
         .ap-file { display: inline-flex; align-items: center; gap: 8px; border: 1px solid var(--line); border-radius: 10px; padding: 8px 12px; font-size: 14px; color: #1f2937; text-decoration: none; }
         .ap-file:hover { background: var(--soft); }
@@ -583,9 +627,19 @@ $localTime = fn($ts) => $ts ? date('Y-m-d\TH:i', strtotime($ts)) : '';
                     </div>
                 </div>
 
+                <?php if ($reapply): ?>
+                    <div class="ap-card" style="background:#fff8e6"><div class="d-flex gap-2"><i class="bi bi-exclamation-triangle" style="color:#8a5a00"></i><div>
+                        <strong>Applied again within the <?php echo IO_COOLING_MONTHS; ?>-month period.</strong>
+                        Earlier application <a href="?application_number=<?php echo urlencode($reapply['application_number']); ?>"><?php echo $h($reapply['application_number']); ?></a>
+                        (<?php echo $h($reapply['applicant_name']); ?>) was <strong><?php echo $h($reapply['application_status']); ?></strong> after an interview on <?php echo $h($fmt($reapply['last_interview'], 'd M Y')); ?>;
+                        they could apply again from <?php echo $h($fmt($reapply['until'], 'd M Y')); ?>. Same <?php echo $h(['email' => 'email', 'phone' => 'phone number', 'aadhaar' => 'Aadhaar number'][$reapply['matched_on']] ?? $reapply['matched_on']); ?>.
+                        <div class="ap-sub mt-1">You can cancel this application below, or carry on. Admin can waive the wait on the earlier application.</div>
+                    </div></div></div>
+                <?php endif; ?>
+
                 <?php
                 // ---------- What can be done now
-                $anyStep = $can['photo'] || $can['identity'] || $can['tech_schedule'] || $can['tech_skip'] || $can['hr_schedule'] || $can['hr_skip'] || $can['no_show'] || $can['offer']
+                $anyStep = $can['photo'] || $can['identity'] || $can['tech_schedule'] || $can['tech_skip'] || $can['hr_schedule'] || $can['hr_skip'] || $can['no_show'] || $can['offer'] || $can['waive']
                     || ($hasInterviewerCols && $a['application_status'] === 'On Hold');
                 $form = fn($action, $extra = '') => '<input type="hidden" name="action" value="' . $action . '">' . $extra;
                 $self = 'applicant_profile.php?application_number=' . urlencode($application_number);
@@ -615,6 +669,7 @@ $localTime = fn($ts) => $ts ? date('Y-m-d\TH:i', strtotime($ts)) : '';
                             elseif ($st === 'Offer Not Extended') echo 'The offer was not extended. Nothing more to do.';
                             elseif ($st === 'No-Show') echo 'The applicant didn\'t attend the interview and is marked as a no-show.';
                             elseif ($st === 'Not Recommended') echo 'The HR interview did not recommend this applicant.';
+                            elseif ($st === 'Interview Not Completed') echo 'The interview could not be completed for a reason on the candidate\'s side, and the application is closed.';
                             elseif ($st === 'Technical Interview Scheduled' || $st === 'HR Interview Scheduled') echo 'Waiting for the interview to take place.';
                             elseif ($a['photo_verification'] === 'Approved' && empty($a['supporting_document'])) echo 'Waiting for the applicant to upload their identity document.';
                             elseif (in_array($a['photo_verification'], ['Rejected'], true) || $a['identity_verification'] === 'Rejected') echo 'Waiting for the applicant to upload a new photo or document.';
@@ -647,9 +702,11 @@ $localTime = fn($ts) => $ts ? date('Y-m-d\TH:i', strtotime($ts)) : '';
                         </div>
                     <?php endif; ?>
 
-                    <?php if ($can['tech_schedule']): $re = $a['application_status'] === 'Technical Interview Scheduled'; ?>
+                    <?php if ($can['tech_schedule']): $re = $a['application_status'] === 'Technical Interview Scheduled'; $reopen = in_array($a['application_status'], ['No-Show', 'Interview Not Completed'], true); ?>
                         <div class="ap-step">
-                            <h6><?php echo $re ? 'Technical interview is scheduled' : 'Schedule the technical interview'; ?></h6>
+                            <h6><?php echo $re ? 'Technical interview is scheduled' : ($a['application_status'] === 'Technical Interview Incomplete' ? 'Set a new date for the technical interview' : ($reopen ? 'Give another chance: set a new technical interview time' : 'Schedule the technical interview')); ?></h6>
+                            <?php if ($a['application_status'] === 'Technical Interview Incomplete'): ?><p class="ap-sub mb-2">The last interview could not be completed and is waiting for a new date.</p><?php endif; ?>
+                            <?php if ($reopen): ?><p class="ap-sub mb-2">The applicant is currently <strong><?php echo $h($a['application_status']); ?></strong>. Setting a time reopens the interview and emails them.</p><?php endif; ?>
                             <?php if ($interviewPrefs): ?>
                                 <div class="ap-sub">Times the applicant prefers (tap to use):</div>
                                 <ul class="ap-prefs">
@@ -678,9 +735,10 @@ $localTime = fn($ts) => $ts ? date('Y-m-d\TH:i', strtotime($ts)) : '';
                         </div>
                     <?php endif; ?>
 
-                    <?php if ($can['hr_schedule']): $re = $a['application_status'] === 'HR Interview Scheduled'; ?>
+                    <?php if ($can['hr_schedule']): $re = $a['application_status'] === 'HR Interview Scheduled'; $reopen = in_array($a['application_status'], ['No-Show', 'Interview Not Completed'], true); ?>
                         <div class="ap-step">
-                            <h6><?php echo $re ? 'HR interview is scheduled' : 'Schedule the HR interview'; ?></h6>
+                            <h6><?php echo $re ? 'HR interview is scheduled' : ($a['application_status'] === 'HR Interview Incomplete' ? 'Set a new date for the HR interview' : ($reopen ? 'Give another chance: set a new HR interview time' : 'Schedule the HR interview')); ?></h6>
+                            <?php if ($reopen): ?><p class="ap-sub mb-2">The applicant is currently <strong><?php echo $h($a['application_status']); ?></strong>. Setting a time reopens the interview and emails them.</p><?php endif; ?>
                             <form method="post" action="<?php echo $h($self); ?>">
                                 <?php echo $form('hr_schedule'); ?>
                                 <div class="ap-row"><input type="datetime-local" class="form-control" name="hr_interview_schedule" required value="<?php echo $h($localTime($a['hr_interview_schedule'])); ?>"></div>
@@ -703,6 +761,20 @@ $localTime = fn($ts) => $ts ? date('Y-m-d\TH:i', strtotime($ts)) : '';
                                 <span class="ap-sub">Taken by</span><?php echo $picker('hr_interviewer'); ?>
                                 <button class="ap-btn soft" type="submit">Save</button>
                             </form>
+                        </div>
+                    <?php endif; ?>
+
+                    <?php if ($coolUntil): ?>
+                        <div class="ap-step">
+                            <h6>Re-application wait</h6>
+                            <p class="ap-sub mb-2">Under the <?php echo IO_COOLING_MONTHS; ?>-month policy this person can apply again from <strong><?php echo $h($fmt($coolUntil, 'd M Y')); ?></strong>.</p>
+                            <?php if ($can['waive']): ?>
+                                <form method="post" action="<?php echo $h($self); ?>" class="ap-row" data-confirm="Waive the wait? This person will be able to apply again straight away.">
+                                    <?php echo $form('waive_cooling'); ?>
+                                    <input class="form-control" name="waive_reason" maxlength="1000" required placeholder="Why is the wait being waived?" style="max-width:420px">
+                                    <button class="ap-btn soft" type="submit"><i class="bi bi-unlock"></i> Waive the wait</button>
+                                </form>
+                            <?php endif; ?>
                         </div>
                     <?php endif; ?>
 
@@ -734,6 +806,19 @@ $localTime = fn($ts) => $ts ? date('Y-m-d\TH:i', strtotime($ts)) : '';
                         </div>
                     <?php endif; ?>
                 </div>
+
+                <?php if ($ioEvents): ?>
+                    <div class="ap-card">
+                        <h6 class="sec"><i class="bi bi-clock-history"></i> Interview history</h6>
+                        <ul class="ap-hist">
+                            <?php foreach ($ioEvents as $e): ?>
+                                <li><div><?php echo $h(io_event_text($e)); ?></div>
+                                    <div class="ap-sub"><?php echo $h($fmt($e['created_on'])); ?><?php if ($e['created_by']): ?> · by <?php echo $h(($e['by_name'] ?: $e['created_by']) . ' (' . $e['created_by'] . ')'); ?><?php endif; ?></div>
+                                    <?php if ($e['note']): ?><div class="ap-sub" style="color:#4b5563;white-space:pre-wrap"><?php echo $h($e['note']); ?></div><?php endif; ?></li>
+                            <?php endforeach; ?>
+                        </ul>
+                    </div>
+                <?php endif; ?>
 
                 <!-- ---------- Details -->
                 <div class="ap-grid">

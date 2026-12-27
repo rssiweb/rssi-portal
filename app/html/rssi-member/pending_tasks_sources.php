@@ -369,19 +369,21 @@ function pt_sources()
 
         /* ---------------- Interviews I have to take: assigned in applicant_profile.php to me, or to my role ----------------
            signup.tech_interviewer / hr_interviewer hold an associate number or 'role:<Role>' (migrations/interviewer_assignment.sql).
-           Interviews nobody was assigned to go to Admin. The item goes away once the assessment is submitted, or the applicant is marked no-show / cancelled. */
+           Interviews nobody was assigned to go to Admin. The item goes away once the assessment is submitted, or the applicant is marked no-show / not completed / cancelled.
+           "Incomplete" interviews (util/interview_outcome.php) stay here until someone sets a new date. */
         'tech_interview' => [
             'label' => 'Technical interviews to take',
             'icon'  => 'bi-clipboard-check',
             'page'  => 'technical_interview.php',
             'assigned' => true,
             'sql'   => "SELECT s.application_number AS id, s.applicant_name || ' (' || s.application_number || ')' AS title,
-                            'Technical interview · ' || TO_CHAR(s.tech_interview_schedule::timestamp, 'DD Mon, HH12:MI AM')
+                            CASE WHEN s.application_status = 'Technical Interview Incomplete' THEN 'Technical interview · incomplete, needs a new date'
+                                 ELSE 'Technical interview · ' || TO_CHAR(s.tech_interview_schedule::timestamp, 'DD Mon, HH12:MI AM') END
                               || CASE WHEN s.tech_interviewer LIKE 'role:%' THEN ' · for ' || SUBSTRING(s.tech_interviewer FROM 6) WHEN COALESCE(s.tech_interviewer, '') = '' THEN ' · not assigned' ELSE '' END AS subtitle,
                             s.tech_interview_schedule::timestamp AS created_at
                         FROM signup s
                         JOIN rssimyaccount_members me ON me.associatenumber = $1
-                        WHERE s.application_status = 'Technical Interview Scheduled' AND s.tech_interview_schedule IS NOT NULL AND COALESCE(s.is_active, true)
+                        WHERE s.application_status IN ('Technical Interview Scheduled', 'Technical Interview Incomplete') AND s.tech_interview_schedule IS NOT NULL AND COALESCE(s.is_active, true)
                           AND (s.tech_interviewer = me.associatenumber OR s.tech_interviewer = 'role:' || me.role
                                OR (COALESCE(s.tech_interviewer, '') = '' AND me.role = 'Admin'))   -- not assigned: Admin
                           AND NOT EXISTS (SELECT 1 FROM interview i WHERE i.application_number = s.application_number)",
@@ -393,12 +395,12 @@ function pt_sources()
             'page'  => 'hr_interview.php',
             'assigned' => true,
             'sql'   => "SELECT s.application_number AS id, s.applicant_name || ' (' || s.application_number || ')' AS title,
-                            CASE WHEN s.application_status = 'On Hold' THEN 'HR interview · on hold' ELSE 'HR interview · ' || TO_CHAR(s.hr_interview_schedule::timestamp, 'DD Mon, HH12:MI AM') END
+                            CASE WHEN s.application_status = 'On Hold' THEN 'HR interview · on hold' WHEN s.application_status = 'HR Interview Incomplete' THEN 'HR interview · incomplete, needs a new date' ELSE 'HR interview · ' || TO_CHAR(s.hr_interview_schedule::timestamp, 'DD Mon, HH12:MI AM') END
                               || CASE WHEN s.hr_interviewer LIKE 'role:%' THEN ' · for ' || SUBSTRING(s.hr_interviewer FROM 6) WHEN COALESCE(s.hr_interviewer, '') = '' THEN ' · not assigned' ELSE '' END AS subtitle,
                             s.hr_interview_schedule::timestamp AS created_at
                         FROM signup s
                         JOIN rssimyaccount_members me ON me.associatenumber = $1
-                        WHERE s.application_status IN ('HR Interview Scheduled', 'On Hold') AND s.hr_interview_schedule IS NOT NULL
+                        WHERE s.application_status IN ('HR Interview Scheduled', 'HR Interview Incomplete', 'On Hold') AND s.hr_interview_schedule IS NOT NULL
                           AND COALESCE(s.is_active, true)
                           AND (s.hr_interviewer = me.associatenumber OR s.hr_interviewer = 'role:' || me.role
                                OR (COALESCE(s.hr_interviewer, '') = '' AND me.role = 'Admin'))   -- not assigned: Admin

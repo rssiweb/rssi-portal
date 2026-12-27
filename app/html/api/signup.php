@@ -4,6 +4,7 @@ require_once __DIR__ . "/../../bootstrap.php";
 include("../../util/email.php");
 include("../../util/drive.php");
 require_once __DIR__ . "/../../util/interview_slots_util.php";
+require_once __DIR__ . "/../../util/interview_outcome.php";
 
 // Google Drive folder for college ID cards / letters (online interview requests). Change to a dedicated folder if you like.
 const COLLEGE_ID_FOLDER = '1wxt6Q2lIvgWyP0fzMx8cjY5iVImmoxVA';
@@ -46,6 +47,22 @@ if (!$formtype) {
 }
 
 /* =======================
+   ALREADY APPLIED / RE-APPLICATION WAIT
+   An open application with this email blocks a new one. A finished one (no-show, not recommended, ...) doesn't,
+   but after an unsuccessful interview the person waits IO_COOLING_MONTHS (util/interview_outcome.php).
+======================= */
+function su_pg_array(array $v): string
+{
+    return '{' . implode(',', array_map(fn($x) => '"' . str_replace('"', '\\"', $x) . '"', $v)) . '}';
+}
+function su_open_application($con, string $email): bool
+{
+    $r = pg_query_params($con, "SELECT COUNT(*) FROM signup WHERE LOWER(TRIM(email)) = $1 AND is_active = true
+                                AND NOT (COALESCE(application_status, '') = ANY($2::text[]))", [strtolower(trim($email)), su_pg_array(IO_FINISHED)]);
+    return $r && (int)pg_fetch_result($r, 0, 0) > 0;
+}
+
+/* =======================
    EMAIL VERIFY
 ======================= */
 if ($formtype === 'email_verify_signup') {
@@ -56,11 +73,14 @@ if ($formtype === 'email_verify_signup') {
         jsonResponse(['exists' => false]);
     }
 
-    $q = "SELECT COUNT(*) FROM signup WHERE email=$1 AND is_active=true";
-    $r = pg_query_params($con, $q, [$email]);
-
-    $count = $r ? (int) pg_fetch_result($r, 0, 0) : 0;
-    jsonResponse(['exists' => $count > 0]);
+    if (su_open_application($con, $email)) {
+        jsonResponse(['exists' => true]);
+    }
+    $wait = io_cooling_match($con, $email, '', '');
+    if ($wait) {
+        jsonResponse(['exists' => false, 'cooling' => true, 'until' => date('d M Y', strtotime($wait['until'])), 'message' => io_cooling_message($wait)]);
+    }
+    jsonResponse(['exists' => false]);
 }
 
 /* =======================
@@ -106,6 +126,17 @@ $availability = !empty($_POST['availability']) ? implode(',', $_POST['availabili
 $medium = !empty($_POST['medium']) ? implode(',', $_POST['medium']) : null;
 $consent = !empty($_POST['consent']) ? true : false;
 $timestamp = date('Y-m-d H:i:s');
+
+/* =======================
+   ALREADY APPLIED / WAIT (checked again here, the email step can be skipped)
+======================= */
+if (!empty($email) && su_open_application($con, (string)$email)) {
+    jsonResponse(['success' => false, 'message' => 'An application with this email already exists. Please sign in to the applicant portal to see its status.'], 400);
+}
+$wait = io_cooling_match($con, (string)$email, (string)$telephone, '');
+if ($wait) {
+    jsonResponse(['success' => false, 'cooling' => true, 'message' => io_cooling_message($wait)], 400);
+}
 
 /* =======================
    INTERVIEW: mode (interns), college ID, 3 preferred slots
@@ -231,6 +262,10 @@ try {
             [$interview_mode, $college_doc, $application_number]);
         isl_save_prefs($con, $application_number, $interview_slots);
     }
+
+    // An earlier, finished application with the same email steps aside, so sign-in opens this new one (it stays as history)
+    pg_query_params($con, "UPDATE signup SET is_active = false WHERE LOWER(TRIM(email)) = $1 AND application_number <> $2 AND is_active = true
+                           AND application_status = ANY($3::text[])", [strtolower(trim((string)$email)), $application_number, su_pg_array(IO_FINISHED)]);
 
     pg_query($con, 'COMMIT');
 } catch (Throwable $e) {
