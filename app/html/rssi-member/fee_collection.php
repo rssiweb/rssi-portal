@@ -1564,8 +1564,10 @@ $filterQs = $_SERVER['QUERY_STRING'] ?? '';
                                             <?php endif; ?>
                                         </td>
                                         <td class="num fc-fee-click" data-fee-tip="<?= $tipJson ?>" data-student-name="<?= $h($s['studentname']) ?>" data-student-id="<?= $h($s['student_id']) ?>" title="Click here to see the fee breakdown">
-                                            <span class="fc-fee-value"><?= $noPlan ? $rs(0) : $rs($monthFee) ?></span><?= ($s['admission_fee'] > 0 || $s['student_specific_fees'] != 0 || $s['miscellaneous'] != 0) ? ' <i class="bi bi-info-circle text-muted small"></i>' : '' ?>
-                                            <?php if ($s['concession_amount'] > 0): ?><div class="muted" title="Concession">−<?= $rs($s['concession_amount']) ?> conc.</div><?php else: ?><div class="muted" title="No concession applied">₹0 conc.</div><?php endif; ?>
+                                            <span class="fc-fee-value"><?= $noPlan ? $rs(0) : $rs($monthFee) ?></span>
+                                            <?php if ($s['admission_fee'] > 0 || $s['student_specific_fees'] != 0 || $s['miscellaneous'] != 0): ?>
+                                                <i class="bi bi-list-ul text-muted small" title="Click to see the fee breakdown"></i>
+                                            <?php endif; ?>
                                         </td>
                                         <td class="num"><?= abs($s['carry_forward']) < 0.5 ? $rs(0) : ($s['carry_forward'] < 0 ? '<span class="cr" title="Paid in advance">' . $rs(-$s['carry_forward']) . ' Cr</span>' : $rs($s['carry_forward'])) ?></td>
                                         <td class="num"><?= $noPlan ? $rs(0) : ($payable < -0.5 ? '<span class="cr">' . $rs(-$payable) . ' Cr</span>' : $rs($payable)) ?></td>
