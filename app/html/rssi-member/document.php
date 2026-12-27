@@ -28,7 +28,7 @@ $groups = [
         ['old_payslip.php', 'bi-file-earmark-text', 'Old Payslips', 'Payslips up to May 2023.'],
     ], 'payslip'],
     ['ID card', 'bi-person-badge', 'Your RSSI identity card.', [
-        ['idcard.php', 'bi-person-badge', 'RSSI Identity Card', 'Open or download your digital ID card (opens in a new tab).', true],
+        ['idcard.php', 'bi-person-badge', 'RSSI Identity Card', 'Open or download your digital ID card (opens in a new tab).', false],
     ], 'misc'],
 ];
 // keep only the links this person can open

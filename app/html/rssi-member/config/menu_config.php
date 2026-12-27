@@ -207,7 +207,8 @@ class MenuConfig
                     'pay_details.php' => ['title' => 'Pay Details', 'show_in_menu' => false],
                     'old_payslip.php' => ['title' => 'Old Payslip', 'show_in_menu' => false],
                     'digital_archive.php' => ['title' => 'Digital Archive', 'show_in_menu' => false],
-                    'bankdetails.php' => ['title' => 'Bank Details', 'show_in_menu' => false]
+                    'bankdetails.php' => ['title' => 'Bank Details', 'show_in_menu' => false],
+                    'idcard.php' => ['title' => 'RSSI Identity Card', 'show_in_menu' => false]
                 ]
             ],
 
