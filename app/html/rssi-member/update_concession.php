@@ -10,6 +10,13 @@ if (!isLoggedIn("aid")) {
 
 $response = ['success' => false, 'message' => ''];
 
+// Only Admin can edit a concession (the Edit button is shown to Admin only)
+if (($role ?? '') !== 'Admin') {
+    header('Content-Type: application/json');
+    echo json_encode(['success' => false, 'message' => 'Only Admin can edit a concession.']);
+    exit;
+}
+
 try {
     // Validate input
     if (!isset($_POST['id']) || !is_numeric($_POST['id'])) {

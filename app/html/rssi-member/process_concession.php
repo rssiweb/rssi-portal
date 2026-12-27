@@ -10,6 +10,7 @@ if (empty($_SESSION['aid'])) {
 }
 include("../../util/login_util.php");
 include("../../util/drive.php");
+require_once __DIR__ . "/../../util/fee_ledger.php";
 // Set default response headers
 header('Content-Type: application/json');
 
@@ -157,6 +158,33 @@ if ($effectiveUntil && !DateTime::createFromFormat('Y-m-d', $effectiveUntil)) {
         'redirect' => buildRedirectUrl($redirectParams)
     ]);
     exit;
+}
+
+// A concession should not be more than the month's fee. If it is, it is really a waiver of other months' dues:
+// those should be entered as a non-billable adjustment for the months being waived. Ask before saving (force=1 saves anyway).
+if (($_POST['force'] ?? '') !== '1') {
+    $perMonth = 0.0;
+    foreach ($concessionAmounts as $a) $perMonth += max(0, (float)$a);
+    $fromYm = substr($effectiveFrom, 0, 7);
+    $toYm = $effectiveUntil ? substr($effectiveUntil, 0, 7) : fl_add_months($fromYm, 11);   // open-ended: check a year ahead
+    if (fl_month_diff($fromYm, $toYm) > 23) $toYm = fl_add_months($fromYm, 23);
+    $issues = [];
+    foreach ($concStudents as $sid) {
+        foreach (fl_over_concession($con, $sid, $fromYm, $toYm, $perMonth) as $o) {
+            $issues[] = $sid . ': ' . date('F Y', strtotime($o['ym'] . '-01')) . ' fee ₹' . number_format($o['fee'], 0) . ', concessions would be ₹' . number_format($o['concession'], 0);
+            if (count($issues) >= 5) break 2;
+        }
+    }
+    if ($issues) {
+        http_response_code(409);
+        echo json_encode([
+            'success' => false, 'need_confirm' => true,
+            'message' => "This concession is more than the fee:\n• " . implode("\n• ", $issues)
+                . "\n\nIf you are waiving earlier dues, cancel and add a Non-billable adjustment with From/Until set to the months being waived.",
+            'redirect' => buildRedirectUrl($redirectParams),
+        ]);
+        exit;
+    }
 }
 
 // Add this after your input validation section and before the transaction start

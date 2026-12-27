@@ -18,9 +18,9 @@
  *     April 2026 entries (for March 2026) are inside that ledger and are counted once.
  *     Do NOT add manual "carry forward" entries from April 2027 onward – the page flags them.
  *
- * Fee consistency score (0–100), over the last 12 billed months up to the selected month:
+ * Fee consistency score (0–100), over the last 6 months up to the selected month (FL_SCORE_MONTHS; the page can switch to 12):
  *   Payments are applied to the oldest unpaid month first. Each month is then:
- *   On time  – fully paid by the FL_ONTIME_DAY of that month ......................... 100
+ *   On time  – fully paid by that month's on-time day (fee_ontime_days, else FL_ONTIME_DAY) ... 100
  *   Late     – fully paid later in the same month ....................................  70
  *   Cleared  – fully paid in a later month ...........................................  40
  *   Partial  – only part paid so far ............................. up to 30 (in proportion)
@@ -32,9 +32,11 @@
 const FL_LEDGER_START    = '2026-04-01';
 const FL_AUTO_CARRY_FROM = '2027-04-01';
 const FL_SCORE_FROM      = '2025-04-01';   // fee data starts here
-const FL_SCORE_MONTHS    = 12;
-const FL_ONTIME_DAY      = 10;
+const FL_SCORE_MONTHS    = 6;     // the payment habit looks at the last 6 months by default
+const FL_HABIT_WINDOWS   = [6, 12];   // 6 = the last 6 months; 12 = the academic year so far (April to the month shown), like Collection health
+const FL_ONTIME_DAY      = 10;    // default on-time day; Admin can set another day per month (fee_ontime_days)
 const FL_CORE            = ['Admission Fee', 'Monthly Fee'];
+const FL_REWARD_SCORE    = 85;    // year score needed (with a full year of study) to be eligible for the yearly reward
 
 function fl_pg_array(array $vals): string
 {
@@ -43,6 +45,29 @@ function fl_pg_array(array $vals): string
         $out[] = '"' . str_replace(['\\', '"'], ['\\\\', '\\"'], (string)$v) . '"';
     }
     return '{' . implode(',', $out) . '}';
+}
+
+/** On-time day per month set by Admin (migrations/fee_ontime_days.sql): ['YYYY-MM' => day]. Missing month = FL_ONTIME_DAY. */
+function fl_ontime_map($con): array
+{
+    static $map = null;
+    if ($map !== null) return $map;
+    $map = [];
+    $r = @pg_query($con, "SELECT to_regclass('fee_ontime_days') IS NOT NULL");
+    if (!$r || pg_fetch_result($r, 0, 0) !== 't') return $map;
+    $r = pg_query($con, "SELECT ym, day FROM fee_ontime_days");
+    while ($r && ($x = pg_fetch_assoc($r))) $map[$x['ym']] = (int)$x['day'];
+    return $map;
+}
+function fl_ontime_day(array $d, string $ym): int
+{
+    $day = (int)($d['ontime'][$ym] ?? FL_ONTIME_DAY);
+    return max(1, min(28, $day));
+}
+function fl_ordinal(int $n): string
+{
+    $s = ($n % 100 >= 11 && $n % 100 <= 13) ? 'th' : (['th', 'st', 'nd', 'rd'][$n % 10] ?? 'th');
+    return $n . $s;
 }
 
 /** Month key helpers – months are handled as 'YYYY-MM'. */
@@ -105,18 +130,20 @@ function fl_load($con, array $ids): array
         $r = pg_query_params($con, $sql, $p);
         return $r ? (pg_fetch_all($r) ?: []) : [];
     };
-    $d = ['hist' => [], 'ssf' => [], 'con' => [], 'pay' => [], 'fs' => [], 'loc' => []];
+    $d = ['hist' => [], 'ssf' => [], 'con' => [], 'pay' => [], 'fs' => [], 'loc' => [], 'ontime' => fl_ontime_map($con)];
     foreach ($rows("SELECT student_id, category_type, class, location_id, effective_from::text ef, effective_until::text eu, created_at::text ca
                     FROM student_category_history WHERE is_valid = true AND student_id = ANY($1::text[])
                     ORDER BY effective_from DESC, created_at DESC", [$arr]) as $r) $d['hist'][$r['student_id']][] = $r;
     foreach ($rows("SELECT s.student_id, s.amount, s.remarks, s.effective_from::text ef, COALESCE(s.effective_until,'9999-12-31')::text eu, fc.category_name
                     FROM student_specific_fees s JOIN fee_categories fc ON fc.id = s.category_id
                     WHERE s.student_id = ANY($1::text[]) ORDER BY s.id", [$arr]) as $r) $d['ssf'][$r['student_id']][] = $r;
-    foreach ($rows("SELECT student_id, concession_amount, effective_from::text ef, COALESCE(effective_until,'9999-12-31')::text eu
-                    FROM student_concessions WHERE student_id = ANY($1::text[])", [$arr]) as $r) $d['con'][$r['student_id']][] = $r;
-    foreach ($rows("SELECT p.student_id, p.month, p.academic_year, p.amount, p.collection_date::date::text cd, fc.category_name
+    foreach ($rows("SELECT student_id, concession_amount, COALESCE(concession_category, '') AS cat, COALESCE(reason, '') AS reason,
+                           effective_from::date::text ef, COALESCE(effective_until,'9999-12-31')::date::text eu
+                    FROM student_concessions WHERE student_id = ANY($1::text[]) ORDER BY effective_from, id", [$arr]) as $r) $d['con'][$r['student_id']][] = $r;
+    foreach ($rows("SELECT p.student_id, p.month, p.academic_year, p.amount, p.collection_date::date::text cd, fc.category_name,
+                           COALESCE(p.payment_type, '') AS mode, COALESCE(p.transaction_id, '') AS txn
                     FROM fee_payments p JOIN fee_categories fc ON fc.id = p.category_id
-                    WHERE p.student_id = ANY($1::text[])", [$arr]) as $r) $d['pay'][$r['student_id']][] = $r;
+                    WHERE p.student_id = ANY($1::text[]) ORDER BY p.collection_date, p.id", [$arr]) as $r) $d['pay'][$r['student_id']][] = $r;
     $d['fs'] = $rows("SELECT fs.class, fs.student_type, fs.location_id, fs.amount, fs.effective_from::text ef,
                              COALESCE(fs.effective_until,'9999-12-31')::text eu, fc.category_name
                       FROM fee_structure fs JOIN fee_categories fc ON fs.category_id = fc.id");
@@ -146,8 +173,8 @@ function fl_month(array $d, array $st, string $ym): array
     [$y, $m] = array_map('intval', explode('-', $ym));
     $plan = fl_plan($d['hist'][$sid] ?? [], $date);
     $res = ['ym' => $ym, 'plan' => $plan, 'admission' => 0.0, 'monthly' => 0.0, 'misc' => 0.0,
-            'ssf' => 0.0, 'ssf_carry' => 0.0, 'ssf_items' => [], 'concession' => 0.0,
-            'core_paid' => 0.0, 'all_paid' => 0.0];
+            'ssf' => 0.0, 'ssf_carry' => 0.0, 'ssf_items' => [], 'concession' => 0.0, 'concession_nb' => 0.0, 'concession_items' => [],
+            'core_paid' => 0.0, 'all_paid' => 0.0, 'pay_items' => []];
     if ($plan) {
         $doaY = (int)date('Y', strtotime($st['doa'])); $doaM = (int)date('n', strtotime($st['doa']));
         foreach ($d['fs'] as $f) {
@@ -171,14 +198,20 @@ function fl_month(array $d, array $st, string $ym): array
                                    'from' => $s['ef']];
         }
         foreach ($d['con'][$sid] ?? [] as $c) {
-            if ($c['ef'] <= $date && $date <= $c['eu']) $res['concession'] += (float)$c['concession_amount'];
+            if (!($c['ef'] <= $date && $date <= $c['eu'])) continue;
+            $res['concession'] += (float)$c['concession_amount'];
+            if ($c['cat'] === 'non_billable') $res['concession_nb'] += (float)$c['concession_amount'];
+            $res['concession_items'][] = ['cat' => $c['cat'], 'amount' => (float)$c['concession_amount'], 'reason' => $c['reason'],
+                                          'from' => $c['ef'], 'until' => $c['eu'] === '9999-12-31' ? '' : $c['eu']];
         }
     }
     $name = date('F', mktime(0, 0, 0, $m, 1, $y));
     foreach ($d['pay'][$sid] ?? [] as $p) {
         if ($p['month'] !== $name || (string)$p['academic_year'] !== (string)$y) continue;
         $res['all_paid'] += (float)$p['amount'];
-        if (in_array($p['category_name'], FL_CORE, true)) $res['core_paid'] += (float)$p['amount'];
+        $core = in_array($p['category_name'], FL_CORE, true);
+        if ($core) $res['core_paid'] += (float)$p['amount'];
+        $res['pay_items'][] = ['category' => $p['category_name'], 'amount' => (float)$p['amount'], 'date' => $p['cd'], 'mode' => $p['mode'], 'core' => $core];
     }
     $res['base'] = $res['admission'] + $res['monthly'] + $res['misc'];
     $res['fee']  = $res['base'] + $res['ssf'] - $res['concession'];
@@ -190,44 +223,62 @@ function fl_month(array $d, array $st, string $ym): array
  * Payments are applied to the oldest unpaid month first (by collection date), so a month
  * paid off later still gets some credit, and the month it was paid in is judged on its own.
  */
-function fl_score(array $d, array $st, array $months, string $selYm, string $today, ?string $fromYm = null): array
+function fl_score(array $d, array $st, array $months, string $selYm, string $today, ?string $fromYm = null, ?string $asOf = null): array
 {
+    // $asOf: judge as it stood on that date (payments collected later are ignored); used for the health trend
     $sid = $st['student_id'];
     $doaYm = date('Y-m', strtotime($st['doa']));
     $start = max($fromYm ?? fl_add_months($selYm, -(FL_SCORE_MONTHS - 1)), substr(FL_SCORE_FROM, 0, 7), $doaYm);
     $window = $start <= $selYm ? fl_month_range($start, $selYm) : [];
     $inWindow = array_flip($window);
     // months to judge, with the amount owed for each (hand-made carry entries left out)
+    // A month whose concession is bigger than its fee is a waiver of earlier dues (that is how arrears are written off):
+    // the extra amount is taken off the oldest unpaid months, as a lower fee – not as a payment.
     $bal = []; $fees = []; $cleared = []; $applied = [];
+    $events = [];
     foreach ($window as $ym) {
         $mo = $months[$ym] ?? null;
         if (!$mo || !$mo['plan']) continue;
         $fee = $mo['fee'] - $mo['ssf_carry'];
+        if ($fee < -0.5) { $events[] = [$ym . '-01', $ym, -$fee, 'waive']; continue; }
         if ($fee <= 0) continue;
         $bal[$ym] = $fee; $fees[$ym] = $fee; $applied[$ym] = 0.0;
     }
-    // core payments inside the window, oldest collection first
-    $pays = [];
+    // core payments inside the window
     foreach ($d['pay'][$sid] ?? [] as $p) {
         if (!in_array($p['category_name'], FL_CORE, true)) continue;
         $t = strtotime('1 ' . $p['month'] . ' ' . $p['academic_year']);
         if (!$t) continue;
         $lab = date('Y-m', $t);
-        if (isset($inWindow[$lab])) $pays[] = [(string)$p['cd'], $lab, (float)$p['amount']];
+        if ($asOf !== null && (string)$p['cd'] > $asOf) continue;
+        if (isset($inWindow[$lab])) $events[] = [(string)$p['cd'], $lab, (float)$p['amount'], 'pay'];
     }
-    usort($pays, fn($a, $b) => [$a[0], $a[1]] <=> [$b[0], $b[1]]);
-    foreach ($pays as [$cd, $lab, $amt]) {
+    if ($asOf !== null) $events = array_values(array_filter($events, fn($e) => $e[3] === 'pay' || $e[0] <= $asOf));
+    // oldest first; on the same day a waiver goes before a payment
+    usort($events, fn($a, $b) => [$a[0], $a[3] === 'pay' ? 1 : 0, $a[1]] <=> [$b[0], $b[3] === 'pay' ? 1 : 0, $b[1]]);
+    foreach ($events as [$cd, $lab, $amt, $kind]) {
         foreach ($bal as $ym => $left) {
             if ($amt <= 0.001) break;
-            if ($ym > $lab || $left <= 0.001) continue;
+            if ($left <= 0.001) continue;
+            if ($kind === 'waive' ? $ym >= $lab : $ym > $lab) continue;
             $use = min($left, $amt);
-            $bal[$ym] -= $use; $amt -= $use; $applied[$ym] += $use;
-            if ($bal[$ym] <= 1 && !isset($cleared[$ym])) $cleared[$ym] = $cd;   // ₹1 tolerance
+            $bal[$ym] -= $use; $amt -= $use;
+            if ($kind === 'pay') {
+                $applied[$ym] += $use;
+                if ($bal[$ym] <= 1 && !isset($cleared[$ym])) $cleared[$ym] = $cd;   // ₹1 tolerance
+            } else {
+                $fees[$ym] -= $use;
+                if ($fees[$ym] <= 1) {                       // waived in full: nothing was owed, so the month is not judged
+                    unset($bal[$ym], $fees[$ym], $applied[$ym], $cleared[$ym]);
+                } elseif ($bal[$ym] <= 1 && !isset($cleared[$ym])) {
+                    $cleared[$ym] = $cd;                     // the part paid earlier now covers the lower fee
+                }
+            }
         }
     }
     $hist = [];
     foreach ($fees as $ym => $fee) {
-        $cut = sprintf('%s-%02d', $ym, FL_ONTIME_DAY);
+        $cut = sprintf('%s-%02d', $ym, fl_ontime_day($d, $ym));
         $end = date('Y-m-t', strtotime($ym . '-01'));
         $c = $cleared[$ym] ?? null;
         if ($c !== null && $c <= $cut)      $h = ['status' => 'ontime',  'pts' => 100];
@@ -254,19 +305,30 @@ function fl_score(array $d, array $st, array $months, string $selYm, string $tod
 /**
  * Main entry: rows for the selected month (same fields as the old page, plus score data).
  */
-function fl_compute($con, array $students, string $year, string $monthNumber, ?string $today = null): array
+function fl_compute($con, array $students, string $year, string $monthNumber, ?string $today = null, ?int $window = null): array
 {
+    // $window: months the payment habit looks back (6 or 12); the export and the page pass the same value
+    $W = in_array($window, FL_HABIT_WINDOWS, true) ? $window : FL_SCORE_MONTHS;
+    // First month the habit looks at for a month $ym: 6 → rolling 6 months; 12 → April of that academic year
+    $habitFrom = function (string $ym) use ($W): string {
+        if ($W !== 12) return fl_add_months($ym, -($W - 1));
+        [$y, $m] = array_map('intval', explode('-', $ym));
+        return sprintf('%04d-04', $m >= 4 ? $y : $y - 1);
+    };
     if (!$students) return [];
     $today = $today ?? date('Y-m-d');
     $selYm = sprintf('%04d-%02d', (int)$year, (int)$monthNumber);
     $d = fl_load($con, array_column($students, 'student_id'));
     $carryFrom = fl_carry_start($selYm);
-    $scoreFrom = max(fl_add_months($selYm, -(FL_SCORE_MONTHS - 1)), substr(FL_SCORE_FROM, 0, 7));
+    $scoreFrom = max(fl_add_months($selYm, -($W - 1)), substr(FL_SCORE_FROM, 0, 7));
     [$sy, $sm] = array_map('intval', explode('-', $selYm));
     $ayStart = sprintf('%04d-04', $sm >= 4 ? $sy : $sy - 1);           // this academic year
     $prevAyStart = fl_add_months($ayStart, -12);                         // previous academic year
     $prevAyEnd = fl_add_months($selYm, -12);                             // same point last year
-    $from = min($carryFrom, $scoreFrom, $prevAyStart);
+    // health trend: each month of this and last academic year, judged as it stood at that month's end
+    $trendMonths = [];
+    foreach (fl_month_range($prevAyStart, $selYm) as $ym) $trendMonths[] = $ym;
+    $from = min($carryFrom, $scoreFrom, fl_add_months($prevAyStart, -($W - 1)));
     $out = [];
     foreach ($students as $st) {
         $months = [];
@@ -277,11 +339,63 @@ function fl_compute($con, array $students, string $year, string $monthNumber, ?s
             'contact' => $st['contact'], 'doa' => date('d-M-Y', strtotime($st['doa'])), 'doa_raw' => $st['doa'],
             'category' => $st['category'] ?? null,
         ];
-        $score = fl_score($d, $st, $months, $selYm, $today);
-        // month-by-month status over this and last academic year (for the year chart)
+        $score = fl_score($d, $st, $months, $selYm, $today, $habitFrom($selYm));
+        // Year score: the same monthly points from April of this academic year up to the selected month (final once March is over)
+        $yr = fl_score($d, $st, $months, $selYm, $today, $ayStart);
+        $doaYmY = date('Y-m', strtotime($st['doa']));
+        $fullYear = $doaYmY <= $ayStart;                       // joined by April
+        foreach (fl_month_range($ayStart, $selYm) as $ym) {
+            $mo = $months[$ym] ?? null;
+            if (empty($mo['plan'])) { $fullYear = false; continue; }        // a month without a fee plan
+            // a month waived in full as non-billable = the child was away, so not a full year of study
+            $own = $mo['base'] + $mo['ssf'] - $mo['ssf_carry'];
+            if ($own > 0.5 && $mo['concession_nb'] >= $own - 0.5) $fullYear = false;
+        }
+        $yearScore = [
+            'score' => $yr['score'], 'band' => $yr['band'],
+            'counted' => $yr['scored'], 'months' => count($yr['months']),   // months judged, of the months with a fee
+            'full_year' => $fullYear,
+            'eligible' => $fullYear && $yr['score'] !== null && $yr['score'] >= FL_REWARD_SCORE,
+            'final' => fl_add_months($ayStart, 11) <= $selYm && date('Y-m-t', strtotime($selYm . '-01')) < $today,
+            'ay' => substr($ayStart, 0, 4) . '-' . substr((string)((int)substr($ayStart, 0, 4) + 1), 2),
+        ];
+        $scoreHist = [];
+        foreach ($trendMonths as $ym) {
+            if ($ym < substr(FL_SCORE_FROM, 0, 7)) continue;
+            $asOf = min($today, date('Y-m-t', strtotime($ym . '-01')));
+            $sh = fl_score($d, $st, $months, $ym, $asOf, $habitFrom($ym), $asOf);
+            if ($sh['score'] !== null) $scoreHist[$ym] = $sh['score'];
+        }
+        // month-by-month status over this and last academic year (for the year chart).
+        // The chart counts Admission + Monthly fee only (less concessions); other fees are left out.
+        // Same method as the score: Admission/Monthly payments clear the oldest unpaid month first.
+        $coreMonths = [];
+        foreach ($months as $ym => $m) {
+            $coreMonths[$ym] = ['fee' => max(0.0, $m['admission'] + $m['monthly'] - $m['concession']), 'ssf_carry' => 0.0] + $m;
+        }
         $yearMonths = [];
-        foreach (fl_score($d, $st, $months, $selYm, $today, $prevAyStart)['months'] as $mo) {
-            $yearMonths[$mo['ym']] = ['status' => $mo['status'], 'fee' => $mo['fee'], 'paid' => $months[$mo['ym']]['core_paid']];
+        foreach (fl_score($d, $st, $coreMonths, $selYm, $today, $prevAyStart)['months'] as $mo) {
+            // paid = the part of this month's fee that has been paid (old dues paid in this month go to the older months), so never above 100%
+            $yearMonths[$mo['ym']] = ['status' => $mo['status'], 'fee' => $mo['fee'], 'paid' => min($mo['fee'], $mo['paid'])];
+        }
+        // Collected (year chart): each month as the fee page showed it for that month – that month's admission + monthly fee
+        // (less concession; hand-entered old dues count as arrears), arrears brought in from earlier months, and the
+        // Admission/Monthly payments recorded for that month. Same carry rules as the cards.
+        $yearColl = [];
+        $collFee = function (array $mo) { return $mo['admission'] + $mo['monthly'] + $mo['ssf_carry'] - $mo['concession']; };
+        $doaYmC = date('Y-m', strtotime($st['doa']));
+        foreach (fl_month_range($prevAyStart, $selYm) as $ym) {
+            $mo = $months[$ym] ?? null;
+            if (!$mo || !$mo['plan'] || $ym < $doaYmC) continue;
+            $cf = fl_carry_start($ym);
+            $carryC = 0.0;
+            if ($cf < $ym) {
+                foreach (fl_month_range($cf, fl_add_months($ym, -1)) as $pm) {
+                    if ($pm < $doaYmC || empty($months[$pm]['plan'])) continue;
+                    $carryC += $collFee($months[$pm]) - $months[$pm]['core_paid'];
+                }
+            }
+            $yearColl[$ym] = ['fee' => $collFee($mo), 'carry' => $carryC, 'paid' => $mo['core_paid']];
         }
         $manualCarryNew = false;
         foreach ($d['ssf'][$st['student_id']] ?? [] as $s) {
@@ -293,7 +407,8 @@ function fl_compute($con, array $students, string $year, string $monthNumber, ?s
                 'admission_fee' => 0, 'monthly_fee' => 0, 'miscellaneous' => 0, 'student_specific_fees' => 0,
                 'student_specific_details' => [], 'total_fee' => 0, 'concession_amount' => 0, 'carry_forward' => 0,
                 'net_fee' => 0, 'paid_amount' => 0, 'core_paid_amount' => 0, 'due_amount' => 0,
-                'score' => $score, 'year_months' => $yearMonths, 'manual_carry_flag' => $manualCarryNew,
+                'score' => $score, 'year_months' => $yearMonths, 'year_coll' => $yearColl, 'manual_carry_flag' => $manualCarryNew, 'score_hist' => $scoreHist, 'year_score' => $yearScore,
+                'concession_items' => [], 'concession_non_billable' => 0, 'pay_items' => $cur['pay_items'],
             ];
             continue;
         }
@@ -322,8 +437,31 @@ function fl_compute($con, array $students, string $year, string $monthNumber, ?s
             'month_net' => $netFee,                           // this month only, after concession
             'paid_amount' => $cur['all_paid'], 'core_paid_amount' => $cur['core_paid'],
             'due_amount' => ($netFee - $cur['core_paid']) + $carry,
-            'score' => $score, 'year_months' => $yearMonths, 'manual_carry_flag' => $manualCarryNew,
+            'score' => $score, 'year_months' => $yearMonths, 'year_coll' => $yearColl, 'manual_carry_flag' => $manualCarryNew, 'score_hist' => $scoreHist, 'year_score' => $yearScore,
+            'concession_items' => $cur['concession_items'], 'concession_non_billable' => $cur['concession_nb'], 'pay_items' => $cur['pay_items'],
+            'ontime_day' => fl_ontime_day($d, $selYm),
         ];
+    }
+    return $out;
+}
+
+/**
+ * Months where a student's concessions would be more than the fee (used when a concession is saved).
+ * $extra: concession being added per month. Returns [['ym' => 'YYYY-MM', 'fee' => x, 'concession' => y], ...].
+ */
+function fl_over_concession($con, string $studentId, string $fromYm, string $toYm, float $extra = 0.0, ?array $d = null): array
+{
+    $r = pg_query_params($con, "SELECT student_id, doa FROM rssimyprofile_student WHERE student_id = $1", [$studentId]);
+    $st = $r ? pg_fetch_assoc($r) : null;
+    if (!$st) return [];
+    $d = $d ?? fl_load($con, [$studentId]);
+    $out = [];
+    foreach (fl_month_range($fromYm, $toYm) as $ym) {
+        $mo = fl_month($d, $st, $ym);
+        if (!$mo['plan']) continue;
+        $fee = $mo['base'] + $mo['ssf'] - $mo['ssf_carry'];          // the month's own fee (old dues left out)
+        $conc = $mo['concession'] + $extra;
+        if ($conc > $fee + 0.5) $out[] = ['ym' => $ym, 'fee' => $fee, 'concession' => $conc];
     }
     return $out;
 }
@@ -336,10 +474,16 @@ function fl_summary(array $rows, string $selYm): array
           'outstanding' => 0, 'credit' => 0, 'due_count' => 0, 'clear_count' => 0, 'no_plan' => 0,
           'bands' => ['excellent' => 0, 'good' => 0, 'irregular' => 0, 'risk' => 0, 'new' => 0],
           'month_status' => ['ontime' => 0, 'late' => 0, 'cleared' => 0, 'partial' => 0, 'unpaid' => 0, 'open' => 0],
-          'trend' => [], 'scores' => []];
+          'trend' => [], 'scores' => [], 'conc_nb' => 0, 'conc_cats' => []];
     foreach ($rows as $r) {
         $s['total_fee'] += $r['total_fee'];
         $s['total_concession'] += $r['concession_amount'];
+        $s['conc_nb'] += $r['concession_non_billable'] ?? 0;
+        foreach ($r['concession_items'] ?? [] as $ci) {
+            if ($ci['cat'] === 'non_billable') continue;
+            $k = $ci['cat'] !== '' ? $ci['cat'] : 'other';
+            $s['conc_cats'][$k] = ($s['conc_cats'][$k] ?? 0) + $ci['amount'];
+        }
         $s['total_net_fee'] += $r['net_fee'];
         $s['total_paid'] += $r['core_paid_amount'];
         $s['total_due'] += $r['due_amount'];
@@ -366,8 +510,13 @@ function fl_summary(array $rows, string $selYm): array
             $a['billed'] = ($a['billed'] ?? 0) + 1;
             $a['ontime'] = ($a['ontime'] ?? 0) + ($mo['status'] === 'ontime' ? 1 : 0);
             $a['inmonth'] = ($a['inmonth'] ?? 0) + (in_array($mo['status'], ['ontime', 'late'], true) ? 1 : 0);
-            $a['fee'] = ($a['fee'] ?? 0) + $mo['fee'];
-            $a['paid'] = ($a['paid'] ?? 0) + $mo['paid'];
+            unset($a);
+        }
+        foreach ($r['year_coll'] ?? [] as $ym => $c) {
+            $a = &$agg[$ym];
+            $a['fee'] = ($a['fee'] ?? 0) + $c['fee'];
+            $a['carry'] = ($a['carry'] ?? 0) + $c['carry'];
+            $a['paid'] = ($a['paid'] ?? 0) + $c['paid'];
             unset($a);
         }
     }
@@ -378,13 +527,15 @@ function fl_summary(array $rows, string $selYm): array
         $year['labels'][] = date('M', strtotime($cur . '-01'));
         foreach (['cur' => $cur, 'prev' => $prev] as $k => $ym) {
             $a = $agg[$ym] ?? null;
-            $year[$k][] = ($a && $ym <= $selYm) ? [
+            // Collected = payments recorded for the month ÷ (that month's fee + arrears brought in), as on the "Collected" card
+            $due = $a ? ($a['fee'] ?? 0) + max(0, $a['carry'] ?? 0) : 0;
+            $year[$k][] = ($a && $ym <= $selYm && (!empty($a['billed']) || $due > 0)) ? [
                 'ym' => $ym,
-                'ontime' => round(100 * $a['ontime'] / $a['billed']),
-                'inmonth' => round(100 * $a['inmonth'] / $a['billed']),
-                'collected' => $a['fee'] > 0 ? round(100 * $a['paid'] / $a['fee']) : null,
-                'billed' => $a['billed'], 'ontime_n' => $a['ontime'], 'inmonth_n' => $a['inmonth'],
-                'fee' => round($a['fee']), 'paid' => round($a['paid']),
+                'ontime' => !empty($a['billed']) ? round(100 * $a['ontime'] / $a['billed']) : null,
+                'inmonth' => !empty($a['billed']) ? round(100 * $a['inmonth'] / $a['billed']) : null,
+                'collected' => $due > 0 ? round(100 * ($a['paid'] ?? 0) / $due) : null,
+                'billed' => $a['billed'] ?? 0, 'ontime_n' => $a['ontime'] ?? 0, 'inmonth_n' => $a['inmonth'] ?? 0,
+                'fee' => round($a['fee'] ?? 0), 'arrears' => round(max(0, $a['carry'] ?? 0)), 'due' => round($due), 'paid' => round($a['paid'] ?? 0),
             ] : null;
         }
     }
@@ -392,6 +543,19 @@ function fl_summary(array $rows, string $selYm): array
     $year['cur_label'] = $y0 . '-' . substr((string)($y0 + 1), 2);
     $year['prev_label'] = ($y0 - 1) . '-' . substr((string)$y0, 2);
     $s['year'] = $year;
+    // Collection health by month (average student score at each month's end): this academic year vs last
+    $hs = [];
+    foreach ($rows as $r) foreach ($r['score_hist'] ?? [] as $ym => $sc) $hs[$ym][] = $sc;
+    $health = ['cur' => [], 'prev' => [], 'cur_n' => [], 'prev_n' => []];
+    for ($i = 0; $i < 12; $i++) {
+        foreach (['cur' => fl_add_months($ayStart, $i), 'prev' => fl_add_months($ayStart, $i - 12)] as $k => $ym) {
+            $v = ($ym <= $selYm && !empty($hs[$ym])) ? $hs[$ym] : null;
+            $health[$k][] = $v ? (int)round(array_sum($v) / count($v)) : null;
+            $health[$k . '_n'][] = $v ? count($v) : 0;
+        }
+    }
+    $s['health'] = $health;
+    arsort($s['conc_cats']);
     ksort($s['trend']);
     $s['trend'] = array_slice($s['trend'], -6, null, true);
     $s['avg_score'] = $s['scores'] ? (int)round(array_sum($s['scores']) / count($s['scores'])) : null;

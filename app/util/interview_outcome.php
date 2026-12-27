@@ -80,6 +80,29 @@ function io_can_act(?array $a, string $round, $me, $role): bool
     return $who !== '' && ($who === (string)$me || $who === 'role:' . $role);
 }
 
+/**
+ * May this person open the interview page for this applicant? Admin, the assigned person, anyone with the assigned role,
+ * and anyone on the panel or who submitted the assessment (so the panel can come back to it later). Nobody assigned: Admin only.
+ */
+function io_can_view(?array $a, string $round, $me, $role, ?string $panelIds = null, ?string $submittedBy = null): bool
+{
+    if (!$a) return false;
+    if (io_can_act($a, $round, $me, $role)) return true;
+    $me = (string)$me;
+    if ($me === '') return false;
+    if ($submittedBy !== null && trim($submittedBy) === $me) return true;
+    $panel = array_map('trim', explode(',', (string)$panelIds));
+    return in_array($me, $panel, true);
+}
+
+/** SQL condition: interviews in the waiting list this person may see (signup alias s). */
+function io_visible_sql($con, string $round, $me, $role): string
+{
+    if ((string)$role === 'Admin') return 'true';
+    $col = io_round($round)['who'];
+    return "(s.$col = " . pg_escape_literal($con, (string)$me) . " OR s.$col = " . pg_escape_literal($con, 'role:' . $role) . ")";
+}
+
 function io_is_open(?array $a, string $round): bool
 {
     if (!$a || ($a['is_active'] ?? 't') === 'f') return false;

@@ -637,7 +637,8 @@ class MenuConfig
                 'section' => 'Fee Portal',
                 'sidebar_id' => 'feePortal',
                 'pages' => [
-                    'concession_list.php' => ['title' => 'Student Concessions', 'show_in_menu' => true]
+                    'concession_list.php' => ['title' => 'Student Concessions', 'show_in_menu' => true],
+                    'concession_cleanup.php' => ['title' => 'Concession Check', 'show_in_menu' => false]
                 ]
             ],
 

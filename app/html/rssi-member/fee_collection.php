@@ -11,6 +11,42 @@ if (!isLoggedIn("aid")) {
 }
 validation();
 
+// ---------- On-time day per month (Admin) – migrations/fee_ontime_days.sql ----------
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'save_ontime') {
+    header('Content-Type: application/json');
+    if (($role ?? '') !== 'Admin') {
+        http_response_code(403);
+        echo json_encode(['ok' => false, 'message' => 'Only Admin can change the on-time day.']);
+        exit;
+    }
+    $t = pg_query($con, "SELECT to_regclass('fee_ontime_days') IS NOT NULL");
+    if (!$t || pg_fetch_result($t, 0, 0) !== 't') {
+        echo json_encode(['ok' => false, 'message' => 'Please run migrations/fee_ontime_days.sql first.']);
+        exit;
+    }
+    pg_query($con, 'BEGIN');
+    $ok = true;
+    foreach ((array)($_POST['day'] ?? []) as $ym => $v) {
+        if (!preg_match('/^\d{4}-(0[1-9]|1[0-2])$/', (string)$ym)) continue;
+        $v = trim((string)$v);
+        if ($v === '') {
+            $ok = $ok && pg_query_params($con, "DELETE FROM fee_ontime_days WHERE ym = $1", [$ym]);
+            continue;
+        }
+        if (!ctype_digit($v) || (int)$v < 1 || (int)$v > 28) {
+            pg_query($con, 'ROLLBACK');
+            echo json_encode(['ok' => false, 'message' => 'The on-time day must be a number from 1 to 28 (' . date('F Y', strtotime($ym . '-01')) . ').']);
+            exit;
+        }
+        $ok = $ok && pg_query_params($con, "INSERT INTO fee_ontime_days (ym, day, updated_by, updated_at) VALUES ($1, $2, $3, NOW())
+                                            ON CONFLICT (ym) DO UPDATE SET day = EXCLUDED.day, updated_by = EXCLUDED.updated_by, updated_at = NOW()",
+                                       [$ym, (int)$v, (string)$associatenumber]);
+    }
+    pg_query($con, $ok ? 'COMMIT' : 'ROLLBACK');
+    echo json_encode(['ok' => (bool)$ok, 'message' => $ok ? 'Saved.' : 'Could not save. Please try again.']);
+    exit;
+}
+
 // ---------- Filters ----------
 $asList = function ($v) {
     if (is_array($v)) return array_values(array_filter(array_map('strval', $v), fn($x) => $x !== ''));
@@ -28,6 +64,16 @@ list($year, $monthNumber) = explode('-', $monthYear);
 $month = date('F', strtotime("$year-$monthNumber-01"));
 $firstDayOfMonth = "$year-$monthNumber-01";
 $selYm = "$year-$monthNumber";
+$habitWin = ($_GET['habit'] ?? '') === '12' ? 12 : 6;   // payment habit: last 6 months (default), or 12 = the academic year so far; the export follows it
+[$hwY, $hwM] = array_map('intval', explode('-', $selYm));
+$habitText = $habitWin === 12
+    ? 'April ' . ($hwM >= 4 ? $hwY : $hwY - 1) . ' to ' . date('F Y', strtotime($selYm . '-01')) . ' (this academic year)'
+    : 'the last 6 months up to ' . date('F Y', strtotime($selYm . '-01'));
+$habitLink = function ($n) {
+    $qs = $_GET;
+    if ($n === 6) unset($qs['habit']); else $qs['habit'] = $n;
+    return 'fee_collection.php' . ($qs ? '?' . http_build_query($qs) : '');
+};
 
 $locations = pg_fetch_all(pg_query($con, "SELECT id, name FROM office_locations WHERE is_active = true ORDER BY name")) ?: [];
 
@@ -45,7 +91,7 @@ if ($hasFilters) {
         'student_ids' => $studentIds,
         'location' => $location,
     ]);
-    $processedStudents = fl_compute($con, $students, $year, $monthNumber);
+    $processedStudents = fl_compute($con, $students, $year, $monthNumber, null, $habitWin);
 }
 $summary = fl_summary($processedStudents, $selYm);
 $manualCarryRows = array_filter($processedStudents, fn($r) => !empty($r['manual_carry_flag']));
@@ -79,6 +125,18 @@ foreach ($studentIds as $sid) {
 $h = fn($v) => htmlspecialchars((string)($v ?? ''), ENT_QUOTES, 'UTF-8');
 $rs = fn($v) => '₹' . number_format((float)$v, 0);
 $rs2 = fn($v) => '₹' . number_format((float)$v, 2);
+$concLabel = ['non_billable' => 'Non-billable adjustment', 'rounding_off' => 'Rounding off', 'financial_hardship' => 'Financial hardship',
+    'sibling' => 'Sibling', 'staff_child' => 'Staff child', 'special_talent' => 'Special talent / merit', 'early_bird' => 'Promotional / early bird',
+    'scholarship' => 'Scholarship', 'referral' => 'Referral / community', 'special_case' => 'Special case', 'other' => 'Other', '' => 'Other'];
+$isAdmin = ($role ?? '') === 'Admin';
+$ontimeMap = fl_ontime_map($con);
+$ontimeDay = max(1, min(28, (int)($ontimeMap[$selYm] ?? FL_ONTIME_DAY)));
+[$ayY, $ayM] = array_map('intval', explode('-', $selYm));
+$ayFirst = sprintf('%04d-04', $ayM >= 4 ? $ayY : $ayY - 1);
+$ontimeHasTable = (function () use ($con) {
+    $r = pg_query($con, "SELECT to_regclass('fee_ontime_days') IS NOT NULL");
+    return $r && pg_fetch_result($r, 0, 0) === 't';
+})();
 $bandLabel = ['excellent' => 'Excellent', 'good' => 'Good', 'irregular' => 'Irregular', 'risk' => 'At risk', 'new' => 'New'];
 $statusLabel = ['ontime' => 'Paid on time', 'late' => 'Paid late (same month)', 'cleared' => 'Paid in a later month', 'partial' => 'Part paid', 'unpaid' => 'Not paid', 'open' => 'Month running'];
 $collectRate = ($summary['month_expected'] + max(0, $summary['total_carry_forward'])) > 0
@@ -1248,6 +1306,66 @@ $filterQs = $_SERVER['QUERY_STRING'] ?? '';
         .fc-paid-click {
             cursor: pointer;
         }
+        /* ---- 6 / 12 month switch in the Payment habit heading */
+        .fc-hwin { display: inline-flex; margin-left: 6px; background: #f1f4f8; border-radius: 7px; padding: 2px; vertical-align: middle; }
+        .fc-hwin a { font-size: 10.5px; font-weight: 700; color: #6b7280; text-decoration: none; padding: 1px 6px; border-radius: 5px; text-transform: none; letter-spacing: 0; }
+        .fc-hwin a.on { background: #fff; color: var(--blue); box-shadow: 0 1px 2px rgba(15, 23, 42, .1); }
+        .fc-habit-dots.w12 { gap: 2px; }
+        .fc-habit-dots.w12 .fc-habit-dot { width: 7px; height: 11px; border-radius: 2px; }
+        /* ---- concession split in "This month's fees" */
+        .fc-conc { margin-top: 8px; border-top: 1px dashed #e6e9ef; padding-top: 6px; font-size: 12px; color: var(--sub); }
+        .fc-conc .ln { display: flex; justify-content: space-between; gap: 8px; padding: 1px 0; }
+        .fc-conc .ln.tot { color: #374151; font-weight: 600; }
+        .fc-conc .ln.tot b { color: #374151; }
+        .fc-conc .ln:not(.tot) span:first-child::before { content: ''; display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: #c3cfe2; margin-right: 6px; vertical-align: 1px; }
+        .fc-conc .cats { display: flex; flex-wrap: wrap; gap: 4px; margin: 3px 0 0 12px; }
+        .fc-conc .cats span { background: #f3f5f8; border-radius: 6px; padding: 0 6px; font-size: 11px; color: #4b5563; }
+        .fc-info { border: 0; background: none; padding: 0 2px; color: #9aa4b2; line-height: 1; margin-left: auto; }
+        .fc-info:hover { color: var(--blue); }
+        /* ---- breakdown statements */
+        .fc-bk { font-size: 14px; }
+        .fc-bk .bk-sec { font-size: 11.5px; font-weight: 700; color: #6b7280; text-transform: uppercase; letter-spacing: .05em; margin: 14px 0 4px; }
+        .fc-bk .bk-sec:first-child { margin-top: 0; }
+        .fc-bk .bk-sec .text-none { text-transform: none; letter-spacing: 0; }
+        .fc-bk .bk-line { display: flex; justify-content: space-between; align-items: flex-start; gap: 14px; padding: 7px 0; border-bottom: 1px solid #f1f3f6; }
+        .fc-bk .bk-line .l { color: #1f2937; }
+        .fc-bk .bk-line .n { font-size: 12px; color: #8a94a3; margin-top: 1px; }
+        .fc-bk .bk-line .a { font-variant-numeric: tabular-nums; white-space: nowrap; color: #1f2937; }
+        .fc-bk .bk-line.sub { border-bottom: 0; padding-top: 6px; }
+        .fc-bk .bk-line.sub .l, .fc-bk .bk-line.sub .a { font-weight: 600; color: #374151; }
+        .fc-bk .minus { color: #1e6b3a; }
+        .fc-bk .bk-calc { margin-top: 12px; background: #f7f9fc; border-radius: 10px; padding: 8px 12px; font-size: 13px; color: #4b5563; }
+        .fc-bk .bk-calc div { display: flex; justify-content: space-between; padding: 2px 0; font-variant-numeric: tabular-nums; }
+        .fc-bk .bk-total { display: flex; justify-content: space-between; align-items: center; margin-top: 12px; padding: 11px 14px; border-radius: 12px; background: #eef3fd; color: #1d4ab0; font-weight: 700; font-size: 15px; font-variant-numeric: tabular-nums; }
+        .fc-bk .bk-total.due { background: #fdecea; color: #a61b1b; }
+        .fc-bk .bk-total.clear { background: #e8f5ec; color: #1e6b3a; }
+        .fc-bk .bk-sum { font-size: 12px; color: #8a94a3; text-align: right; margin-top: 6px; }
+        /* ---- payment habit window */
+        .fc-hb-top { display: flex; align-items: center; gap: 16px; padding: 12px 14px; background: #f7f9fc; border-radius: 12px; margin-bottom: 12px; }
+        .fc-hb-score { font-size: 34px; font-weight: 700; color: #111827; line-height: 1; }
+        .fc-hb-score small { font-size: 14px; color: #8a94a3; font-weight: 600; margin-left: 2px; }
+        .fc-hb-band { font-weight: 700; font-size: 15px; }
+        .fc-hb-band.hb-excellent, .fc-hb-band.hb-good { color: #1e6b3a; }
+        .fc-hb-band.hb-irregular { color: #8a5a00; }
+        .fc-hb-band.hb-risk { color: #a61b1b; }
+        .fc-hb-band.hb-new { color: #6b7280; }
+        /* ---- collection health window */
+        .fc-hm-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+        .fc-hm-stats > div { background: #f7f9fc; border-radius: 12px; padding: 10px 14px; }
+        .fc-hm-stats .k { font-size: 12px; color: #6b7280; font-weight: 600; }
+        .fc-hm-stats .v { font-size: 24px; font-weight: 700; color: #111827; }
+        .fc-hm-stats .v small { font-size: 12px; color: #8a94a3; margin-left: 2px; }
+        .fc-hm-how h6 { font-size: 13px; font-weight: 700; }
+        .fc-hm-how ol { font-size: 13.5px; color: #374151; padding-left: 18px; margin-bottom: 8px; }
+        .fc-hm-how li { margin-bottom: 4px; }
+        .fc-hm-bands { display: flex; flex-wrap: wrap; gap: 6px; font-size: 12px; font-weight: 600; }
+        .fc-hm-bands span { border-radius: 20px; padding: 2px 10px; }
+        .fc-hm-bands .ok { background: #e6f4ea; color: #137333; } .fc-hm-bands .warn { background: #fef7e0; color: #8a5a00; } .fc-hm-bands .bad { background: #fdecea; color: #b3261e; }
+        .fc-ot-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 14px; }
+        .fc-ot-grid label { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 13.5px; padding: 4px 8px; border-radius: 8px; }
+        .fc-ot-grid label.cur { background: #eef3fd; font-weight: 600; }
+        .fc-ot-grid input { width: 76px; text-align: right; }
+        @media (max-width: 576px) { .fc-hm-stats, .fc-ot-grid { grid-template-columns: minmax(0, 1fr); } }
     </style>
 </head>
 
@@ -1276,7 +1394,7 @@ $filterQs = $_SERVER['QUERY_STRING'] ?? '';
                     <?php else: ?>
                         <span class="fc-chip ok"><i class="bi bi-unlock-fill"></i> <?= $h($month) ?> <?= $h($year) ?> · open for collection</span>
                     <?php endif; ?>
-                    <span class="fc-sub">On time = paid by the <?= FL_ONTIME_DAY ?>th</span>
+                    <span class="fc-sub">On time = paid by the <?= fl_ordinal($ontimeDay) ?></span>
                 </div>
                 <div class="d-flex gap-2 flex-wrap">
                     <?php if ($processedStudents): ?><button type="button" class="fc-btn soft" id="toggleInsights" aria-expanded="false"><i class="bi bi-bar-chart-line"></i> <span>Show insights</span></button><?php endif; ?>
@@ -1288,6 +1406,7 @@ $filterQs = $_SERVER['QUERY_STRING'] ?? '';
             <!-- Filters -->
             <div class="fc-card">
                 <form method="get" id="filterForm" class="fc-filters">
+                    <?php if ($habitWin === 12): ?><input type="hidden" name="habit" value="12"><?php endif; ?>
                     <div>
                         <label>Month</label>
                         <div class="fc-monthnav">
@@ -1382,7 +1501,18 @@ $filterQs = $_SERVER['QUERY_STRING'] ?? '';
                     <div class="fc-kpi">
                         <div class="k"><i class="bi bi-receipt"></i> This month's fees</div>
                         <div class="v"><?= $rs($summary['month_expected']) ?></div>
-                        <div class="s"><?= $summary['total_students'] ?> students · concession <?= $rs($summary['total_concession']) ?></div>
+                        <div class="s"><?= $summary['total_students'] ?> students<?= $summary['total_concession'] > 0 ? '' : ' · no concession' ?></div>
+                        <?php if ($summary['total_concession'] > 0):
+                            $concOther = $summary['total_concession'] - $summary['conc_nb']; ?>
+                            <div class="fc-conc">
+                                <div class="ln tot"><span>Concession</span><b><?= $rs($summary['total_concession']) ?></b></div>
+                                <?php if ($summary['conc_nb'] > 0): ?><div class="ln"><span title="Adjustments that are not a real discount (for example fee waived for a month the child did not attend)">Non-billable</span><span><?= $rs($summary['conc_nb']) ?></span></div><?php endif; ?>
+                                <?php if ($concOther > 0.5): ?>
+                                    <div class="ln"><span>Other concessions</span><span><?= $rs($concOther) ?></span></div>
+                                    <div class="cats"><?php foreach ($summary['conc_cats'] as $ck => $cv): ?><span><?= $h($concLabel[$ck] ?? ucwords(str_replace('_', ' ', $ck))) ?> <?= $rs($cv) ?></span><?php endforeach; ?></div>
+                                <?php endif; ?>
+                            </div>
+                        <?php endif; ?>
                     </div>
                     <div class="fc-kpi">
                         <div class="k"><i class="bi bi-cash-coin"></i> Collected</div>
@@ -1418,14 +1548,18 @@ $filterQs = $_SERVER['QUERY_STRING'] ?? '';
                     $riskN = count(array_filter($processedStudents, fn($r) => $r['due_amount'] > 0.5 && empty($r['no_active_plan']) && in_array($r['score']['band'], ['risk', 'irregular'], true)));
                     ?>
                     <div class="fc-kpi">
-                        <div class="k"><i class="bi bi-heart-pulse"></i> Collection health</div>
+                        <div class="k"><i class="bi bi-heart-pulse"></i> Collection health
+                            <button type="button" class="fc-info" data-bs-toggle="modal" data-bs-target="#healthModal" title="How this score works, and how it has gone this year" aria-label="About collection health"><i class="bi bi-info-circle"></i></button>
+                        </div>
                         <div class="v d-flex align-items-center gap-2"><span><?= $avg ?? '–' ?><small class="fc-sub"> / 100</small></span><span class="fc-chip <?= $health[0] ?>" style="font-size:11px"><?= $health[1] ?></span></div>
-                        <div class="s" title="Students who paid this month in full by the <?= FL_ONTIME_DAY ?>th"><b><?= $onT ?>/<?= $billed ?></b> paid on time
+                        <div class="s" title="Students who paid this month in full by the <?= fl_ordinal($ontimeDay) ?>"><b><?= $onT ?>/<?= $billed ?></b> paid on time
                             <?php if ($delta !== null): ?>
                                 · <span class="<?= $delta >= 0 ? 'text-success' : 'text-danger' ?>" title="Share paid on time, compared with <?= $h(date('F', strtotime($prev['ym'] . '-01'))) ?>"><?= $delta >= 0 ? '▲' : '▼' ?><?= abs($delta) ?>% vs <?= $h(date('M', strtotime($prev['ym'] . '-01'))) ?></span>
                             <?php endif; ?>
                         </div>
                         <?php if ($riskN): ?><div class="s"><a href="#" id="kpiFollow" class="text-decoration-none"><?= $riskN ?> students need follow-up →</a></div><?php endif; ?>
+                        <div class="s">On time = paid by the <b><?= fl_ordinal($ontimeDay) ?></b><?= isset($ontimeMap[$selYm]) ? '' : ' (default)' ?>
+                            <?php if ($isAdmin): ?> · <a href="#" data-bs-toggle="modal" data-bs-target="#ontimeModal" class="text-decoration-none">Change</a><?php endif; ?></div>
                     </div>
                 </div>
 
@@ -1448,11 +1582,17 @@ $filterQs = $_SERVER['QUERY_STRING'] ?? '';
                     </div>
                     <div class="fc-card">
                         <div class="fc-panel-title">
-                            <span>Year at a glance <div class="fc-sub" style="font-weight:500"><?= $h($summary['year']['cur_label']) ?> vs <?= $h($summary['year']['prev_label']) ?></div></span>
+                            <span>Year at a glance <div class="fc-sub" style="font-weight:500"><?= $h($summary['year']['cur_label']) ?> vs <?= $h($summary['year']['prev_label']) ?> · admission + monthly fee only</div></span>
                             <span class="fc-seg" id="yearMetric">
-                                <button type="button" class="on" data-m="ontime" title="Share of students who paid that month in full by the <?= FL_ONTIME_DAY ?>th">On time</button>
-                                <button type="button" data-m="inmonth" title="Share of students who paid that month in full within the same month">Within month</button>
-                                <button type="button" data-m="collected" title="Fee collected against the month, as % of the fee due for it">Collected</button>
+                                <button type="button" class="on" data-m="ontime" title="Share of students who paid that month's admission + monthly fee in full by its on-time day">On time</button>
+                                <button type="button" data-m="inmonth" title="Share of students who paid that month's admission + monthly fee in full within the same month">Within month</button>
+                                <button type="button" data-m="collected" title="Admission + monthly fee payments recorded for the month, as % of that month's fee plus arrears from earlier months – the same as the Collected card for that month">Collected</button>
+                            </span>
+                        </div>
+                        <div class="d-flex justify-content-end" style="margin:-4px 0 6px">
+                            <span class="fc-seg" id="yearUnit" style="display:none">
+                                <button type="button" class="on" data-u="pct" title="Show as a percentage of what was due">%</button>
+                                <button type="button" data-u="amt" title="Show the amount collected">₹</button>
                             </span>
                         </div>
                         <div style="position:relative;height:190px"><canvas id="yearChart"></canvas></div>
@@ -1460,7 +1600,7 @@ $filterQs = $_SERVER['QUERY_STRING'] ?? '';
                     <div class="fc-card">
                         <div class="fc-panel-title">Highest dues</div>
                         <?php if (!$topDue): ?>
-                            <div class="fc-sub">Nobody owes anything. 🎉</div>
+                            <div class="fc-sub">No outstanding dues for the selected students.</div>
                         <?php else: ?>
                             <ul class="fc-list">
                                 <?php foreach ($topDue as $t): ?>
@@ -1486,7 +1626,7 @@ $filterQs = $_SERVER['QUERY_STRING'] ?? '';
                         if ($r['due_amount'] < -0.5) $cnt['credit']++;
                         if ($r['due_amount'] > 0.5 && empty($r['no_active_plan']) && in_array($r['score']['band'], ['risk', 'irregular'], true)) $cnt['risk']++;
                         // count only real (non-non_billable) concession
-                        if (!empty($r['concession_amount']) && $r['concession_amount'] > 0) $cnt['conc']++;
+                        if (($r['concession_amount'] ?? 0) - ($r['concession_non_billable'] ?? 0) > 0.5) $cnt['conc']++;
                     }
                     ?>
                     <div class="fc-toolbar">
@@ -1520,7 +1660,9 @@ $filterQs = $_SERVER['QUERY_STRING'] ?? '';
                                     <th class="num" data-sort="pay">Payable</th>
                                     <th class="num" data-sort="paid">Paid</th>
                                     <th class="num" data-sort="due">Due</th>
-                                    <th data-sort="score">Payment habit</th>
+                                    <th data-sort="score">Payment habit
+                                        <span class="fc-hwin" title="6m: the last 6 months. 12m: this academic year, from April to the month shown. The export uses the same."><a href="<?= $h($habitLink(6)) ?>" class="<?= $habitWin === 6 ? 'on' : '' ?>">6m</a><a href="<?= $h($habitLink(12)) ?>" class="<?= $habitWin === 12 ? 'on' : '' ?>">12m</a></span>
+                                    </th>
                                     <th></th>
                                 </tr>
                             </thead>
@@ -1534,42 +1676,20 @@ $filterQs = $_SERVER['QUERY_STRING'] ?? '';
                                     $q = $noPlan ? 'noplan' : ($s['due_amount'] > 0.5 ? 'due' : 'clear');
                                     if ($s['due_amount'] < -0.5) $q .= ' credit';
                                     if (!$noPlan && $s['due_amount'] > 0.5 && in_array($sc['band'], ['risk', 'irregular'], true)) $q .= ' risk';
-                                    if (!empty($s['concession_amount']) && $s['concession_amount'] > 0) $q .= ' conc';
-                                    $tip = [];
-                                    if ($s['admission_fee'] > 0) $tip[] = 'Admission: ' . $rs2($s['admission_fee']);
-                                    $tip[] = 'Monthly: ' . $rs2($s['monthly_fee']);
-                                    if ($s['miscellaneous'] != 0) $tip[] = 'Other (structure): ' . $rs2($s['miscellaneous']);
-                                    foreach ($s['student_specific_details'] as $dd) $tip[] = $dd['category'] . ': ' . $rs2($dd['amount']) . (!empty($dd['remarks']) ? ' (' . $dd['remarks'] . ')' : '');
-                                    $tipJson = htmlspecialchars(json_encode($tip), ENT_QUOTES, 'UTF-8');
-                                    // --- Concession details for this month ---
-                                    $concessionDetails = [];
-                                    $csRows = pg_fetch_all(pg_query_params(
-                                        $con,
-                                        "SELECT concession_category, concession_amount, reason,
-            effective_from::date::text AS ef, COALESCE(effective_until, '9999-12-31')::date::text AS eu
-     FROM student_concessions
-     WHERE student_id = $1
-       AND effective_from <= $2::date
-       AND COALESCE(effective_until, '9999-12-31') >= $2::date
-     ORDER BY effective_from",
-                                        [$s['student_id'], "$year-$monthNumber-01"]
-                                    )) ?: [];
-
-                                    foreach ($csRows as $cr) {
-                                        $concessionDetails[] = [
-                                            'type'   => $cr['concession_category'] ?? '',
-                                            'amount' => (float) $cr['concession_amount'],
-                                            'from'   => $cr['ef'],
-                                            'until'  => $cr['eu'] === '9999-12-31' ? '' : $cr['eu'],
-                                            'reason' => $cr['reason'] ?? ''
-                                        ];
+                                    if (($s['concession_amount'] ?? 0) - ($s['concession_non_billable'] ?? 0) > 0.5) $q .= ' conc';
+                                    // What makes up this month's fee, its concessions and what was paid (for the two breakdown windows)
+                                    $feeLines = [];
+                                    if (!$noPlan) {
+                                        if ($s['admission_fee'] > 0) $feeLines[] = ['label' => 'Admission fee', 'amount' => (float)$s['admission_fee'], 'note' => 'Charged each April and in the admission month'];
+                                        $feeLines[] = ['label' => 'Monthly fee', 'amount' => (float)$s['monthly_fee'], 'note' => $s['plan_class'] . ' · ' . $s['plan_type']];
+                                        if ($s['miscellaneous'] != 0) $feeLines[] = ['label' => 'Other fee in the structure', 'amount' => (float)$s['miscellaneous'], 'note' => ''];
+                                        foreach ($s['student_specific_details'] as $dd) $feeLines[] = ['label' => $dd['category'], 'amount' => (float)$dd['amount'], 'note' => trim('Student-specific' . (!empty($dd['remarks']) ? ' · ' . $dd['remarks'] : ''))];
                                     }
-                                    $concessionJson = htmlspecialchars(json_encode($concessionDetails), ENT_QUOTES, 'UTF-8');
-                                    // --- Paid breakdown data ---
-                                    $paidTip = [];
-                                    if ($s['core_paid_amount'] > 0) $paidTip[] = 'Core Paid: ' . $rs2($s['core_paid_amount']);
-                                    if (abs($other) > 0.001) $paidTip[] = 'Other charges paid: ' . $rs2($other);
-                                    $paidTipJson = htmlspecialchars(json_encode($paidTip), ENT_QUOTES, 'UTF-8');
+                                    $concLines = array_map(fn($ci) => ['label' => $concLabel[$ci['cat']] ?? ucwords(str_replace('_', ' ', $ci['cat'])), 'amount' => $ci['amount'], 'nb' => $ci['cat'] === 'non_billable',
+                                        'note' => trim(date('d M Y', strtotime($ci['from'])) . ' → ' . ($ci['until'] ? date('d M Y', strtotime($ci['until'])) : 'ongoing') . ($ci['reason'] !== '' ? ' · ' . $ci['reason'] : ''))], $s['concession_items'] ?? []);
+                                    $feeJson = $h(json_encode(['fee' => $feeLines, 'conc' => $concLines, 'carry' => (float)$s['carry_forward'], 'payable' => $noPlan ? 0 : (float)$payable], JSON_UNESCAPED_UNICODE));
+                                    $paidJson = $h(json_encode(['items' => array_map(fn($pi) => ['label' => $pi['category'], 'amount' => $pi['amount'], 'date' => date('d M Y', strtotime($pi['date'])), 'mode' => ucfirst($pi['mode']), 'core' => $pi['core']], $s['pay_items'] ?? []),
+                                        'payable' => $noPlan ? 0 : (float)$payable, 'due' => (float)$s['due_amount']], JSON_UNESCAPED_UNICODE));
                                 ?>
                                     <tr data-q="<?= $q ?>" data-band="<?= $h($sc['band']) ?>" data-id="<?= $h($s['student_id']) ?>"
                                         data-search="<?= $h(strtolower($s['studentname'] . ' ' . $s['student_id'] . ' ' . $s['contact'])) ?>"
@@ -1592,8 +1712,7 @@ $filterQs = $_SERVER['QUERY_STRING'] ?? '';
                                             <?php endif; ?>
                                         </td>
                                         <td class="num fc-fee-click"
-                                            data-fee-tip="<?= $tipJson ?>"
-                                            data-concession="<?= $concessionJson ?>"
+                                            data-breakdown="<?= $feeJson ?>"
                                             data-carry="<?= (float)$s['carry_forward'] ?>"
                                             data-student-name="<?= $h($s['studentname']) ?>"
                                             data-student-id="<?= $h($s['student_id']) ?>"
@@ -1612,7 +1731,7 @@ $filterQs = $_SERVER['QUERY_STRING'] ?? '';
                                         <td class="num"><?= abs($s['carry_forward']) < 0.5 ? $rs(0) : ($s['carry_forward'] < 0 ? '<span class="cr" title="Paid in advance">' . $rs(-$s['carry_forward']) . ' Cr</span>' : $rs($s['carry_forward'])) ?></td>
                                         <td class="num"><?= $noPlan ? $rs(0) : ($payable < -0.5 ? '<span class="cr">' . $rs(-$payable) . ' Cr</span>' : $rs($payable)) ?></td>
                                         <td class="num fc-paid-click" title="Click here to see the paid breakdown"
-                                            data-paid-tip="<?= $paidTipJson ?>"
+                                            data-breakdown="<?= $paidJson ?>"
                                             data-student-name="<?= $h($s['studentname']) ?>"
                                             data-student-id="<?= $h($s['student_id']) ?>">
                                             <?= $s['core_paid_amount'] > 0 ? $rs($s['core_paid_amount']) : $rs(0) ?>
@@ -1627,18 +1746,21 @@ $filterQs = $_SERVER['QUERY_STRING'] ?? '';
                                         </td>
                                         <td>
                                             <?php
-                                            // Display a fixed rolling six-month window, ending at the selected reporting month.
-                                            $habitMonths = array_slice(($sc['months'] ?? []), -6);
+                                            // The chosen window (6 or 12 months), ending at the selected month – the same months the score uses
+                                            $habitMonths = array_slice(($sc['months'] ?? []), -$habitWin);
                                             $habitJson = htmlspecialchars(json_encode(array_map(function ($mo) use ($statusLabel) {
                                                 $status = $mo['status'] ?? 'open';
                                                 $tone = in_array($status, ['ontime'], true) ? 'ontime' : (in_array($status, ['late', 'cleared'], true) ? 'late' : (in_array($status, ['unpaid', 'partial'], true) ? 'unpaid' : 'pending'));
                                                 return ['month' => date('M Y', strtotime($mo['ym'] . '-01')), 'status' => $statusLabel[$status] ?? 'Not yet due', 'tone' => $tone, 'points' => $mo['pts']];
                                             }, $habitMonths), JSON_UNESCAPED_UNICODE), ENT_QUOTES, 'UTF-8');
                                             $habitName = $sc['score'] === null ? 'New' : $bandLabel[$sc['band']];
+                                            $curMo = null;
+                                            foreach ($sc['months'] ?? [] as $mo) if ($mo['ym'] === $selYm) $curMo = $mo;
                                             ?>
-                                            <button type="button" class="fc-score payment-habit" data-student-name="<?= $h($s['studentname']) ?>" data-habit="<?= $habitJson ?>" data-band="<?= $h($habitName) ?>" title="Click to view the six-month payment pattern">
+                                            <button type="button" class="fc-score payment-habit" data-student-name="<?= $h($s['studentname']) ?>" data-habit="<?= $habitJson ?>" data-band="<?= $h($habitName) ?>" data-bandkey="<?= $h($sc['band']) ?>" data-scorev="<?= $h($sc['score'] ?? '') ?>" data-trend="<?= $h($sc['trend'] ?? 'flat') ?>"
+                                                data-cur="<?= $h($curMo ? ($statusLabel[$curMo['status']] ?? '') . ($curMo['pts'] !== null ? ' · ' . $curMo['pts'] . ' points' : '') : 'Not billed this month') ?>" title="Click to view the six-month payment pattern">
                                                 <span>
-                                                    <span class="fc-habit-dots">
+                                                    <span class="fc-habit-dots <?= $habitWin === 12 ? 'w12' : '' ?>">
                                                         <?php foreach ($habitMonths as $mo):
                                                             $st = $mo['status'] ?? 'open';
                                                             $tone = $st === 'ontime' ? 'ontime' : (in_array($st, ['late', 'cleared'], true) ? 'late' : (in_array($st, ['unpaid', 'partial'], true) ? 'unpaid' : 'pending'));
@@ -1707,9 +1829,9 @@ $filterQs = $_SERVER['QUERY_STRING'] ?? '';
                     <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
                 </div>
                 <div class="modal-body" style="font-size:14px">
-                    <p>Each student gets a score from 0 to 100 for the last <?= FL_SCORE_MONTHS ?> months up to the month you picked. Payments are matched to the oldest unpaid month first, then every month gets points:</p>
+                    <p>Each student gets a score from 0 to 100 for <?= $h($habitText) ?>. Payments are matched to the oldest unpaid month first, then every month gets points:</p>
                     <ul class="fc-list mb-3">
-                        <li><span><em class="s-ontime" style="width:10px;height:10px;border-radius:3px;display:inline-block"></em> Paid in full by the <?= FL_ONTIME_DAY ?>th</span><b>100</b></li>
+                        <li><span><em class="s-ontime" style="width:10px;height:10px;border-radius:3px;display:inline-block"></em> Paid in full by the month's on-time day (<?= fl_ordinal($ontimeDay) ?> this month)</span><b>100</b></li>
                         <li><span><em class="s-late" style="width:10px;height:10px;border-radius:3px;display:inline-block"></em> Paid in full later in the same month</span><b>70</b></li>
                         <li><span><em class="s-cleared" style="width:10px;height:10px;border-radius:3px;display:inline-block"></em> Paid in full in a later month</span><b>40</b></li>
                         <li><span><em class="s-partial" style="width:10px;height:10px;border-radius:3px;display:inline-block"></em> Only part paid so far</span><b>up to 30</b></li>
@@ -1724,7 +1846,7 @@ $filterQs = $_SERVER['QUERY_STRING'] ?? '';
 
     <!-- Six-month Payment Habit Details -->
     <div class="modal fade fc-modal" id="habitModal" tabindex="-1" aria-hidden="true">
-        <div class="modal-dialog modal-lg modal-dialog-centered">
+        <div class="modal-dialog modal-dialog-centered">
             <div class="modal-content">
                 <div class="modal-header">
                     <div>
@@ -1734,16 +1856,22 @@ $filterQs = $_SERVER['QUERY_STRING'] ?? '';
                     <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
                 </div>
                 <div class="modal-body">
-                    <div class="d-flex align-items-center justify-content-between flex-wrap gap-2 mb-3">
-                        <strong id="habitBand"></strong>
-                        <div class="d-flex flex-wrap gap-3 fc-sub">
-                            <span><i class="fc-habit-dot ontime"></i> On time</span>
-                            <span><i class="fc-habit-dot late"></i> Late</span>
-                            <span><i class="fc-habit-dot unpaid"></i> Unpaid</span>
-                            <span><i class="fc-habit-dot pending"></i> Not yet due</span>
+                    <div class="fc-hb-top">
+                        <div class="fc-hb-score"><span id="habitScore">–</span><small>/ 100</small></div>
+                        <div>
+                            <div class="fc-hb-band" id="habitBand"></div>
+                            <div class="fc-sub" id="habitTrend"></div>
+                            <div class="fc-sub" id="habitCur"></div>
                         </div>
                     </div>
-                    <div id="habitDetails" class="list-group list-group-flush"></div>
+                    <div class="fc-sub mb-2"><?= $h(ucfirst($habitText)) ?>. The score is the average of the points below.</div>
+                    <div id="habitDetails" class="fc-bk"></div>
+                    <div class="d-flex flex-wrap gap-3 fc-sub mt-3">
+                        <span><i class="fc-habit-dot ontime"></i> On time</span>
+                        <span><i class="fc-habit-dot late"></i> Late</span>
+                        <span><i class="fc-habit-dot unpaid"></i> Unpaid or part paid</span>
+                        <span><i class="fc-habit-dot pending"></i> Not yet due</span>
+                    </div>
                 </div>
             </div>
         </div>
@@ -1755,15 +1883,12 @@ $filterQs = $_SERVER['QUERY_STRING'] ?? '';
             <div class="modal-content">
                 <div class="modal-header">
                     <div>
-                        <h5 class="modal-title">Fee breakdown</h5>
+                        <h5 class="modal-title">Fee for <?= $h($month . ' ' . $year) ?></h5>
                         <div class="fc-sub" id="feeBreakdownStudentName"></div>
                     </div>
                     <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
                 </div>
-                <div class="modal-body">
-                    <div id="feeBreakdownDetails" class="list-group list-group-flush"></div>
-                    <div id="feeBreakdownTotal" class="d-flex justify-content-between align-items-center pt-2 mt-2 border-top"></div>
-                </div>
+                <div class="modal-body" id="feeBreakdownDetails"></div>
             </div>
         </div>
     </div>
@@ -1774,18 +1899,84 @@ $filterQs = $_SERVER['QUERY_STRING'] ?? '';
             <div class="modal-content">
                 <div class="modal-header">
                     <div>
-                        <h5 class="modal-title">Paid breakdown</h5>
+                        <h5 class="modal-title">Paid for <?= $h($month . ' ' . $year) ?></h5>
                         <div class="fc-sub" id="paidBreakdownStudentName"></div>
                     </div>
                     <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
                 </div>
+                <div class="modal-body" id="paidBreakdownDetails"></div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Collection health: what it means and how it has gone -->
+    <div class="modal fade fc-modal" id="healthModal" tabindex="-1" aria-hidden="true">
+        <div class="modal-dialog modal-lg modal-dialog-centered">
+            <div class="modal-content">
+                <div class="modal-header">
+                    <div>
+                        <h5 class="modal-title">Collection health</h5>
+                        <div class="fc-sub">For the students in this view · <?= $h($summary['year']['cur_label'] ?? '') ?> compared with <?= $h($summary['year']['prev_label'] ?? '') ?></div>
+                    </div>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                </div>
                 <div class="modal-body">
-                    <div id="paidBreakdownDetails" class="list-group list-group-flush"></div>
-                    <div id="paidBreakdownTotal" class="d-flex justify-content-between align-items-center pt-2 mt-2 border-top"></div>
+                    <?php
+                    $hcur = array_values(array_filter($summary['health']['cur'] ?? [], fn($v) => $v !== null));
+                    $hprev = array_values(array_filter($summary['health']['prev'] ?? [], fn($v) => $v !== null));
+                    $havg = fn($a) => $a ? (int)round(array_sum($a) / count($a)) : null;
+                    ?>
+                    <div class="fc-hm-stats">
+                        <div><div class="k">Now</div><div class="v"><?= $avg ?? '–' ?><small>/100</small></div><div class="fc-sub"><?= $h($health[1] ?? '') ?></div></div>
+                        <div><div class="k">This year so far</div><div class="v"><?= $havg($hcur) ?? '–' ?><small>/100</small></div><div class="fc-sub">Average of the months below</div></div>
+                        <div><div class="k">Last year</div><div class="v"><?= $havg($hprev) ?? '–' ?><small>/100</small></div><div class="fc-sub">Same students, <?= $h($summary['year']['prev_label'] ?? '') ?></div></div>
+                    </div>
+                    <div style="position:relative;height:240px" class="my-3"><canvas id="healthChart" aria-label="Collection health by month, this year and last year" role="img"></canvas></div>
+                    <div class="fc-hm-how">
+                        <h6>How the score is worked out</h6>
+                        <ol>
+                            <li>Every student gets a payment habit score from 0 to 100 for <?= $h($habitWin === 12 ? 'the academic year so far (from April)' : 'the last 6 months') ?>: paid in full by the month's on-time day = 100, later in the same month = 70, in a later month = 40, part paid = up to 30, not paid = 0. A month that is still running and unpaid is not counted.</li>
+                            <li>Collection health is the <b>average of those scores</b> for the students on this page.</li>
+                            <li>The graph shows that average at the end of each month, judged with the payments that had come in by then, so a month does not change later.</li>
+                        </ol>
+                        <div class="fc-hm-bands"><span class="ok">70–100 Healthy</span><span class="warn">50–69 Needs attention</span><span class="bad">below 50 Critical</span></div>
+                        <p class="fc-sub mb-0 mt-2">For the person responsible for fee collection, this can be used as a KRA: keep the score in the Healthy band and above last year's line. Choose a centre or class in the filters to see one group.</p>
+                    </div>
                 </div>
             </div>
         </div>
     </div>
+
+    <?php if ($isAdmin): ?>
+        <!-- On-time day per month (Admin) -->
+        <div class="modal fade fc-modal" id="ontimeModal" tabindex="-1" aria-hidden="true">
+            <div class="modal-dialog modal-dialog-centered">
+                <form class="modal-content" id="ontimeForm">
+                    <div class="modal-header">
+                        <div>
+                            <h5 class="modal-title">On-time payment day</h5>
+                            <div class="fc-sub">A fee paid in full by this day counts as on time. Leave a month empty to use the <?= fl_ordinal(FL_ONTIME_DAY) ?>.</div>
+                        </div>
+                        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                    </div>
+                    <div class="modal-body">
+                        <?php if (!$ontimeHasTable): ?><div class="alert alert-warning py-2 small">Run <code>migrations/fee_ontime_days.sql</code> first to save days.</div><?php endif; ?>
+                        <div class="fc-ot-grid">
+                            <?php for ($i = 0; $i < 12; $i++): $ym = fl_add_months($ayFirst, $i); ?>
+                                <label class="<?= $ym === $selYm ? 'cur' : '' ?>"><span><?= $h(date('F Y', strtotime($ym . '-01'))) ?></span>
+                                    <input type="number" class="form-control form-control-sm" name="day[<?= $h($ym) ?>]" min="1" max="28" step="1" placeholder="<?= FL_ONTIME_DAY ?>" value="<?= isset($ontimeMap[$ym]) ? (int)$ontimeMap[$ym] : '' ?>"></label>
+                            <?php endfor; ?>
+                        </div>
+                        <div class="fc-sub mt-2">Changing a day changes the payment habit scores for that month for every student.</div>
+                    </div>
+                    <div class="modal-footer">
+                        <button type="button" class="fc-btn soft" data-bs-dismiss="modal">Cancel</button>
+                        <button type="submit" class="fc-btn blue"><i class="bi bi-check2"></i> Save</button>
+                    </div>
+                </form>
+            </div>
+        </div>
+    <?php endif; ?>
 
     <!-- Payment History Modal -->
     <div class="modal fade fc-modal" id="historyModal" tabindex="-1" aria-hidden="true">
@@ -1861,6 +2052,9 @@ $filterQs = $_SERVER['QUERY_STRING'] ?? '';
                                 <input type="month" class="form-control" id="concessionUntilMonth">
                                 <input type="hidden" name="effective_until" id="effectiveUntil">
                                 <div class="fc-sub">Leave empty = no end</div>
+                            </div>
+                            <div class="col-12 d-none" id="concPastHint">
+                                <div class="fc-sub" style="background:#eef3fd;border-radius:8px;padding:6px 10px;color:#1d4ab0"><i class="bi bi-info-circle"></i> To waive unpaid dues, choose the months being waived (they can be in the past) and enter that month's amount, for example April–June at ₹700 a month. Don't add it as one large amount in a later month.</div>
                             </div>
                             <div class="col-md-7">
                                 <label for="concessionReason" class="form-label fw-semibold">Reason</label>
@@ -2133,7 +2327,11 @@ $filterQs = $_SERVER['QUERY_STRING'] ?? '';
                     collected: 'of fee collected'
                 };
                 let metric = 'ontime';
-                const pick = arr => arr.map(v => v ? v[metric] : null);
+                let unit = 'pct';    // pct | amt (amount only for Collected)
+                const amt = () => metric === 'collected' && unit === 'amt';
+                const pick = arr => arr.map(v => v ? (amt() ? v.paid : v[metric]) : null);
+                const inr = n => '₹' + Math.round(n).toLocaleString('en-IN');
+                const short = n => n >= 100000 ? '₹' + (n / 100000).toFixed(n % 100000 ? 1 : 0) + 'L' : (n >= 1000 ? '₹' + (n / 1000).toFixed(n % 1000 ? 1 : 0) + 'k' : '₹' + n);
                 const chart = new Chart(document.getElementById('yearChart'), {
                     type: 'line',
                     data: {
@@ -2172,8 +2370,9 @@ $filterQs = $_SERVER['QUERY_STRING'] ?? '';
                                 min: 0,
                                 suggestedMax: 100,
                                 ticks: {
-                                    callback: v => v + '%',
+                                    callback: v => amt() ? short(v) : v + '%',
                                     stepSize: 25,
+                                    maxTicksLimit: 6,
                                     color: '#80868b',
                                     font: {
                                         size: 11
@@ -2215,7 +2414,8 @@ $filterQs = $_SERVER['QUERY_STRING'] ?? '';
                                     label: c => {
                                         const v = (c.datasetIndex ? YEAR.prev : YEAR.cur)[c.dataIndex];
                                         if (!v) return null;
-                                        const extra = metric === 'collected' ? ` (₹${v.paid.toLocaleString('en-IN')} of ₹${v.fee.toLocaleString('en-IN')})` :
+                                        if (amt()) return ` ${c.dataset.label}: ${inr(v.paid)} collected of ${inr(v.due)} due (${v.collected ?? 0}%)`;
+                                        const extra = metric === 'collected' ? ` (₹${v.paid.toLocaleString('en-IN')} of ₹${v.due.toLocaleString('en-IN')}: fee ₹${v.fee.toLocaleString('en-IN')} + arrears ₹${v.arrears.toLocaleString('en-IN')})` :
                                             ` (${metric === 'ontime' ? v.ontime_n : v.inmonth_n} of ${v.billed} students)`;
                                         return ` ${c.dataset.label}: ${c.parsed.y}% ${metricText[metric]}${extra}`;
                                     }
@@ -2228,10 +2428,22 @@ $filterQs = $_SERVER['QUERY_STRING'] ?? '';
                     $('#yearMetric button').removeClass('on');
                     $(this).addClass('on');
                     metric = this.dataset.m;
+                    $('#yearUnit').toggle(metric === 'collected');
+                    redraw();
+                });
+                $('#yearUnit').on('click', 'button', function() {
+                    $('#yearUnit button').removeClass('on');
+                    $(this).addClass('on');
+                    unit = this.dataset.u;
+                    redraw();
+                });
+                function redraw() {
                     chart.data.datasets[0].data = pick(YEAR.cur);
                     chart.data.datasets[1].data = pick(YEAR.prev);
+                    chart.options.scales.y.suggestedMax = amt() ? undefined : 100;
+                    chart.options.scales.y.ticks.stepSize = amt() ? undefined : 25;
                     chart.update();
-                });
+                }
             }
 
             function setInsights(open) {
@@ -2297,16 +2509,23 @@ $filterQs = $_SERVER['QUERY_STRING'] ?? '';
 
             let sortKey = null,
                 sortDir = 1;
-            $('#feeTable th[data-sort]').on('click', function() {
+            $('#feeTable th[data-sort]').on('click', function(e) {
+                if (e.target.closest('.fc-hwin')) return;   // the 6m / 12m switch is a link, not a sort
                 const k = this.dataset.sort;
                 sortDir = sortKey === k ? -sortDir : (['name', 'cls'].includes(k) ? 1 : -1);
                 sortKey = k;
                 const arr = $rows.get().sort((a, b) => {
                     const x = a.dataset[k],
                         y = b.dataset[k];
+                    if (k === 'score') {
+                        // by the payment habit score (hidden from the table); students with no history always last
+                        const sx = parseFloat(x), sy = parseFloat(y);
+                        if ((sx < 0) !== (sy < 0)) return sx < 0 ? 1 : -1;
+                        return ((sx - sy) * sortDir) || a.dataset.name.localeCompare(b.dataset.name);
+                    }
                     const nx = parseFloat(x),
                         ny = parseFloat(y);
-                    return (isNaN(nx) || isNaN(ny) ? x.localeCompare(y) : nx - ny) * sortDir;
+                    return ((isNaN(nx) || isNaN(ny) ? x.localeCompare(y) : nx - ny) * sortDir) || a.dataset.name.localeCompare(b.dataset.name);
                 });
                 $('#feeTable tbody').append(arr);
             });
@@ -2340,177 +2559,63 @@ $filterQs = $_SERVER['QUERY_STRING'] ?? '';
                 syncSel();
             });
 
-            // ---------- Fee breakdown modal ----------
+            // ---------- Fee and paid breakdown (a small statement: lines, subtotal, total) ----------
+            const money = v => (v < 0 ? '−' : '') + inr(v, Math.abs(v) % 1 ? 2 : 0);
+            const bkHead = el => {
+                const parts = [el.dataset.studentName + ' (' + el.dataset.studentId + ')'];
+                if (el.dataset.class) parts.push(el.dataset.plan ? el.dataset.class + ' · ' + el.dataset.plan : el.dataset.class);
+                if (el.dataset.location) parts.push(el.dataset.location);
+                return parts.join(' · ');
+            };
+            const line = (label, amt, note = '', cls = '') => `<div class="bk-line ${cls}"><div><div class="l">${esc(label)}</div>${note ? `<div class="n">${esc(note)}</div>` : ''}</div><div class="a">${amt}</div></div>`;
             $(document).on('click', '.fc-fee-click', function() {
-                let tips = [];
-                try {
-                    tips = JSON.parse(this.dataset.feeTip || '[]');
-                } catch (e) {
-                    tips = [];
+                let d = {};
+                try { d = JSON.parse(this.dataset.breakdown || '{}'); } catch (e) {}
+                const fee = d.fee || [], conc = d.conc || [], carry = +d.carry || 0;
+                const feeTotal = fee.reduce((t, x) => t + (+x.amount || 0), 0), concTotal = conc.reduce((t, x) => t + (+x.amount || 0), 0);
+                const payable = feeTotal - concTotal + carry;
+                let html = '<div class="fc-bk">';
+                html += '<div class="bk-sec">This month\'s fee</div>';
+                html += fee.length ? fee.map(x => line(x.label, money(x.amount), x.note)).join('') : '<div class="fc-sub py-2">No fee for this month (no plan tagged).</div>';
+                html += line('Fee for the month', money(feeTotal), '', 'sub');
+                if (conc.length) {
+                    html += '<div class="bk-sec">Concession</div>';
+                    html += conc.map(x => line(x.label + (x.nb ? ' (non-billable)' : ''), '<span class="minus">− ' + inr(x.amount, 0) + '</span>', x.note)).join('');
+                    html += line('After concession', money(feeTotal - concTotal), '', 'sub');
                 }
-
-                // Header: Student (ID) · Class · Plan · Location
-                const clsParts = [];
-                const cls = this.dataset.class || '';
-                const plan = this.dataset.plan || '';
-                const loc = this.dataset.location || '';
-                if (cls) clsParts.push(plan ? `${cls} · ${plan}` : cls);
-                if (loc) clsParts.push(loc);
-                const sub = (this.dataset.studentName || '') + ' (' + (this.dataset.studentId || '') + ')' +
-                    (clsParts.length ? ' · ' + clsParts.join(' · ') : '');
-                $('#feeBreakdownStudentName').text(sub);
-
-                // 1) Monthly fee breakdown
-                let feeTotal = 0;
-                const feeRows = tips.map(t => {
-                    const idx = String(t).indexOf(':');
-                    const label = idx > -1 ? String(t).slice(0, idx).trim() : String(t);
-                    const value = idx > -1 ? String(t).slice(idx + 1).trim() : '';
-
-                    const numMatch = value.replace(/[^0-9.-]/g, '');
-                    const num = parseFloat(numMatch);
-                    if (!isNaN(num)) feeTotal += num;
-
-                    return `<div class="list-group-item d-flex justify-content-between align-items-center px-0">
-            <span>${esc(label)}</span><span>${esc(value)}</span>
-        </div>`;
-                }).join('');
-
-                // 2) Concession breakdown
-                let conTotal = 0;
-                let conRows = '';
-                try {
-                    const con = JSON.parse(this.dataset.concession || '[]');
-                    if (con.length) {
-                        conRows = con.map(c => {
-                            const range = c.from + (c.until ? ' → ' + c.until : ' → ongoing');
-                            conTotal += Math.abs(parseFloat(c.amount) || 0);
-                            return `<div class="list-group-item px-0">
-                    <div class="d-flex justify-content-between align-items-center">
-                        <span>${esc(c.type || 'Concession')}</span>
-                        <span>−${inr(c.amount)}</span>
-                    </div>
-                    <div class="fc-sub">${esc(range)}</div>
-                </div>`;
-                        }).join('');
-                    }
-                } catch (e) {}
-
-                // 3) Brought forward
-                const carry = parseFloat(this.dataset.carry) || 0;
-
-                // 4) Final payable (month fee − concession + carry)
-                const finalPayable = feeTotal - conTotal + carry;
-
-                let html = '';
-
-                // Monthly breakdown section
-                html += `<div class="pt-1 pb-1 fw-semibold small text-uppercase text-muted">Monthly fee breakdown</div>`;
-                html += feeRows || '<div class="fc-sub py-2">No fee breakdown available.</div>';
-                html += `<div class="list-group-item d-flex justify-content-between align-items-center px-0 border-top mt-1">
-        <span class="fw-semibold">Monthly total</span>
-        <span class="fw-semibold">${inr(feeTotal)}</span>
-    </div>`;
-
-                // Concession section (only if any)
-                if (conRows) {
-                    html += `<div class="pt-3 pb-1 fw-semibold small text-uppercase text-muted">Concession breakdown</div>`;
-                    html += conRows;
-                    html += `<div class="list-group-item d-flex justify-content-between align-items-center px-0 border-top mt-1">
-            <span class="fw-semibold">Concession total</span>
-            <span class="fw-semibold">−${inr(conTotal)}</span>
-        </div>`;
-                }
-
-                // Brought forward (only if non-zero)
-                if (Math.abs(carry) > 0.5) {
-                    html += `<div class="list-group-item d-flex justify-content-between align-items-center px-0 border-top mt-1">
-            <span class="fw-semibold">Brought forward</span>
-            <span class="fw-semibold">${carry < 0 ? inr(-carry) + ' Cr' : inr(carry)}</span>
-        </div>`;
-                }
-
-                // Final payable
-                html += `<div class="list-group-item d-flex justify-content-between align-items-center px-0 border-top mt-2">
-        <span class="fw-semibold">Payable this month</span>
-        <span class="fw-semibold">${finalPayable < -0.5 ? inr(-finalPayable) + ' Cr' : inr(finalPayable)}</span>
-    </div>`;
-
+                if (Math.abs(carry) > 0.5) html += line(carry > 0 ? 'Brought forward (unpaid earlier)' : 'Advance from earlier months', carry > 0 ? '+ ' + inr(carry, 0) : '<span class="minus">− ' + inr(-carry, 0) + '</span>');
+                html += `<div class="bk-total"><span>Payable this month</span><span>${payable < -0.5 ? inr(-payable, 0) + ' Cr' : inr(payable, 0)}</span></div>`;
+                html += `<div class="bk-sum">${inr(feeTotal, 0)} fee${concTotal ? ' − ' + inr(concTotal, 0) + ' concession' : ''}${Math.abs(carry) > 0.5 ? (carry > 0 ? ' + ' : ' − ') + inr(Math.abs(carry), 0) + (carry > 0 ? ' brought forward' : ' advance') : ''} = <b>${payable < -0.5 ? inr(-payable, 0) + ' Cr' : inr(payable, 0)}</b></div>`;
+                html += '</div>';
+                $('#feeBreakdownStudentName').text(bkHead(this));
                 $('#feeBreakdownDetails').html(html);
-                $('#feeBreakdownTotal').addClass('d-none').empty();
-
-                new bootstrap.Modal(document.getElementById('feeBreakdownModal')).show();
+                bootstrap.Modal.getOrCreateInstance(document.getElementById('feeBreakdownModal')).show();
             });
-
-            // ---------- Paid breakdown modal ----------
             $(document).on('click', '.fc-paid-click', function() {
-                const el = this;
-                const studentId = el.dataset.studentId;
-                const studentName = el.dataset.studentName || '';
-
-                $('#paidBreakdownStudentName').text(studentName + ' (' + studentId + ')');
-                $('#paidBreakdownDetails').html('<div class="text-center py-3"><div class="spinner-border spinner-border-sm text-primary"></div></div>');
-                $('#paidBreakdownTotal').addClass('d-none').empty();
-
-                const modal = new bootstrap.Modal(document.getElementById('paidBreakdownModal'));
-                modal.show();
-
-                const renderFallback = () => {
-                    let tips = [];
-                    try {
-                        tips = JSON.parse(el.dataset.paidTip || '[]');
-                    } catch (e) {
-                        tips = [];
-                    }
-                    const fallback = tips.map(t => {
-                        const idx = String(t).indexOf(':');
-                        const label = idx > -1 ? String(t).slice(0, idx).trim() : String(t);
-                        const value = idx > -1 ? String(t).slice(idx + 1).trim() : '';
-                        return `<div class="list-group-item d-flex justify-content-between align-items-center px-0"><span>${esc(label)}</span><span>${esc(value)}</span></div>`;
-                    }).join('');
-                    $('#paidBreakdownDetails').html(fallback || '<div class="fc-sub py-3">No paid breakdown available.</div>');
-                };
-
-                // Reuse get_payment_history.php
-                $.get('get_payment_history.php', {
-                    student_id: studentId,
-                    month_year: <?= json_encode($monthYear) ?>
-                }).done(html => {
-                    const $tmp = $('<div>').html(html);
-                    const rows = [];
-
-                    $tmp.find('table tbody tr').each(function() {
-                        const $tds = $(this).find('td');
-                        if ($tds.length >= 2) {
-                            const feeName = $tds.eq(1).text().trim();
-                            const amountText = $tds.eq(2).text().trim();
-                            const amount = parseFloat(amountText.replace(/[^0-9.-]/g, ''));
-                            if (feeName && !isNaN(amount) && amount > 0) {
-                                rows.push({
-                                    label: feeName,
-                                    value: amountText,
-                                    amount
-                                });
-                            }
-                        }
-                    });
-
-                    if (!rows.length) {
-                        renderFallback();
-                        return;
-                    }
-
-                    let total = 0;
-                    const htmlRows = rows.map(r => {
-                        total += r.amount;
-                        return `<div class="list-group-item d-flex justify-content-between align-items-center px-0"><span>${esc(r.label)}</span><span>${esc(r.value)}</span></div>`;
-                    }).join('');
-
-                    $('#paidBreakdownDetails').html(htmlRows);
-                    $('#paidBreakdownTotal').html(`<span>Total</span><span>₹${total.toLocaleString('en-IN', {minimumFractionDigits: 2, maximumFractionDigits: 2})}</span>`).removeClass('d-none');
-                }).fail(() => {
-                    renderFallback();
-                });
+                let d = {};
+                try { d = JSON.parse(this.dataset.breakdown || '{}'); } catch (e) {}
+                const items = d.items || [], core = items.filter(x => x.core), other = items.filter(x => !x.core);
+                const coreTotal = core.reduce((t, x) => t + (+x.amount || 0), 0), otherTotal = other.reduce((t, x) => t + (+x.amount || 0), 0);
+                const due = +d.due || 0, payable = +d.payable || 0;
+                const row = x => line(x.label, inr(x.amount, 0), [x.date, x.mode].filter(Boolean).join(' · '));
+                let html = '<div class="fc-bk">';
+                html += '<div class="bk-sec">Towards the fee</div>';
+                html += core.length ? core.map(row).join('') : '<div class="fc-sub py-2">Nothing paid towards this month\'s fee yet.</div>';
+                html += line('Paid towards the fee', inr(coreTotal, 0), '', 'sub');
+                if (other.length) {
+                    html += '<div class="bk-sec">Other charges <span class="fc-sub fw-normal text-none">(not part of the fee due)</span></div>';
+                    html += other.map(row).join('');
+                    html += line('Other charges paid', inr(otherTotal, 0), '', 'sub');
+                }
+                html += `<div class="bk-calc">
+                    <div><span>Payable this month</span><span>${payable < -0.5 ? inr(-payable, 0) + ' Cr' : inr(payable, 0)}</span></div>
+                    <div><span>Paid towards the fee</span><span class="minus">− ${inr(coreTotal, 0)}</span></div>
+                </div>`;
+                html += `<div class="bk-total ${due > 0.5 ? 'due' : 'clear'}"><span>${due > 0.5 ? 'Still due' : (due < -0.5 ? 'Paid in advance' : 'Fully paid')}</span><span>${due < -0.5 ? inr(-due, 0) + ' Cr' : inr(Math.max(0, due), 0)}</span></div>`;
+                html += '</div>';
+                $('#paidBreakdownStudentName').text(this.dataset.studentName + ' (' + this.dataset.studentId + ')');
+                $('#paidBreakdownDetails').html(html);
+                bootstrap.Modal.getOrCreateInstance(document.getElementById('paidBreakdownModal')).show();
             });
 
             // ---------- Concession (single or bulk) ----------
@@ -2604,7 +2709,14 @@ $filterQs = $_SERVER['QUERY_STRING'] ?? '';
 
             const now = new Date();
             const curMonth = now.getFullYear() + '-' + String(now.getMonth() + 1).padStart(2, '0');
-            $('#concessionFromMonth, #concessionUntilMonth').attr('min', curMonth);
+            // Concessions start this month or later. A Non-billable adjustment may cover past months, to waive their dues.
+            const syncConcMin = () => {
+                const nb = $('#concessionCategory').val() === 'non_billable';
+                $('#concessionFromMonth, #concessionUntilMonth').attr('min', nb ? <?= json_encode(substr(FL_LEDGER_START, 0, 7)) ?> : curMonth);
+                $('#concPastHint').toggleClass('d-none', !nb);
+            };
+            $('#concessionCategory').on('change', syncConcMin);
+            syncConcMin();
             $('#concessionFromMonth').on('change', function() {
                 $('#effectiveFrom').val(this.value ? this.value + '-01' : '');
             });
@@ -2650,7 +2762,16 @@ $filterQs = $_SERVER['QUERY_STRING'] ?? '';
                         $b.prop('disabled', false).html(old);
                     }
                 }).fail(x => {
-                    alert('Request failed: ' + (x.responseJSON?.message || x.statusText || 'Unknown error'));
+                    const j = x.responseJSON || {};
+                    // more than the month's fee: explain, and save only if they confirm
+                    if (j.need_confirm && confirm(j.message + '\n\nPress OK to save it anyway, or Cancel to change it.')) {
+                        fd.set('force', '1');
+                        $.ajax({ url: 'process_concession.php', type: 'POST', data: fd, processData: false, contentType: false, dataType: 'json' })
+                            .done(r => { if (r.success) window.location.href = r.redirect; else { alert(r.message); $b.prop('disabled', false).html(old); } })
+                            .fail(y => { alert('Request failed: ' + (y.responseJSON?.message || y.statusText || 'Unknown error')); $b.prop('disabled', false).html(old); });
+                        return;
+                    }
+                    if (!j.need_confirm) alert('Request failed: ' + (j.message || x.statusText || 'Unknown error'));
                     $b.prop('disabled', false).html(old);
                 });
             });
@@ -2822,18 +2943,65 @@ $filterQs = $_SERVER['QUERY_STRING'] ?? '';
             // ---------- Six-month payment habit details ----------
             $(document).on('click', '.payment-habit', function() {
                 let months = [];
-                try {
-                    months = JSON.parse(this.dataset.habit || '[]');
-                } catch (e) {}
+                try { months = JSON.parse(this.dataset.habit || '[]'); } catch (e) {}
+                const score = this.dataset.scorev, band = this.dataset.bandkey || 'new';
                 $('#habitStudentName').text(this.dataset.studentName || '');
-                $('#habitBand').text('Overall pattern: ' + (this.dataset.band || 'New'));
-                const rows = months.map(m => {
+                $('#habitScore').text(score === '' ? '–' : score);
+                $('#habitBand').text(this.dataset.band || 'New').attr('class', 'fc-hb-band hb-' + band);
+                $('#habitTrend').text({ up: 'Getting better than the 3 months before', down: 'Slipping compared with the 3 months before', flat: '' }[this.dataset.trend] || '');
+                $('#habitCur').text(<?= json_encode($month . ' ' . $year . ': ') ?> + (this.dataset.cur || ''));
+                const rows = months.slice().reverse().map(m => {
                     const toneLabel = m.tone === 'ontime' ? 'On time' : (m.tone === 'late' ? 'Late' : (m.tone === 'unpaid' ? 'Unpaid' : 'Not yet due'));
-                    const pts = m.points === null || m.points === undefined ? '' : `<span class="fc-sub">${esc(m.points)} points</span>`;
-                    return `<div class="list-group-item d-flex align-items-center justify-content-between gap-3 px-0"><span>${esc(m.month)}</span><span class="d-flex align-items-center gap-2"><i class="fc-habit-dot ${esc(m.tone)}"></i><span>${esc(toneLabel)}</span>${pts}</span></div>`;
+                    const pts = m.points === null || m.points === undefined ? '<span class="fc-sub">not counted</span>' : `<b>${esc(m.points)}</b>`;
+                    return `<div class="bk-line"><div><div class="l"><i class="fc-habit-dot ${esc(m.tone)} me-2"></i>${esc(m.month)}</div><div class="n">${esc(m.status || toneLabel)}</div></div><div class="a">${pts}</div></div>`;
                 }).join('');
                 $('#habitDetails').html(rows || '<div class="fc-sub py-3">No payment pattern is available yet.</div>');
-                new bootstrap.Modal(document.getElementById('habitModal')).show();
+                bootstrap.Modal.getOrCreateInstance(document.getElementById('habitModal')).show();
+            });
+
+            // ---------- Collection health chart ----------
+            const HEALTH = <?= json_encode(['labels' => $summary['year']['labels'] ?? [], 'cur' => $summary['health']['cur'] ?? [], 'prev' => $summary['health']['prev'] ?? [],
+                                             'cur_label' => $summary['year']['cur_label'] ?? '', 'prev_label' => $summary['year']['prev_label'] ?? '',
+                                             'cur_n' => $summary['health']['cur_n'] ?? [], 'prev_n' => $summary['health']['prev_n'] ?? []]) ?>;
+            let healthChart = null;
+            document.getElementById('healthModal').addEventListener('shown.bs.modal', () => {
+                if (healthChart || !window.Chart) return;
+                healthChart = new Chart(document.getElementById('healthChart'), {
+                    type: 'line',
+                    data: {
+                        labels: HEALTH.labels,
+                        datasets: [
+                            { label: HEALTH.cur_label, data: HEALTH.cur, borderColor: '#3567d6', backgroundColor: 'rgba(53,103,214,.08)', fill: true, tension: .35, borderWidth: 2.5, pointRadius: 3, pointBackgroundColor: '#3567d6' },
+                            { label: HEALTH.prev_label, data: HEALTH.prev, borderColor: '#9aa0a6', borderDash: [5, 4], tension: .35, borderWidth: 2, pointRadius: 2, pointBackgroundColor: '#9aa0a6', fill: false },
+                            { label: 'Healthy (70)', data: HEALTH.labels.map(() => 70), borderColor: 'rgba(30,107,58,.35)', borderWidth: 1, pointRadius: 0, borderDash: [2, 3], fill: false }
+                        ]
+                    },
+                    options: {
+                        maintainAspectRatio: false,
+                        interaction: { mode: 'index', intersect: false },
+                        plugins: {
+                            legend: { labels: { boxWidth: 12, font: { size: 11 } } },
+                            tooltip: { callbacks: { label: c => c.dataset.label + ': ' + (c.raw === null ? '–' : c.raw + '/100') + (c.datasetIndex < 2 ? ' (' + ((c.datasetIndex === 0 ? HEALTH.cur_n : HEALTH.prev_n)[c.dataIndex] || 0) + ' students)' : '') } }
+                        },
+                        scales: {
+                            y: { min: 0, max: 100, ticks: { stepSize: 25, color: '#80868b', font: { size: 11 } }, grid: { color: '#f1f3f4' }, border: { display: false } },
+                            x: { ticks: { color: '#80868b', font: { size: 11 } }, grid: { display: false } }
+                        }
+                    }
+                });
+            });
+
+            // ---------- On-time day (Admin) ----------
+            $('#ontimeForm').on('submit', function(e) {
+                e.preventDefault();
+                const $b = $(this).find('button[type=submit]'), old = $b.html();
+                $b.prop('disabled', true).html('<span class="spinner-border spinner-border-sm"></span> Saving');
+                const fd = new FormData(this);
+                fd.append('action', 'save_ontime');
+                fetch(location.pathname, { method: 'POST', body: fd, credentials: 'same-origin' }).then(r => r.json()).then(j => {
+                    if (!j.ok) throw new Error(j.message || 'Could not save.');
+                    location.reload();
+                }).catch(err => { alert(err.message); $b.prop('disabled', false).html(old); });
             });
 
             // ---------- History ----------
@@ -2865,10 +3033,11 @@ $filterQs = $_SERVER['QUERY_STRING'] ?? '';
             const hMonths = ['जनवरी', 'फरवरी', 'मार्च', 'अप्रैल', 'मई', 'जून', 'जुलाई', 'अगस्त', 'सितंबर', 'अक्टूबर', 'नवंबर', 'दिसंबर'];
             const hindiDate = `${now.getDate()} ${hMonths[now.getMonth()]}, ${now.getFullYear()}`;
             const formattedAmount = Math.abs(dueAmount).toFixed(2);
-            let message = '';
-            // (rest of your original WhatsApp logic, unchanged)
+            let msg = `प्रिय ${studentName} के अभिभावक,\n\n`;
+            msg += `आज (${hindiDate}) तक ${FC.month}-${FC.year} माह के लिए ₹${formattedAmount} शुल्क देय है।\nकृपया यथाशीघ्र शुल्क जमा करने का कष्ट करें।\n\nधन्यवाद,\nविद्यालय प्रबंधन`;
+            window.open(`https://wa.me/${phone}?text=${encodeURIComponent(msg)}`, '_blank');
         });
     </script>
 </body>
 
-</html>
+</html>

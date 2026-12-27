@@ -300,7 +300,18 @@ $uid = 'ph' . substr(md5($studentId . microtime()), 0, 6);
                     <?php if ($before || $noPlan): ?>
                         <span class="na"><?= $before ? 'Not admitted' : 'No plan' ?></span>
                     <?php else: ?>
-                        <span class="l"><span>Fee</span><span>₹<?= number_format($fee, 0) ?></span></span>
+                        <?php
+                        // When the admission fee is charged (each April and the admission month), show it apart from the monthly fee
+                        $adm = (float)($row['admission_fee'] ?? 0);
+                        $mon = (float)($row['monthly_fee'] ?? 0);
+                        $oth = $fee - $adm - $mon;
+                        if ($adm > 0.5): ?>
+                            <span class="l"><span>Admission fee</span><span>₹<?= number_format($adm, 0) ?></span></span>
+                            <span class="l"><span>Monthly fee</span><span>₹<?= number_format($mon, 0) ?></span></span>
+                            <?php if (abs($oth) > 0.5): ?><span class="l"><span>Other fee</span><span><?= $oth < 0 ? '&ndash;' : '' ?>₹<?= number_format(abs($oth), 0) ?></span></span><?php endif; ?>
+                        <?php else: ?>
+                            <span class="l"><span>Fee</span><span>₹<?= number_format($fee, 0) ?></span></span>
+                        <?php endif; ?>
                         <?php if (abs($carryAdj) > 0.5): ?><span class="l"><span>Old dues</span><span><?= $carryAdj < 0 ? '&ndash;' : '' ?>₹<?= number_format(abs($carryAdj), 0) ?></span></span><?php endif; ?>
                         <?php if ($conc > 0): ?><span class="l c"><span>Concession</span><span>&ndash;₹<?= number_format($conc, 0) ?></span></span><?php endif; ?>
                         <?php $cf = (float)($row['carry_forward'] ?? 0); if (abs($cf) > 0.5): ?>

@@ -91,6 +91,18 @@ if ($assignedTo !== '') {
     }
 }
 
+// Only the people this interview belongs to may open it: Admin, the assigned person or role, and the panel that took it
+// (util/interview_outcome.php io_can_view). Everyone else sees a short note and none of the candidate's details.
+$denied = $applicant && !io_can_view($applicant, 'hr', $associatenumber, $role ?? '', $hr['interviewer_ids'] ?? null, $hr['submitted_by'] ?? null);
+if ($denied) {
+    $applicant = null;
+    $hr = null;
+    $documentVerification = false;
+    $isLocked = false;
+    $canSubmit = false;
+    $isNoShow = false;
+}
+
 $interview_exists = $hr && ($hr['hr_interview_status'] ?? '') !== 'On Hold';
 
 // ---------------------------------------------------------------- Interview didn't go ahead: reschedule / incomplete / no-show
@@ -215,6 +227,7 @@ if ($applicationNumber === '') {
         WHERE s.hr_interview_schedule IS NOT NULL
           AND s.application_status IN ('HR Interview Scheduled', 'HR Interview Incomplete', 'On Hold') AND COALESCE(s.is_active, true)
           AND (h.application_number IS NULL OR h.hr_interview_status = 'On Hold')
+          AND " . (($res && pg_num_rows($res)) ? io_visible_sql($con, 'hr', $associatenumber, $role ?? '') : (($role ?? '') === 'Admin' ? 'true' : 'false')) . "
         ORDER BY (s.hr_interview_schedule::date < CURRENT_DATE), abs(extract(epoch from (s.hr_interview_schedule::timestamp - now())))
         LIMIT 40");
     $upcoming = $res ? (pg_fetch_all($res) ?: []) : [];
@@ -419,6 +432,9 @@ $avg = function ($row, $fields) {
                         </table>
                     <?php endif; ?>
                 </div>
+
+            <?php elseif ($denied): ?>
+                <div class="ti-card ti-empty"><i class="bi bi-shield-lock"></i>This interview isn't assigned to you, so its details aren't shown.<div class="ti-sub mt-1">Ask Admin to assign it to you in the applicant profile if you are taking it.</div></div>
 
             <?php elseif (!$applicant): ?>
                 <div class="ti-card ti-empty"><i class="bi bi-person-x"></i>No applicant found with application number <strong><?php echo $h($applicationNumber); ?></strong>.</div>
