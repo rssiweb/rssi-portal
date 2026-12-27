@@ -1478,13 +1478,15 @@ $filterQs = $_SERVER['QUERY_STRING'] ?? '';
                 <!-- Student list -->
                 <div class="fc-card">
                     <?php
-                    $cnt = ['all' => count($processedStudents), 'due' => 0, 'clear' => 0, 'credit' => 0, 'risk' => 0, 'noplan' => 0];
+                    $cnt = ['all' => count($processedStudents), 'due' => 0, 'clear' => 0, 'credit' => 0, 'risk' => 0, 'noplan' => 0, 'conc' => 0];
                     foreach ($processedStudents as $r) {
                         if (!empty($r['no_active_plan'])) $cnt['noplan']++;
                         elseif ($r['due_amount'] > 0.5) $cnt['due']++;
                         else $cnt['clear']++;
                         if ($r['due_amount'] < -0.5) $cnt['credit']++;
                         if ($r['due_amount'] > 0.5 && empty($r['no_active_plan']) && in_array($r['score']['band'], ['risk', 'irregular'], true)) $cnt['risk']++;
+                        // count only real (non-non_billable) concession
+                        if (!empty($r['concession_amount']) && $r['concession_amount'] > 0) $cnt['conc']++;
                     }
                     ?>
                     <div class="fc-toolbar">
@@ -1495,6 +1497,7 @@ $filterQs = $_SERVER['QUERY_STRING'] ?? '';
                             <button type="button" class="fc-pill" data-q="credit">Advance<span class="n"><?= $cnt['credit'] ?></span></button>
                             <button type="button" class="fc-pill" data-q="risk" title="Still owe money this month and usually pay late (score below 65)">Needs follow-up<span class="n"><?= $cnt['risk'] ?></span></button>
                             <?php if ($cnt['noplan']): ?><button type="button" class="fc-pill" data-q="noplan">No plan<span class="n"><?= $cnt['noplan'] ?></span></button><?php endif; ?>
+                            <button type="button" class="fc-pill" data-q="conc">Concessions<span class="n"><?= $cnt['conc'] ?></span></button>
                         </div>
                         <input type="search" class="form-control fc-search" id="tableSearch" placeholder="Search name, ID or phone">
                     </div>
@@ -1531,12 +1534,37 @@ $filterQs = $_SERVER['QUERY_STRING'] ?? '';
                                     $q = $noPlan ? 'noplan' : ($s['due_amount'] > 0.5 ? 'due' : 'clear');
                                     if ($s['due_amount'] < -0.5) $q .= ' credit';
                                     if (!$noPlan && $s['due_amount'] > 0.5 && in_array($sc['band'], ['risk', 'irregular'], true)) $q .= ' risk';
+                                    if (!empty($s['concession_amount']) && $s['concession_amount'] > 0) $q .= ' conc';
                                     $tip = [];
                                     if ($s['admission_fee'] > 0) $tip[] = 'Admission: ' . $rs2($s['admission_fee']);
                                     $tip[] = 'Monthly: ' . $rs2($s['monthly_fee']);
                                     if ($s['miscellaneous'] != 0) $tip[] = 'Other (structure): ' . $rs2($s['miscellaneous']);
                                     foreach ($s['student_specific_details'] as $dd) $tip[] = $dd['category'] . ': ' . $rs2($dd['amount']) . (!empty($dd['remarks']) ? ' (' . $dd['remarks'] . ')' : '');
                                     $tipJson = htmlspecialchars(json_encode($tip), ENT_QUOTES, 'UTF-8');
+                                    // --- Concession details for this month ---
+                                    $concessionDetails = [];
+                                    $csRows = pg_fetch_all(pg_query_params(
+                                        $con,
+                                        "SELECT concession_category, concession_amount, reason,
+            effective_from::date::text AS ef, COALESCE(effective_until, '9999-12-31')::date::text AS eu
+     FROM student_concessions
+     WHERE student_id = $1
+       AND effective_from <= $2::date
+       AND COALESCE(effective_until, '9999-12-31') >= $2::date
+     ORDER BY effective_from",
+                                        [$s['student_id'], "$year-$monthNumber-01"]
+                                    )) ?: [];
+
+                                    foreach ($csRows as $cr) {
+                                        $concessionDetails[] = [
+                                            'type'   => $cr['concession_category'] ?? '',
+                                            'amount' => (float) $cr['concession_amount'],
+                                            'from'   => $cr['ef'],
+                                            'until'  => $cr['eu'] === '9999-12-31' ? '' : $cr['eu'],
+                                            'reason' => $cr['reason'] ?? ''
+                                        ];
+                                    }
+                                    $concessionJson = htmlspecialchars(json_encode($concessionDetails), ENT_QUOTES, 'UTF-8');
                                     // --- Paid breakdown data ---
                                     $paidTip = [];
                                     if ($s['core_paid_amount'] > 0) $paidTip[] = 'Core Paid: ' . $rs2($s['core_paid_amount']);
@@ -1563,10 +1591,22 @@ $filterQs = $_SERVER['QUERY_STRING'] ?? '';
                                                 <div class="muted"><?= $s['location_name'] !== null ? $h($s['location_name']) : 'No location' ?></div>
                                             <?php endif; ?>
                                         </td>
-                                        <td class="num fc-fee-click" data-fee-tip="<?= $tipJson ?>" data-student-name="<?= $h($s['studentname']) ?>" data-student-id="<?= $h($s['student_id']) ?>" title="Click here to see the fee breakdown">
+                                        <td class="num fc-fee-click"
+                                            data-fee-tip="<?= $tipJson ?>"
+                                            data-concession="<?= $concessionJson ?>"
+                                            data-carry="<?= (float)$s['carry_forward'] ?>"
+                                            data-student-name="<?= $h($s['studentname']) ?>"
+                                            data-student-id="<?= $h($s['student_id']) ?>"
+                                            data-class="<?= $h($noPlan ? $s['class'] : $s['plan_class']) ?>"
+                                            data-plan="<?= $h($noPlan ? '' : $s['plan_type']) ?>"
+                                            data-location="<?= $h($noPlan ? '' : ($s['location_name'] ?? '')) ?>"
+                                            title="Click here to see the fee breakdown">
                                             <span class="fc-fee-value"><?= $noPlan ? $rs(0) : $rs($monthFee) ?></span>
                                             <?php if ($s['admission_fee'] > 0 || $s['student_specific_fees'] != 0 || $s['miscellaneous'] != 0): ?>
                                                 <i class="bi bi-list-ul text-muted small" title="Click to see the fee breakdown"></i>
+                                            <?php endif; ?>
+                                            <?php if ($s['concession_amount'] > 0): ?>
+                                                <div class="muted" title="Concession">−<?= $rs($s['concession_amount']) ?> conc.</div>
                                             <?php endif; ?>
                                         </td>
                                         <td class="num"><?= abs($s['carry_forward']) < 0.5 ? $rs(0) : ($s['carry_forward'] < 0 ? '<span class="cr" title="Paid in advance">' . $rs(-$s['carry_forward']) . ' Cr</span>' : $rs($s['carry_forward'])) ?></td>
@@ -2308,30 +2348,96 @@ $filterQs = $_SERVER['QUERY_STRING'] ?? '';
                 } catch (e) {
                     tips = [];
                 }
-                $('#feeBreakdownStudentName').text((this.dataset.studentName || '') + ' (' + (this.dataset.studentId || '') + ')');
 
-                let total = 0;
-                const rows = tips.map(t => {
+                // Header: Student (ID) · Class · Plan · Location
+                const clsParts = [];
+                const cls = this.dataset.class || '';
+                const plan = this.dataset.plan || '';
+                const loc = this.dataset.location || '';
+                if (cls) clsParts.push(plan ? `${cls} · ${plan}` : cls);
+                if (loc) clsParts.push(loc);
+                const sub = (this.dataset.studentName || '') + ' (' + (this.dataset.studentId || '') + ')' +
+                    (clsParts.length ? ' · ' + clsParts.join(' · ') : '');
+                $('#feeBreakdownStudentName').text(sub);
+
+                // 1) Monthly fee breakdown
+                let feeTotal = 0;
+                const feeRows = tips.map(t => {
                     const idx = String(t).indexOf(':');
                     const label = idx > -1 ? String(t).slice(0, idx).trim() : String(t);
                     const value = idx > -1 ? String(t).slice(idx + 1).trim() : '';
 
                     const numMatch = value.replace(/[^0-9.-]/g, '');
                     const num = parseFloat(numMatch);
-                    if (!isNaN(num)) total += num;
+                    if (!isNaN(num)) feeTotal += num;
 
-                    // Removed fw-bold here
-                    return `<div class="list-group-item d-flex justify-content-between align-items-center px-0"><span>${esc(label)}</span><span>${esc(value)}</span></div>`;
+                    return `<div class="list-group-item d-flex justify-content-between align-items-center px-0">
+            <span>${esc(label)}</span><span>${esc(value)}</span>
+        </div>`;
                 }).join('');
 
-                $('#feeBreakdownDetails').html(rows || '<div class="fc-sub py-3">No fee breakdown available.</div>');
+                // 2) Concession breakdown
+                let conTotal = 0;
+                let conRows = '';
+                try {
+                    const con = JSON.parse(this.dataset.concession || '[]');
+                    if (con.length) {
+                        conRows = con.map(c => {
+                            const range = c.from + (c.until ? ' → ' + c.until : ' → ongoing');
+                            conTotal += Math.abs(parseFloat(c.amount) || 0);
+                            return `<div class="list-group-item px-0">
+                    <div class="d-flex justify-content-between align-items-center">
+                        <span>${esc(c.type || 'Concession')}</span>
+                        <span>−${inr(c.amount)}</span>
+                    </div>
+                    <div class="fc-sub">${esc(range)}</div>
+                </div>`;
+                        }).join('');
+                    }
+                } catch (e) {}
 
-                if (tips.length) {
-                    // Removed fw-bold here as well so "Total" and the sum match the normal weight
-                    $('#feeBreakdownTotal').html(`<span>Total</span><span>₹${total.toLocaleString('en-IN', {minimumFractionDigits: 2, maximumFractionDigits: 2})}</span>`).removeClass('d-none');
-                } else {
-                    $('#feeBreakdownTotal').addClass('d-none').empty();
+                // 3) Brought forward
+                const carry = parseFloat(this.dataset.carry) || 0;
+
+                // 4) Final payable (month fee − concession + carry)
+                const finalPayable = feeTotal - conTotal + carry;
+
+                let html = '';
+
+                // Monthly breakdown section
+                html += `<div class="pt-1 pb-1 fw-semibold small text-uppercase text-muted">Monthly fee breakdown</div>`;
+                html += feeRows || '<div class="fc-sub py-2">No fee breakdown available.</div>';
+                html += `<div class="list-group-item d-flex justify-content-between align-items-center px-0 border-top mt-1">
+        <span class="fw-semibold">Monthly total</span>
+        <span class="fw-semibold">${inr(feeTotal)}</span>
+    </div>`;
+
+                // Concession section (only if any)
+                if (conRows) {
+                    html += `<div class="pt-3 pb-1 fw-semibold small text-uppercase text-muted">Concession breakdown</div>`;
+                    html += conRows;
+                    html += `<div class="list-group-item d-flex justify-content-between align-items-center px-0 border-top mt-1">
+            <span class="fw-semibold">Concession total</span>
+            <span class="fw-semibold">−${inr(conTotal)}</span>
+        </div>`;
                 }
+
+                // Brought forward (only if non-zero)
+                if (Math.abs(carry) > 0.5) {
+                    html += `<div class="list-group-item d-flex justify-content-between align-items-center px-0 border-top mt-1">
+            <span class="fw-semibold">Brought forward</span>
+            <span class="fw-semibold">${carry < 0 ? inr(-carry) + ' Cr' : inr(carry)}</span>
+        </div>`;
+                }
+
+                // Final payable
+                html += `<div class="list-group-item d-flex justify-content-between align-items-center px-0 border-top mt-2">
+        <span class="fw-semibold">Payable this month</span>
+        <span class="fw-semibold">${finalPayable < -0.5 ? inr(-finalPayable) + ' Cr' : inr(finalPayable)}</span>
+    </div>`;
+
+                $('#feeBreakdownDetails').html(html);
+                $('#feeBreakdownTotal').addClass('d-none').empty();
 
                 new bootstrap.Modal(document.getElementById('feeBreakdownModal')).show();
             });
