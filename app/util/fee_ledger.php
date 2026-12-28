@@ -310,6 +310,13 @@ function fl_month(array $d, array $st, string $ym): array
     return $res;
 }
 
+/** Order of what a payment pays off: by month, and inside a month the older dues ("<ym>#…") before the month's own fee. */
+function fl_bal_order(array $bal): array
+{
+    uksort($bal, fn($a, $b) => [substr($a, 0, 7), strlen($a) > 7 ? 0 : 1, $a] <=> [substr($b, 0, 7), strlen($b) > 7 ? 0 : 1, $b]);
+    return $bal;
+}
+
 /**
  * Score for one student. $months: ym => fl_month() result, covering the score window.
  * Payments are applied to the oldest unpaid month first (by collection date), so a month
@@ -328,15 +335,46 @@ function fl_score(array $d, array $st, array $months, string $selYm, string $tod
     // the extra amount is taken off the oldest unpaid months, as a lower fee – not as a payment.
     $bal = []; $fees = []; $cleared = []; $applied = []; $lastPay = [];
     $events = [];
+    // Money owed that is NOT judged is still paid off first (oldest first), so a payment that clears it is never
+    // mistaken for an advance on later months:
+    //   - dues from before the window (the running balance the window starts with),
+    //   - hand-made carry-forward entries (older dues), counted once in the month they start,
+    //   - fees kept due in away months.
+    // These are keyed "<ym>#…" so they sort just before that month's own fee and are left out of the months judged.
+    $prevYm = $window ? fl_add_months($window[0], -1) : null;
+    $carryFrom = $window ? max(fl_carry_start($window[0]), substr(FL_SCORE_FROM, 0, 7), $doaYm) : null;
+    if ($window && $carryFrom <= $prevYm) {
+        $open = 0.0;
+        foreach (fl_month_range($carryFrom, $prevYm) as $ym) {
+            $mo = fl_month($d, $st, $ym);
+            if ($mo['plan']) $open += $mo['fee'] - $mo['core_paid'];
+        }
+        if ($open > 0.5) $bal[$window[0] . '#0'] = $open;
+    }
+    $seenCarry = [];
     foreach ($window as $ym) {
         $mo = $months[$ym] ?? null;
         if (!$mo || !$mo['plan']) continue;
-        if (!empty($mo['away'])) continue;              // away months are never judged (fees kept due still carry forward)
+        $old = 0.0;
+        foreach ($mo['ssf_items'] as $it) {
+            if (stripos((string)$it['remarks'], 'carry') === false) continue;
+            $key = $it['category'] . '|' . $it['amount'] . '|' . $it['from'];
+            if (isset($seenCarry[$key])) continue;
+            $seenCarry[$key] = true;
+            $old += (float)$it['amount'];
+        }
+        if (!empty($mo['away'])) {                      // away months are never judged; what was kept due still has to be paid
+            $kept = $mo['fee'] - $mo['ssf_carry'];
+            if ($old + max(0.0, $kept) > 0.5) $bal[$ym . '#1'] = $old + max(0.0, $kept);
+            continue;
+        }
+        if ($old > 0.5) $bal[$ym . '#1'] = $old;
         $fee = $mo['fee'] - $mo['ssf_carry'];
         if ($fee < -0.5) { $events[] = [$ym . '-01', $ym, -$fee, 'waive']; continue; }
         if ($fee <= 0) continue;
         $bal[$ym] = $fee; $fees[$ym] = $fee; $applied[$ym] = 0.0;
     }
+    $bal = fl_bal_order($bal);
     // core payments inside the window
     foreach ($d['pay'][$sid] ?? [] as $p) {
         if (!in_array($p['category_name'], FL_CORE, true)) continue;
@@ -355,9 +393,10 @@ function fl_score(array $d, array $st, array $months, string $selYm, string $tod
             if ($left <= 0.001) continue;
             // a waiver only lowers older months; a payment clears its own and older months first (oldest first), and what
             // is left is an advance that goes on to the following months – counted as paid on the day it was paid
-            if ($kind === 'waive' && $ym >= $lab) continue;
+            if ($kind === 'waive' && substr($ym, 0, 7) >= $lab) continue;
             $use = min($left, $amt);
             $bal[$ym] -= $use; $amt -= $use;
+            if (!isset($fees[$ym])) continue;               // older dues: paid off, not judged
             if ($kind === 'pay') {
                 $applied[$ym] += $use;
                 $lastPay[$ym] = $cd;                          // last payment that went to this month

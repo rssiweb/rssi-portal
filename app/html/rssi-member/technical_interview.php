@@ -383,6 +383,8 @@ $docState = function ($name) use ($uploadedFiles) {
         .ti-doccount { font-weight: 600; color: #6b7280; margin-left: 2px; }
         .ti-doccount.all { color: #137333; }
         .ti-docgap { opacity: .85; }
+        .ti-extras { margin-top: 8px; }
+        .ti-extras .ti-chip { font-size: 11.5px; padding: 1px 9px; }
         .ti-docstrip { background: #fef7e0; color: #6b4a00; border-radius: 10px; padding: 8px 12px; font-size: 13.5px; margin-bottom: 16px; display: flex; gap: 8px; align-items: flex-start; }
         .ti-avg { font-size: 13.5px; color: var(--sub); margin-top: 4px; }
         .ti-avg b { color: #111827; }
@@ -544,14 +546,23 @@ $docState = function ($name) use ($uploadedFiles) {
                     </div>
                     <div class="ti-sec">
                         <div class="ti-docs">
-                            <span class="ti-sub me-1">Documents<?php echo $requiredFiles ? ' needed for ' . $h($applicant['education_qualification']) : ''; ?>
+                            <span class="ti-sub me-1">Required<?php echo trim((string)$applicant['education_qualification']) !== '' ? ' for ' . $h($applicant['education_qualification']) : ''; ?>
                                 <?php if ($docs['total']): ?><b class="ti-doccount <?php echo $docGaps ? '' : 'all'; ?>">· <?php echo $docs['verified']; ?> of <?php echo $docs['total']; ?> verified</b><?php endif; ?>:</span>
-                            <?php if (!$docs['items']): ?><span class="ti-chip grey">Nothing uploaded yet</span><?php endif; ?>
+                            <?php if (!$docs['items']): ?><span class="ti-chip grey">No documents required</span><?php endif; ?>
                             <?php foreach ($docs['items'] as $d): ?>
                                 <?php if ($d['ok']): ?><span class="ti-chip ok"><i class="bi bi-check-lg"></i> <?php echo $h($d['label']); ?></span>
                                 <?php else: ?><span class="ti-chip grey ti-docgap"><?php echo $h($d['label']); ?> · <?php echo $h($d['word']); ?></span><?php endif; ?>
                             <?php endforeach; ?>
                         </div>
+                        <?php if ($docs['extras']): ?>
+                        <div class="ti-docs ti-extras">
+                            <span class="ti-sub me-1">Also uploaded:</span>
+                            <?php foreach ($docs['extras'] as $d): ?>
+                                <?php if ($d['ok']): ?><span class="ti-chip ok"><i class="bi bi-check-lg"></i> <?php echo $h($d['label']); ?></span>
+                                <?php else: ?><span class="ti-chip grey ti-docgap"><?php echo $h($d['label']); ?> · <?php echo $h($d['word']); ?></span><?php endif; ?>
+                            <?php endforeach; ?>
+                        </div>
+                        <?php endif; ?>
                     </div>
                 </div>
 

@@ -217,6 +217,36 @@ $uid = 'ph' . substr(md5($studentId . microtime()), 0, 6);
     .ph-away-form { border: 1px solid var(--line); border-radius: 10px; padding: 12px; background: #fafbfc; margin-bottom: 12px; }
     .ph-away-form .row > div { margin-bottom: 8px; }
     .ph-away-form label.t { font-size: 11.5px; font-weight: 600; color: var(--sub); margin-bottom: 2px; display: block; }
+    .ph-mp { position: relative; }
+    .ph-mp-btn { background-color: #fff; cursor: pointer; }
+    .ph-mp-btn:disabled { background-color: #eef1f5; cursor: default; }
+    .ph-mp-pop { position: fixed; z-index: 2000; width: 240px; background: #fff; border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 10px 28px rgba(15, 23, 42, .14); padding: 10px; }
+    .ph-mp-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; font-weight: 600; font-size: 13px; }
+    .ph-mp-head button { border: 0; background: none; width: 28px; height: 28px; border-radius: 8px; color: #374151; }
+    .ph-mp-head button:hover:not(:disabled) { background: #f1f3f6; }
+    .ph-mp-head button:disabled { opacity: .3; }
+    .ph-mp-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; }
+    .ph-mp-grid button { border: 0; background: none; border-radius: 8px; padding: 7px 0; font-size: 12.5px; color: #1f2937; }
+    .ph-mp-grid button:hover:not(:disabled) { background: #eef4fe; }
+    .ph-mp-grid button.now { box-shadow: inset 0 0 0 1px #c6dafc; }
+    .ph-mp-grid button.on { background: #1a73e8; color: #fff; }
+    .ph-mp-grid button:disabled { color: #c3c8d0; }
+    .ph-awlist { border: 1px solid var(--line); border-radius: 10px; background: #fff; }
+    .ph-awlist > summary { list-style: none; cursor: pointer; padding: 10px 14px; display: flex; align-items: center; gap: 6px; font-size: 13px; flex-wrap: wrap; }
+    .ph-awlist > summary::-webkit-details-marker { display: none; }
+    .ph-awtoggle { margin-left: auto; font-size: 12.5px; font-weight: 600; color: #1a73e8; display: inline-flex; align-items: center; gap: 4px; }
+    .ph-awtoggle .c, .ph-awlist[open] .ph-awtoggle .o { display: none; }
+    .ph-awlist[open] .ph-awtoggle .c { display: inline; }
+    .ph-awlist[open] .ph-awtoggle i { transform: rotate(180deg); }
+    .ph-awlist[open] > summary { border-bottom: 1px solid var(--line); }
+    .ph-awlist .table-responsive { padding: 0 6px 4px; }
+    .ph-aibtn { border: 0; background: none; color: #1a73e8; font-size: 11.5px; font-weight: 600; padding: 0 2px; margin-bottom: 2px; }
+    .ph-aibtn:hover { text-decoration: underline; }
+    .ph-rchip.ai { border-color: #d6e4fb; background: #f5f9ff; }
+    .ph-rlabel { font-size: 11px; color: var(--sub); width: 100%; margin-bottom: -1px; }
+    .ph-reasons { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 6px; }
+    .ph-rchip { border: 1px solid var(--line); background: #fff; border-radius: 999px; padding: 2px 10px; font-size: 11.5px; color: #374151; }
+    .ph-rchip:hover { background: #eef4fe; border-color: #c6dafc; color: #1a56c4; }
     .ph-away-msg { font-size: 12.5px; }
     .ph-away-tbl { width: 100%; border-collapse: collapse; font-size: 12.5px; background: #fff; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; margin-top: 4px; }
     .ph-away-tbl th { font-size: 11px; text-transform: uppercase; letter-spacing: .03em; color: var(--sub); font-weight: 600; padding: 6px 8px; background: #f8f9fa; border-bottom: 1px solid var(--line); }
@@ -309,6 +339,18 @@ $uid = 'ph' . substr(md5($studentId . microtime()), 0, 6);
         $awMin = max(date('Y-m', strtotime($student['doa'])), substr(FL_SCORE_FROM, 0, 7));
         $awMonths = $awMin <= date('Y-m') ? array_reverse(fl_month_range($awMin, date('Y-m'))) : [];
         $awUrl = 'get_payment_history.php?' . http_build_query(['student_id' => $studentId, 'month_year' => $date->format('Y-m')]);
+        // reason suggestions: the ones used most often first, then common ones
+        $awReasons = [];
+        $rr = @pg_query($con, "SELECT MIN(TRIM(reason)) AS reason FROM student_away_months
+                               WHERE reason IS NOT NULL AND LENGTH(TRIM(reason)) BETWEEN 3 AND 60
+                                 AND reason NOT ILIKE 'Concession check%'          -- written by the concession clean-up, not by people
+                               GROUP BY LOWER(TRIM(reason)) ORDER BY COUNT(*) DESC, MAX(created_at) DESC LIMIT 6");
+        while ($rr && ($x = pg_fetch_assoc($rr))) $awReasons[] = $x['reason'];
+        $awReasons = array_slice($awReasons, 0, 5);
+        foreach (['Went to the village', 'Family moved away for a while', 'Long illness', 'Family function or wedding', 'Joined the session late', 'Left without notice, came back later'] as $x) {
+            if (count($awReasons) >= 8) break;
+            if (!in_array(mb_strtolower($x), array_map('mb_strtolower', $awReasons), true)) $awReasons[] = $x;
+        }
     ?>
     <div class="ph-pane" data-pane="away">
         <p class="ph-sub mb-2" style="font-size:12.5px">Mark the months the child was not coming (left without telling and came back later, or joined the session late).
@@ -317,12 +359,17 @@ $uid = 'ph' . substr(md5($studentId . microtime()), 0, 6);
         <?php if ($canAway && $awMonths): ?>
             <form class="ph-away-form" data-away-form>
                 <div class="row g-2">
-                    <div class="col-6 col-md-3"><label class="t">Away from</label>
-                        <select name="from" class="form-select form-select-sm"><option value="">Choose month…</option><?php foreach ($awMonths as $m): ?><option value="<?= $m ?>"><?= date('M Y', strtotime($m . '-01')) ?></option><?php endforeach; ?></select></div>
-                    <div class="col-6 col-md-3"><label class="t">Away to (last month away)</label>
-                        <select name="to" class="form-select form-select-sm" disabled><option value="">Choose month…</option><?php foreach ($awMonths as $m): ?><option value="<?= $m ?>"><?= date('M Y', strtotime($m . '-01')) ?></option><?php endforeach; ?></select></div>
-                    <div class="col-12 col-md-6"><label class="t">Reason</label>
-                        <input name="reason" class="form-control form-control-sm" maxlength="300" placeholder="e.g. Went to the village, came back in June" required></div>
+                    <div class="col-6 col-md-3"><label class="t" id="awFromL">Away from</label>
+                        <div class="ph-mp" data-mp="from" data-min="<?= $awMin ?>" data-max="<?= date('Y-m') ?>"><input type="hidden" name="from" value="">
+                            <button type="button" class="form-select form-select-sm text-start ph-mp-btn" aria-labelledby="awFromL" aria-haspopup="dialog" aria-expanded="false">Choose month…</button></div></div>
+                    <div class="col-6 col-md-3"><label class="t" id="awToL">Away to (last month away)</label>
+                        <div class="ph-mp" data-mp="to" data-min="<?= $awMin ?>" data-max="<?= date('Y-m') ?>"><input type="hidden" name="to" value="">
+                            <button type="button" class="form-select form-select-sm text-start ph-mp-btn" aria-labelledby="awToL" aria-haspopup="dialog" aria-expanded="false" disabled>Choose month…</button></div></div>
+                    <div class="col-12 col-md-6"><div class="d-flex align-items-center"><label class="t" for="awReason">Reason</label>
+                        <button type="button" class="ph-aibtn ms-auto" data-ai-suggest title="Suggest reasons for the months chosen (AI)"><i class="bi bi-stars"></i> Suggest</button></div>
+                        <input name="reason" id="awReason" class="form-control form-control-sm" maxlength="300" placeholder="e.g. Went to the village, came back in June" list="awReasonList" autocomplete="off" required>
+                        <datalist id="awReasonList"><?php foreach ($awReasons as $x): ?><option value="<?= htmlspecialchars($x, ENT_QUOTES) ?>"><?php endforeach; ?></datalist>
+                        <div class="ph-reasons"><?php foreach ($awReasons as $x): ?><button type="button" class="ph-rchip" data-reason="<?= htmlspecialchars($x, ENT_QUOTES) ?>"><?= htmlspecialchars($x) ?></button><?php endforeach; ?></div></div>
                 </div>
                 <div data-detail class="mb-2"></div>
                 <div class="ph-away-msg mb-2" data-msg></div>
@@ -338,7 +385,18 @@ $uid = 'ph' . substr(md5($studentId . microtime()), 0, 6);
         <?php endif; ?>
         <?php if (!$awayList['active']): ?>
             <div class="ph-empty">No month is marked away.</div>
-        <?php else: ?>
+        <?php else:
+            // one line until opened: "3 months marked away · Apr 2026 – Jun 2026"
+            $awYms = array_map(fn($a) => $a['ym'], $awayList['active']);
+            sort($awYms);
+            $awRun = count($awYms) > 1 && fl_month_diff($awYms[0], end($awYms)) === count($awYms) - 1;
+            $awShow = fn($ym) => date('M Y', strtotime($ym . '-01'));
+            $awText = count($awYms) === 1 ? $awShow($awYms[0]) : ($awRun ? $awShow($awYms[0]) . ' – ' . $awShow(end($awYms))
+                : implode(', ', array_map($awShow, array_slice($awYms, 0, 3))) . (count($awYms) > 3 ? ' and ' . (count($awYms) - 3) . ' more' : ''));
+        ?>
+            <details class="ph-awlist">
+                <summary><i class="bi bi-house-dash"></i> <b><?= count($awYms) ?> month<?= count($awYms) === 1 ? '' : 's' ?> marked away</b> <span class="ph-sub">· <?= $e($awText) ?></span>
+                    <span class="ph-awtoggle"><span class="o">Show</span><span class="c">Hide</span> <i class="bi bi-chevron-down"></i></span></summary>
             <div class="table-responsive">
                 <table class="ph-table">
                     <thead><tr><th>Month</th><th>Reason</th><th>Admission fee</th><th>Kept due</th><th>Marked by</th><?php if ($canAway): ?><th></th><?php endif; ?></tr></thead>
@@ -357,6 +415,7 @@ $uid = 'ph' . substr(md5($studentId . microtime()), 0, 6);
                     </tbody>
                 </table>
             </div>
+            </details>
         <?php endif; ?>
         <?php if ($awayList['removed']): ?>
             <details class="mt-2"><summary class="ph-sub" style="font-size:12px;cursor:pointer">Removed marks (<?= count($awayList['removed']) ?>)</summary>
@@ -486,7 +545,7 @@ $uid = 'ph' . substr(md5($studentId . microtime()), 0, 6);
                 root.querySelectorAll('[data-away-form] select, [data-away-form] input, [data-away-form] button, [data-away-remove]').forEach(function(x) { x.disabled = false; });
                 if (btn) btn.innerHTML = old;
                 var ff = root.querySelector('[data-away-form]');
-                if (ff && ff.to) { ff.to.disabled = !ff.from.value; [].forEach.call(ff.to.options, function(o) { if (o.value) o.disabled = o.value < ff.from.value; }); }
+                if (ff && ff.to) ff.querySelector('[data-mp=to] .ph-mp-btn').disabled = !ff.from.value;
             };
             return fetch('fee_away_api.php', { method: 'POST', body: fd, credentials: 'same-origin' })
                 .then(function(r) { return r.json(); })
@@ -507,7 +566,7 @@ $uid = 'ph' . substr(md5($studentId . microtime()), 0, 6);
             var monthsText = function(list) { return list.length > 2 ? list[0] + ' – ' + list[list.length - 1] + ' (' + list.length + ' months)' : list.join(', '); };
             var last = null, admPicked = null, seq = 0;
             var addM = function(ym, n) { var y = +ym.slice(0, 4), m = +ym.slice(5) - 1 + n; y += Math.floor(m / 12); m = ((m % 12) + 12) % 12; return y + '-' + String(m + 1).padStart(2, '0'); };
-            var label = function(ym) { return new Date(+ym.slice(0, 4), +ym.slice(5) - 1, 1).toLocaleDateString('en-GB', { month: 'short', year: 'numeric' }); };
+            var label = function(ym) { return ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][+ym.slice(5) - 1] + ' ' + ym.slice(0, 4); };
             var range = function() { var a = f.from.value, b = f.to.value; return a > b ? [b, a] : [a, b]; };
             var kept = function() { return [].map.call(det.querySelectorAll('[data-part]'), function(c) { return c.checked ? null : c.value; }).filter(Boolean); };
             var paint = function() {   // concession lines follow the waive / keep ticks
@@ -560,17 +619,90 @@ $uid = 'ph' . substr(md5($studentId . microtime()), 0, 6);
                     last = j;
                     if (!j.ok) { det.innerHTML = ''; msg.innerHTML = '<span class="text-danger">' + esc(j.message) + '</span>'; save.disabled = true; return; }
                     render(j); save.disabled = false;
+                    resetChips();
                 }).catch(function() { if (my === seq) { det.innerHTML = ''; save.disabled = true; msg.innerHTML = '<span class="text-danger">Could not load the details. Check the connection and choose the month again.</span>'; } });
             };
             // nothing is loaded until both months are chosen; "to" only offers months from "from" on
+            // ---- month pickers: a small year + 12-month grid in place of long dropdowns
+            var mpLabel = function(ym) { return ym ? label(ym) : 'Choose month…'; };
+            var mpSet = function(name, ym) {
+                f[name].value = ym || '';
+                f.querySelector('[data-mp=' + name + '] .ph-mp-btn').textContent = mpLabel(ym);
+                f[name].dispatchEvent(new Event('change'));
+            };
+            var mpClose = function() { f.querySelectorAll('.ph-mp-pop').forEach(function(p) { p.remove(); }); f.querySelectorAll('.ph-mp-btn').forEach(function(b) { b.setAttribute('aria-expanded', 'false'); }); };
+            f.querySelectorAll('[data-mp]').forEach(function(box) {
+                var name = box.dataset.mp, btn = box.querySelector('.ph-mp-btn');
+                btn.addEventListener('click', function(e) {
+                    e.stopPropagation();
+                    var open = box.querySelector('.ph-mp-pop'); mpClose(); if (open) return;
+                    var min = name === 'to' && f.from.value ? f.from.value : box.dataset.min, max = box.dataset.max;
+                    var year = +((f[name].value || (name === 'to' && f.from.value) || max).slice(0, 4));
+                    var pop = document.createElement('div'); pop.className = 'ph-mp-pop'; pop.setAttribute('role', 'dialog');
+                    var draw = function() {
+                        var html = '<div class="ph-mp-head"><button type="button" data-y="-1" aria-label="Previous year"' + (year <= +min.slice(0, 4) ? ' disabled' : '') + '><i class="bi bi-chevron-left"></i></button>' + year +
+                            '<button type="button" data-y="1" aria-label="Next year"' + (year >= +max.slice(0, 4) ? ' disabled' : '') + '><i class="bi bi-chevron-right"></i></button></div><div class="ph-mp-grid">';
+                        for (var m = 1; m <= 12; m++) {
+                            var ym = year + '-' + String(m).padStart(2, '0');
+                            html += '<button type="button" data-ym="' + ym + '" class="' + (ym === f[name].value ? 'on ' : '') + (ym === max ? 'now' : '') + '"' + (ym < min || ym > max ? ' disabled' : '') + '>' +
+                                ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][m - 1] + '</button>';
+                        }
+                        pop.innerHTML = html + '</div>';
+                    };
+                    draw();
+                    pop.addEventListener('click', function(ev) {
+                        ev.stopPropagation();
+                        var y = ev.target.closest('[data-y]'), mo = ev.target.closest('[data-ym]');
+                        if (y && !y.disabled) { year += +y.dataset.y; draw(); }
+                        if (mo && !mo.disabled) { mpClose(); mpSet(name, mo.dataset.ym); btn.focus(); }
+                    });
+                    // fixed to the screen so the modal's scrolling area can't cut it off; it opens upwards when there is no room below
+                    box.appendChild(pop); btn.setAttribute('aria-expanded', 'true');
+                    var rc = btn.getBoundingClientRect(), ph = pop.offsetHeight;
+                    pop.style.left = Math.max(8, Math.min(rc.left, window.innerWidth - pop.offsetWidth - 8)) + 'px';
+                    pop.style.top = (rc.bottom + 4 + ph > window.innerHeight && rc.top - 4 - ph > 0 ? rc.top - 4 - ph : rc.bottom + 4) + 'px';
+                    var first = pop.querySelector('.ph-mp-grid .on') || pop.querySelector('.ph-mp-grid button:not(:disabled)'); if (first) first.focus();
+                });
+            });
+            document.addEventListener('click', mpClose);
+            document.addEventListener('scroll', mpClose, true);   // a fixed pop-up would float away from its field
+            f.addEventListener('keydown', function(e) { if (e.key === 'Escape' && f.querySelector('.ph-mp-pop')) { e.stopPropagation(); mpClose(); } });
+            // reason suggestions
+            var chipsBox = f.querySelector('.ph-reasons'), chipsBase = chipsBox ? chipsBox.innerHTML : '', aiSeq = 0;
+            if (chipsBox) chipsBox.addEventListener('click', function(e) { var c = e.target.closest('[data-reason]'); if (c) { f.reason.value = c.dataset.reason; f.reason.focus(); } });
+            // reasons written by Gemini for the months chosen; the usual chips stay if it is slow or fails
+            var aiFor = '';
+            var resetChips = function() { if (chipsBox && aiFor && aiFor !== f.from.value + '|' + f.to.value) { aiSeq++; aiFor = ''; chipsBox.innerHTML = chipsBase; } };
+            var suggest = function() {
+                if (!chipsBox) return;
+                if (!f.from.value || !f.to.value) { msg.innerHTML = '<span class="ph-sub">Choose both months first – the suggestions are written for them.</span>'; return; }
+                aiFor = f.from.value + '|' + f.to.value;
+                chipsBox.querySelectorAll('[data-ai-wait]').forEach(function(x) { x.remove(); });
+                var my = ++aiSeq, fd = new FormData();
+                fd.append('action', 'suggest'); fd.append('student_id', SID);
+                fd.append('from', f.from.value); fd.append('to', f.to.value);
+                var mv = det.querySelector('[name=move_admission]'), at = det.querySelector('[name=admission_to]');
+                if (mv && mv.checked && at) { fd.append('move_admission', '1'); fd.append('admission_to', at.value); }
+                chipsBox.insertAdjacentHTML('afterbegin', '<span class="ph-rlabel" data-ai-wait><span class="spinner-border spinner-border-sm" style="width:10px;height:10px;border-width:1.5px"></span> Writing suggestions for these months…</span>');
+                fetch('fee_away_api.php', { method: 'POST', body: fd, credentials: 'same-origin' })
+                    .then(function(r) { return r.json(); })
+                    .then(function(j) {
+                        if (my !== aiSeq) return;
+                        if (!j.ok || !j.reasons || !j.reasons.length) { chipsBox.innerHTML = chipsBase; aiFor = ''; msg.innerHTML = '<span class="ph-sub">' + esc(j.message || 'No suggestions right now.') + ' The usual ones are below.</span>'; return; }
+                        chipsBox.innerHTML = '<span class="ph-rlabel"><i class="bi bi-stars"></i> Suggested for these months</span>' +
+                            j.reasons.map(function(x) { return '<button type="button" class="ph-rchip ai" data-reason="' + esc(x) + '">' + esc(x) + '</button>'; }).join('');
+                    })
+                    .catch(function() { if (my === aiSeq) { chipsBox.innerHTML = chipsBase; aiFor = ''; } });
+            };
+            var aiBtn = f.querySelector('[data-ai-suggest]');
+            if (aiBtn) aiBtn.addEventListener('click', suggest);
             var syncTo = function() {
-                f.to.disabled = !f.from.value;
-                [].forEach.call(f.to.options, function(o) { if (o.value) o.disabled = !f.from.value || o.value < f.from.value; });
-                if (f.to.value && f.to.value < f.from.value) f.to.value = '';
+                f.querySelector('[data-mp=to] .ph-mp-btn').disabled = !f.from.value;
+                if (f.to.value && (!f.from.value || f.to.value < f.from.value)) { f.to.value = ''; f.querySelector('[data-mp=to] .ph-mp-btn').textContent = mpLabel(''); }
             };
             f.from.addEventListener('change', function() {
                 admPicked = null; syncTo();
-                if (!f.to.value) { det.innerHTML = ''; setConfirm(false); save.disabled = true; msg.innerHTML = f.from.value ? '<span class="ph-sub">Now choose the last month away.</span>' : ''; return; }
+                if (!f.to.value) { resetChips(); det.innerHTML = ''; setConfirm(false); save.disabled = true; msg.innerHTML = f.from.value ? '<span class="ph-sub">Now choose the last month away.</span>' : ''; return; }
                 check();
             });
             f.to.addEventListener('change', function() { admPicked = null; check(); });
