@@ -251,8 +251,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && !in_array(($_POST['action'] ?? ''),
                 header('Location: technical_interview.php?applicationNumber_verify=' . urlencode($applicationNumber) . '&saved=' . urlencode($interviewId));
                 exit;
             }
+            $dbErr = pg_last_error($con);
             pg_query($con, "ROLLBACK");
-            $error = 'We could not save the assessment. Please try again.';
+            error_log('technical_interview save failed for ' . $applicationNumber . ': ' . $dbErr);
+            $error = 'We could not save the assessment. Please try again.'
+                . (($role ?? '') === 'Admin' && $dbErr !== '' ? ' (Database: ' . $dbErr . ')'
+                    : ($dbErr === '' ? ' It may have been submitted by someone else a moment ago – open the applicant again to check.' : ''));
         }
     }
 }

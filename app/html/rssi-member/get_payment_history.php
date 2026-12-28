@@ -9,6 +9,21 @@ if (empty($_SESSION['aid'])) {
     exit;
 }
 
+// If anything goes wrong, show a short message instead of a blank "HTTP 500" page, and log the details.
+// Admin users also see the error itself, so a problem can be found without opening the server log.
+$phFail = function (string $msg, string $where) {
+    error_log('get_payment_history: ' . $msg . ' at ' . $where);
+    if (!headers_sent()) http_response_code(200);
+    $isAdmin = (($GLOBALS['role'] ?? '') === 'Admin');
+    echo '<div class="alert alert-danger mb-0">Payment history could not be loaded. Please try again.'
+        . ($isAdmin ? '<div class="small mt-2" style="font-family:monospace;white-space:pre-wrap">' . htmlspecialchars($msg . "\n" . $where, ENT_QUOTES, 'UTF-8') . '</div>' : '') . '</div>';
+};
+set_exception_handler(function (Throwable $e) use ($phFail) { $phFail(get_class($e) . ': ' . $e->getMessage(), basename($e->getFile()) . ':' . $e->getLine()); });
+register_shutdown_function(function () use ($phFail) {
+    $er = error_get_last();
+    if ($er && in_array($er['type'], [E_ERROR, E_PARSE, E_CORE_ERROR, E_COMPILE_ERROR], true)) $phFail($er['message'], basename($er['file']) . ':' . $er['line']);
+});
+
 $studentId = trim($_GET['student_id'] ?? '');
 $monthYear = $_GET['month_year'] ?? date('Y-m');
 
