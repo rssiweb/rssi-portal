@@ -226,8 +226,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && !in_array(($_POST['action'] ?? ''),
             $ok = pg_query_params($con, "INSERT INTO interview (documents, subject_knowledge, computer_knowledge, demo_class, written_test,
                     experience, remarks, interviewer_ids, interview_duration, declaration, submitted_by, ip_address,
                     interview_id, application_number, applicant_name, applicant_email)
-                SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16
-                WHERE NOT EXISTS (SELECT 1 FROM interview WHERE application_number = $14)",
+                SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14::text, $15, $16
+                WHERE NOT EXISTS (SELECT 1 FROM interview WHERE application_number::text = $14::text)",
                 array_merge($common, [$interviewId, $applicationNumber, (string)$applicant['applicant_name'], (string)$applicant['email']]));
             // Someone else may have submitted a moment ago
             if ($ok && pg_affected_rows($ok) === 0) $ok = false;
