@@ -1,5 +1,8 @@
 <?php
 // rssi-member/logout.php
+// Same session storage as the rest of the portal (util/session_store.php), so signing out really ends the login
+require_once __DIR__ . '/../../util/session_store.php';
+ss_install();
 
 // Step 1: Start rssi-member-session
 session_name('rssi-member-session');

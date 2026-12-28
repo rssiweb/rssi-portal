@@ -132,6 +132,9 @@ if (!function_exists('ag_blocked')) {
     function ag_log_login($con, string $email): void
     {
         @pg_query_params($con, "INSERT INTO userlog_member VALUES (DEFAULT, $1, $2, $3)", [$email, ag_ip() ?: ($_SERVER['REMOTE_ADDR'] ?? ''), date('Y-m-d H:i:s')]);
+        // once a day: drop logins older than 6 months, keeping each person's latest (util/userlog_cleanup.php)
+        require_once __DIR__ . '/userlog_cleanup.php';
+        ul_daily($con);
     }
 
     /** Finish a login: a new session id (so a session id known before login is useless), then log the person in. */

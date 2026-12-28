@@ -57,7 +57,7 @@ if (!function_exists('psv_key')) {
               FROM payslip_entry e
               LEFT JOIN rssimyaccount_members m ON m.associatenumber = e.employeeid
               LEFT JOIN payslip_component c ON c.payslip_entry_id = e.payslip_entry_id
-             WHERE e.payslip_entry_id = $1
+             WHERE LOWER(e.payslip_entry_id) = LOWER($1)   -- typed in capitals or not, the reference still matches
              GROUP BY e.payslip_entry_id, e.paymonth, e.payyear, e.payslip_issued_on, e.employeeid, m.fullname", [$ref]);
         return ($r && pg_num_rows($r)) ? pg_fetch_assoc($r) : null;
     }

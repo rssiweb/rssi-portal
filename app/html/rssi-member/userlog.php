@@ -11,6 +11,18 @@ if (!isLoggedIn("aid")) {
 }
 
 validation();
+require_once __DIR__ . "/../../util/userlog_cleanup.php";
+
+// Clean up now (Admin): logins older than 6 months go, each person's latest login stays
+$ulFlash = '';
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['act'] ?? '') === 'cleanup' && ($role ?? '') === 'Admin') {
+    $n = ul_cleanup($con);
+    $_SESSION['ul_flash'] = number_format($n) . ' old login' . ($n === 1 ? '' : 's') . ' deleted.';
+    header('Location: userlog.php');
+    exit;
+}
+if (!empty($_SESSION['ul_flash'])) { $ulFlash = $_SESSION['ul_flash']; unset($_SESSION['ul_flash']); }
+$ul = ul_stats($con);
 
 $result = pg_query($con, "SELECT * FROM userlog_member ORDER BY logintime DESC LIMIT 100");
 if (!$result) {
@@ -100,9 +112,20 @@ $resultArr = pg_fetch_all($result);
                     <div class="card">
 
                         <div class="card-body">
-                            <br>
-                            <div class="col" style="display: inline-block; width:99%; text-align:right">
-                                Record count:&nbsp;<?php echo sizeof($resultArr) ?>
+                            <?php if ($ulFlash): ?><div class="alert alert-success py-2 mt-3 mb-0"><?php echo htmlspecialchars($ulFlash); ?></div><?php endif; ?>
+                            <div class="d-flex flex-wrap align-items-center gap-3 mt-3 p-3 rounded" style="background:#f6f8fb">
+                                <div><div class="small text-muted">Logins kept</div><b><?php echo number_format($ul['total']); ?></b></div>
+                                <div><div class="small text-muted">Oldest</div><b><?php echo $ul['oldest'] ? date('d M Y', strtotime($ul['oldest'])) : '–'; ?></b></div>
+                                <div class="small text-muted" style="max-width:420px">Logins older than 6 months are deleted automatically once a day. Each person's latest login is always kept, so "last login" stays right.</div>
+                                <?php if (($role ?? '') === 'Admin' && $ul['old'] > 0): ?>
+                                    <form method="post" class="ms-auto" onsubmit="return confirm('Delete <?php echo number_format($ul['old']); ?> logins older than <?php echo date('d M Y', strtotime($ul['cutoff'])); ?>?\n\nEach person\'s latest login is kept.');">
+                                        <input type="hidden" name="act" value="cleanup">
+                                        <button class="btn btn-sm btn-outline-danger"><i class="bi bi-trash"></i> Clean up now (<?php echo number_format($ul['old']); ?>)</button>
+                                    </form>
+                                <?php endif; ?>
+                            </div>
+                            <div class="col mt-2" style="display: inline-block; width:99%; text-align:right">
+                                Showing the latest&nbsp;<?php echo sizeof($resultArr ?: []) ?>
                             </div>
                             <?php echo '
                     <div class="container">

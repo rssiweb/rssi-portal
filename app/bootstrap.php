@@ -26,6 +26,10 @@ if ($sessionName === 'rssi-member-session') {
     ini_set('session.use_only_cookies', '1');
     session_set_cookie_params(['lifetime' => 0, 'path' => '/', 'secure' => $httpsOn, 'httponly' => true, 'samesite' => 'Lax']);
 }
+// Logins last SS_LIFETIME (60 min) without a request and are kept in the database once migrations/app_sessions.sql has run,
+// so a deploy or restart doesn't sign everyone out (util/session_store.php)
+require_once __DIR__ . "/util/session_store.php";
+ss_install();
 session_start(); // Start the session after assigning the name
 date_default_timezone_set('Asia/Kolkata');
 

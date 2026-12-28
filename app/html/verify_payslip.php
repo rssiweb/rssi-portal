@@ -13,7 +13,7 @@ header('Referrer-Policy: no-referrer');
 $h = fn($v) => htmlspecialchars((string)$v, ENT_QUOTES, 'UTF-8');
 
 $token = trim((string)($_REQUEST['t'] ?? ''));
-$refIn = strtoupper(trim((string)($_REQUEST['ref'] ?? '')));
+$refIn = trim((string)($_REQUEST['ref'] ?? ''));   // references are lower case; the lookup ignores case
 $codeIn = strtoupper(preg_replace('/[^A-Za-z0-9]/', '', (string)($_REQUEST['code'] ?? '')));
 $state = 'form';      // form | ok | bad | limited
 $slip = null;
@@ -139,7 +139,7 @@ $month = $slip ? date('F', mktime(0, 0, 0, (int)$slip['paymonth'], 1)) . ' ' . $
                     <div class="small text-muted mb-3">Scan the QR code on the payslip, or type the reference and the verification code printed next to it.</div>
                     <div class="mb-2">
                         <label class="form-label small fw-semibold" for="ref">Payslip reference</label>
-                        <input class="form-control text-uppercase" id="ref" name="ref" placeholder="e.g. PS2611A1" required maxlength="40" value="<?php echo $h($refIn); ?>">
+                        <input class="form-control" id="ref" name="ref" autocapitalize="off" autocomplete="off" spellcheck="false" placeholder="e.g. 6a9bd73e6f6e5" required maxlength="40" value="<?php echo $h($refIn); ?>">
                     </div>
                     <div class="mb-3">
                         <label class="form-label small fw-semibold" for="code">Verification code</label>
