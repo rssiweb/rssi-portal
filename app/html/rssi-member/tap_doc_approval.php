@@ -28,13 +28,7 @@ $docLabels = [
     'aadhar_card' => 'Aadhaar card',
 ];
 // Documents each qualification must have (same rule as the technical interview page)
-$requiredByQualification = [
-    "11" => ["highschool"],
-    "12" => ["highschool", "intermediate"],
-    "Bachelor" => ["highschool", "intermediate", "graduation"],
-    "Master" => ["highschool", "intermediate", "graduation", "post_graduation"],
-    "Doctorate" => ["highschool", "intermediate", "graduation", "post_graduation"],
-];
+require_once __DIR__ . '/../../util/requirements_util.php';   // what is mandatory: Interview requirements
 
 $application_number = trim((string)($_GET['application_number'] ?? ''));
 $applicant = null;
@@ -62,7 +56,7 @@ if ($application_number === '') {
         LIMIT 50");
     $queue = $res ? (pg_fetch_all($res) ?: []) : [];
 } else {
-    $res = pg_query_params($con, "SELECT application_number, applicant_name, email, telephone, education_qualification, application_status
+    $res = pg_query_params($con, "SELECT application_number, applicant_name, email, telephone, education_qualification, association, application_status
                                   FROM signup WHERE application_number = $1", [$application_number]);
     $applicant = $res ? pg_fetch_assoc($res) : null;
 
@@ -91,12 +85,7 @@ if ($application_number === '') {
         $rank = fn($d) => $d['verification_status'] === 'Verified' ? 2 : ($d['verification_status'] === 'Rejected' ? 1 : 0);
         usort($docs, fn($a, $b) => [$rank($a), $a['label']] <=> [$rank($b), $b['label']]);
 
-        foreach ($requiredByQualification as $key => $files) {
-            if (stripos((string)$applicant['education_qualification'], (string)$key) !== false) {
-                $required = $files;
-                break;
-            }
-        }
+        $required = rq_applicant_docs($con, $applicant['education_qualification'] ?? '', $applicant['association'] ?? '');
     }
 }
 

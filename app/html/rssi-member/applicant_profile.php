@@ -18,6 +18,7 @@ date_default_timezone_set('Asia/Kolkata');
 require_once __DIR__ . "/../../util/interview_slots_util.php";
 require_once __DIR__ . "/../../util/interview_outcome.php";
 require_once __DIR__ . "/../../util/rtet_marks.php";
+require_once __DIR__ . "/../../util/applicant_docs.php";
 
 $h = fn($v) => htmlspecialchars((string)($v ?? ''), ENT_QUOTES, 'UTF-8');
 $fmt = fn($ts, $f = 'd M Y, g:i a') => ($ts && ($t = strtotime($ts))) ? date($f, $t) : '';
@@ -373,7 +374,11 @@ if ($a) {
     elseif ($tech) {
         // written test with its full marks and percentage, e.g. "Written 18 / 25 · 72%" (util/rtet_marks.php)
         $wt = rtet_fmt($tech['written_test'], rtet_max_for($con, $tech, (string)$application_number));
-        $stages[] = ['Technical interview', 'done', trim(($avg !== null ? "Average $avg/10" : 'Assessed') . ($wt !== null ? ' · Written ' . $wt : ''))];
+        if ($wt !== null) $wt .= rtet_source_note($tech);
+        // documents still not verified on Document verification (util/applicant_docs.php)
+        $gapCount = count(ad_status($con, (string)$application_number, (string)$a['education_qualification'], $a['association'] ?? null)['gaps']);
+        $stages[] = ['Technical interview', 'done', trim(($avg !== null ? "Average $avg/10" : 'Assessed') . ($wt !== null ? ' · Written ' . $wt : '')
+            . ($gapCount ? ' · ' . $gapCount . ' document' . ($gapCount === 1 ? '' : 's') . ' not verified' : ''))];
     }
     elseif ($st === 'No-Show' && !empty($a['tech_interview_schedule']) && empty($a['hr_interview_schedule'])) $stages[] = ['Technical interview', 'fail', 'No-show'];
     elseif ($st === 'Interview Not Completed' && empty($a['hr_interview_schedule'])) $stages[] = ['Technical interview', 'fail', 'Not completed'];

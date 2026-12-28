@@ -1014,6 +1014,15 @@ class MenuConfig
                 ]
             ],
 
+            // Interview requirements (util/requirements_util.php) – who sees it is set in the Access Panel
+            'interview_requirements' => [
+                'section' => 'Work',
+                'sidebar_id' => 'work',
+                'pages' => [
+                    'interview_requirements.php' => ['title' => 'Interview Requirements', 'show_in_menu' => true]
+                ]
+            ],
+
             // ============ LITTLE HAND ============
             'listingLink' => [
                 'section' => 'Little Hand',

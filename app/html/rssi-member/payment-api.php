@@ -590,14 +590,18 @@ if ($formtype == "fetch_rtet") {
               require_once __DIR__ . "/../../util/rtet_marks.php";
               $writtenMax = rtet_full_marks_by_exam($con, $userExamId);   // the attempt found above
               echo json_encode(['status' => 'success', 'writtenTest' => $score, 'writtenMax' => $writtenMax,
-                                'writtenPct' => $writtenMax ? round($score / $writtenMax * 100) : null]);
+                                'writtenPct' => $writtenMax ? round($score / $writtenMax * 100) : null,
+                                'analysisUrl' => rtet_analysis_url($con, $applicationNumber),
+                                'text' => (string)rtet_fmt($score, $writtenMax),
+                                // the Written test section of technical_interview.php, ready to show
+                                'html' => ($rtetSum = rtet_summary($con, $applicationNumber)) ? rtet_summary_html($rtetSum) : null]);
             } else {
               echo json_encode(['status' => 'error', 'message' => 'Score not found for the exam.']);
             }
           } elseif ($status === 'pending') {
-            echo json_encode(['status' => 'error', 'message' => 'Exam has not started yet.']);
+            echo json_encode(['status' => 'error', 'state' => 'pending', 'message' => 'Exam has not started yet.']);
           } elseif ($status === 'active') {
-            echo json_encode(['status' => 'error', 'message' => 'Exam is still in progress.']);
+            echo json_encode(['status' => 'error', 'state' => 'active', 'message' => 'Exam is still in progress.']);
           } else {
             echo json_encode(['status' => 'error', 'message' => 'Invalid exam status.']);
           }
@@ -605,7 +609,7 @@ if ($formtype == "fetch_rtet") {
           echo json_encode(['status' => 'error', 'message' => 'Session not found for the given application number.']);
         }
       } else {
-        echo json_encode(['status' => 'error', 'message' => 'No RTET session found for the given application number.']);
+        echo json_encode(['status' => 'error', 'state' => 'none', 'message' => 'No RTET session found for the given application number.']);
       }
     } else {
       echo json_encode(['status' => 'error', 'message' => 'Application number not found in the signup table.']);

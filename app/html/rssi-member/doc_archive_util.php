@@ -38,20 +38,12 @@ const DA_MANY = ['previous_employment_information', 'additional_certificate', 'a
 const DA_MAX_MB = 10;
 const DA_FILE_TYPES = ['application/pdf' => 'pdf', 'image/jpeg' => 'jpg', 'image/png' => 'png', 'image/webp' => 'webp'];
 
-/** The documents a person must give: ID, the signed offer letter, and marksheets up to their qualification. */
-function da_required(?string $eduq): array
+/** The documents a member must keep: set on Interview requirements (util/requirements_util.php) by qualification and type. */
+function da_required(?string $eduq, ?string $engagement = null): array
 {
-    $need = ['aadhar_card', 'pan_card', 'offer_letter'];
-    $q = (string)$eduq;
-    $levels = [
-        ['11', ['highschool']],
-        ['12', ['highschool', 'intermediate']],
-        ['Bachelor', ['highschool', 'intermediate', 'graduation']],
-        ['Master', ['highschool', 'intermediate', 'graduation', 'post_graduation']],
-        ['Doctorate', ['highschool', 'intermediate', 'graduation', 'post_graduation']],
-    ];
-    foreach ($levels as [$word, $docs]) if ($q !== '' && strpos($q, $word) !== false) $need = array_merge($need, $docs);
-    return array_values(array_unique($need));
+    global $con;
+    require_once __DIR__ . '/../../util/requirements_util.php';
+    return rq_member_docs($con, $eduq, $engagement);
 }
 
 /** The name shown for a document row: "Training or course certificate: First aid" etc. */

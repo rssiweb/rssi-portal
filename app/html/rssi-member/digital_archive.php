@@ -22,11 +22,11 @@ validation();
  */
 $h = fn($v) => htmlspecialchars((string)($v ?? ''), ENT_QUOTES, 'UTF-8');
 $uploadedfor = (string)($associatenumber ?? '');
-$m = pg_query_params($con, "SELECT fullname, eduq, applicationnumber, email FROM rssimyaccount_members WHERE associatenumber = $1", [$uploadedfor]);
+$m = pg_query_params($con, "SELECT fullname, eduq, engagement, applicationnumber, email FROM rssimyaccount_members WHERE associatenumber = $1", [$uploadedfor]);
 $member = $m ? (pg_fetch_assoc($m) ?: []) : [];
 $datafor = $member['fullname'] ?? '';
 $applicationnumber = (string)($member['applicationnumber'] ?? '');
-$required = da_required($member['eduq'] ?? '');
+$required = da_required($member['eduq'] ?? '', $member['engagement'] ?? '');
 
 /* ------------------------------------------------------------------ upload */
 if (($_POST['form-type'] ?? '') === 'archive') {

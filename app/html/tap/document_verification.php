@@ -28,7 +28,7 @@ if (!$a) {
 $uploadedfor = (string)$a['application_number'];
 const DV_TYPES = ['aadhar_card', 'pan_card', 'highschool', 'intermediate', 'graduation', 'post_graduation', 'previous_employment_information', 'additional_certificate', 'additional_doc'];
 const DV_SECTIONS = ['id' => 'Identity', 'edu' => 'Education', 'work' => 'Work experience', 'more' => 'Certificates and other documents'];
-$required = array_values(array_unique(array_merge(['aadhar_card'], tj_required_docs($a['education_qualification'] ?? null))));
+$required = tj_required_docs($a['education_qualification'] ?? null, $a['association'] ?? null);   // set on Interview requirements
 $noShow = !empty($a['tech_interview_schedule']) && $a['application_status'] === 'No-Show';
 $open = $a['identity_verification'] === 'Approved' && !$noShow;
 

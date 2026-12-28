@@ -6,6 +6,8 @@ include("../../util/email.php");
 include(__DIR__ . "/../image_functions.php");
 require_once __DIR__ . "/../../util/interview_outcome.php";
 require_once __DIR__ . "/../../util/rtet_marks.php";
+require_once __DIR__ . "/../../util/applicant_docs.php";
+require_once __DIR__ . "/../../util/requirements_util.php";
 
 if (!isLoggedIn("aid")) {
     $_SESSION["login_redirect"] = $_SERVER["PHP_SELF"];
@@ -27,12 +29,7 @@ $scoreFields = [
     'cultural_fit' => 'Cultural fit',
     'personality_bearing' => 'Personality / bearing',
 ];
-// Scores that must be filled in, by association type. Any other score may be left blank (saved as empty, not 0).
-$associationRequirements = [
-    'Intern' => [],
-    'Employee' => array_keys($scoreFields),
-    'Membership' => [],
-];
+// Scores that must be filled in are set on Interview requirements (util/requirements_util.php)
 $decisions = [
     'Recommended' => ['ok', 'bi-hand-thumbs-up', 'Recommended'],
     'Not Recommended' => ['rejected', 'bi-hand-thumbs-down', 'Not recommended'],
@@ -70,7 +67,8 @@ if ($applicant) {
 }
 
 $association = $applicant['association'] ?? null;
-$isRequired = fn($field) => $association && in_array($field, $associationRequirements[$association] ?? [], true);
+$mustScores = $association ? rq_required_scores($con, 'hr', $association) : [];
+$isRequired = fn($field) => in_array($field, $mustScores, true);
 $scheduled = $applicant && !empty($applicant['hr_interview_schedule']);
 // A decision of Recommended / Not recommended is final; On hold can still be changed
 $isLocked = $hr && ($hr['hr_interview_status'] ?? '') !== 'On Hold';   // same rule as before: only On hold stays editable
@@ -379,8 +377,11 @@ $avg = function ($row, $fields) {
         .ti-decide label.waiting:has(input:checked) { background: #fef7e0; border-color: #f6d777; color: #8a5a00; }
         .ti-tech { display: flex; flex-wrap: wrap; gap: 8px 18px; align-items: center; font-size: 14px; }
         .ti-tech b { color: #111827; }
-        .ti-tech .ti-an { margin-left: 6px; font-size: 13px; font-weight: 600; color: #1a73e8; text-decoration: none; white-space: nowrap; }
-        .ti-tech .ti-an:hover { text-decoration: underline; }
+        .ti-docwarn { margin-top: 10px; background: #fef7e0; color: #6b4a00; border-radius: 10px; padding: 8px 12px; font-size: 13.5px; }
+        .ti-docwarn a { color: #6b4a00; font-weight: 600; }
+        .ti-an { display: inline-flex; align-items: center; gap: 4px; margin-left: 6px; color: #1a73e8; font-size: 13px; font-weight: 500; text-decoration: none; white-space: nowrap; }
+        .ti-an:hover { text-decoration: underline; }
+        .ti-an .bi-box-arrow-up-right { font-size: 10px; }
         .ti-qs ol { padding-left: 20px; }
         .ti-qs li { margin-bottom: 10px; }
     </style>
@@ -473,13 +474,16 @@ $avg = function ($row, $fields) {
                             <div class="ti-tech">
                                 <span class="ti-sub">Technical interview:</span>
                                 <?php foreach ($techLabels as $col => $label): ?>
-                                    <span><?php echo $h($label); ?> <b><?php echo ($tech[$col] === null || $tech[$col] === '') ? '–' : ($col === 'written_test' ? $h(rtet_fmt($tech[$col], rtet_max_for($con, $tech, (string)$tech['application_number']))) : $h($tech[$col]) . '/10'); ?></b><?php if ($col === 'written_test' && $rtetUrl): ?> <a class="ti-an" href="<?php echo $h($rtetUrl); ?>" target="_blank" rel="noopener"><i class="bi bi-bar-chart"></i> View exam analysis</a><?php endif; ?></span>
+                                    <span><?php echo $h($label); ?> <b><?php echo ($tech[$col] === null || $tech[$col] === '') ? '–' : ($col === 'written_test' ? $h(rtet_fmt($tech[$col], rtet_max_for($con, $tech, (string)$tech['application_number'])) . rtet_source_note($tech)) : $h($tech[$col]) . '/10'); ?></b><?php if ($col === 'written_test' && $rtetUrl): ?> <a class="ti-an" href="<?php echo $h($rtetUrl); ?>" target="_blank" rel="noopener">View exam analysis <i class="bi bi-box-arrow-up-right"></i></a><?php endif; ?></span>
                                 <?php endforeach; ?>
                                 <?php if ($techAvg !== null): ?><span class="ti-chip blue">Average <?php echo $h($techAvg); ?>/10</span><?php endif; ?>
                             </div>
                             <?php if (!empty($tech['remarks'])): ?><div class="ti-sub mt-2"><i class="bi bi-chat-left-quote"></i> <?php echo $h($tech['remarks']); ?><?php echo $tech['submitted_by_name'] ? ' – ' . $h($tech['submitted_by_name']) : ''; ?></div><?php endif; ?>
                         <?php else: ?>
                             <span class="ti-sub"><i class="bi bi-info-circle"></i> No technical interview assessment yet.</span>
+                        <?php endif; ?>
+                        <?php $docGaps = ad_status($con, (string)$applicant['application_number'], (string)$applicant['education_qualification'], $applicant['association'] ?? null)['gaps']; if ($docGaps): ?>
+                            <div class="ti-docwarn"><i class="bi bi-exclamation-triangle"></i> Documents not verified: <?php echo $h(implode(', ', $docGaps)); ?>. <a href="tap_doc_approval.php?application_number=<?php echo urlencode($applicant['application_number']); ?>">Document verification</a></div>
                         <?php endif; ?>
                     </div>
                 </div>

@@ -38,7 +38,7 @@ if ($isAdmin && $focusDoc > 0) {
     if ($d) $userId = strtoupper($d[0]['uploaded_for']);
 }
 if ($isAdmin && $userId !== '') {
-    $p = $q("SELECT associatenumber, applicationnumber, fullname, eduq, filterstatus FROM rssimyaccount_members
+    $p = $q("SELECT associatenumber, applicationnumber, fullname, eduq, engagement, filterstatus FROM rssimyaccount_members
              WHERE UPPER(associatenumber) = $1 OR UPPER(applicationnumber) = $1 LIMIT 1", [$userId]);
     if ($p) { $person = $p[0]; $view = 'person'; }
 }
@@ -57,7 +57,7 @@ if ($isAdmin && $view === 'person') {
     $allRows = da_rows($con, $person['associatenumber'], $person['applicationnumber']);
     $groups = da_group($allRows);
     $flags = da_review_flags($allRows, (string)$person['associatenumber']);
-    $required = da_required($person['eduq'] ?? '');
+    $required = da_required($person['eduq'] ?? '', $person['engagement'] ?? '');
 }
 $who = function (array $r, ?array $p) use ($h) {   // who uploaded it
     $by = trim((string)($r['uploaded_by'] ?? ''));

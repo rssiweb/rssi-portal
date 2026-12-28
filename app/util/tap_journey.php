@@ -47,18 +47,12 @@ function tj_date($ts, string $fmt = 'd M Y'): string
 }
 
 /** Education documents this candidate is asked for (same rule as document_verification.php). */
-function tj_required_docs(?string $edu): array
+/** Documents an applicant must upload: set on Interview requirements (util/requirements_util.php) by qualification and type. */
+function tj_required_docs(?string $edu, ?string $type = null): array
 {
-    $map = [
-        "11" => ["highschool"],
-        "12" => ["highschool", "intermediate"],
-        "Bachelor" => ["highschool", "intermediate", "graduation"],
-        "Master" => ["highschool", "intermediate", "graduation", "post_graduation"],
-        "Doctorate" => ["highschool", "intermediate", "graduation", "post_graduation"],
-    ];
-    $need = [];
-    foreach ($map as $k => $f) if ($edu && strpos($edu, $k) !== false) $need = array_merge($need, $f);
-    return array_values(array_unique($need));
+    global $con;
+    require_once __DIR__ . '/requirements_util.php';
+    return rq_applicant_docs($con, $edu, $type);
 }
 
 const TJ_DOC_NAMES = [
@@ -75,7 +69,7 @@ const TJ_DOC_NAMES = [
 function tj_extras($con, array $a): array
 {
     $app = (string)$a['application_number'];
-    $x = ['docs' => [], 'docs_needed' => tj_required_docs($a['education_qualification'] ?? null), 'video' => null,
+    $x = ['docs' => [], 'docs_needed' => tj_required_docs($a['education_qualification'] ?? null, $a['association'] ?? null), 'video' => null,
           'exam' => null, 'prefs' => [], 'prefs_ready' => false, 'moved' => [], 'stopped' => [], 'cool_until' => null];
 
     // latest upload of each document
