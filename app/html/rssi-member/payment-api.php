@@ -586,7 +586,11 @@ if ($formtype == "fetch_rtet") {
             if ($scoreResult && pg_num_rows($scoreResult) > 0) {
               $scoreRow = pg_fetch_assoc($scoreResult);
               $score = floatval($scoreRow['score']);
-              echo json_encode(['status' => 'success', 'writtenTest' => $score]);
+              // full marks: one mark per question in this attempt (util/rtet_marks.php)
+              require_once __DIR__ . "/../../util/rtet_marks.php";
+              $writtenMax = rtet_full_marks_by_exam($con, $userExamId);   // the attempt found above
+              echo json_encode(['status' => 'success', 'writtenTest' => $score, 'writtenMax' => $writtenMax,
+                                'writtenPct' => $writtenMax ? round($score / $writtenMax * 100) : null]);
             } else {
               echo json_encode(['status' => 'error', 'message' => 'Score not found for the exam.']);
             }

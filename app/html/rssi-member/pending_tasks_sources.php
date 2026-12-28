@@ -78,6 +78,7 @@ function pt_sources()
                             l.timestamp AS created_at
                         FROM leavedb_leavedb l JOIN rssimyaccount_members m ON m.associatenumber = l.applicantid
                         WHERE COALESCE(l.status, 'Pending') IN ('Pending', 'Under review') AND m.filterstatus = 'Active'
+                          AND l.applicantid <> $1   -- nobody reviews their own leave (same rule as leave_approval.php)
                           AND ($2 = 1 OR m.supervisor = $1)",
             'open'  => fn($r) => ['url' => 'leave_approval.php', 'post' => ['leave_id' => $r['id'], 'enable_leave_id' => '1']],
         ],

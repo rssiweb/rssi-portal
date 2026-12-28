@@ -6,6 +6,7 @@ include("../../util/email.php");
 include(__DIR__ . "/../image_functions.php");
 require_once __DIR__ . "/../../util/interview_outcome.php";
 require_once __DIR__ . "/../../util/interview_slots_util.php";
+require_once __DIR__ . "/../../util/rtet_marks.php";
 
 if (!isLoggedIn("aid")) {
     $_SESSION["login_redirect"] = $_SERVER["PHP_SELF"];
@@ -194,6 +195,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && !in_array(($_POST['action'] ?? ''),
         $remarks = trim((string)($_POST['remarks'] ?? ''));
         $interviewerIds = implode(',', array_values(array_unique(array_filter(array_map('trim', explode(',', (string)($_POST['interviewer_ids'] ?? '')))))));
         $duration = $scoreOrNull('interview_duration');
+        // full marks of the written test (RTET: one mark per question) – needed with the marks to show "18 / 25 · 72%"
+        $wMaxRaw = trim((string)($_POST['writtenTestMax'] ?? ''));
+        $writtenMax = ($wMaxRaw === '' || !is_numeric($wMaxRaw)) ? null : (float)$wMaxRaw;
         $declaration = !empty($_POST['declaration']) ? 'true' : 'false';
 
         $missing = [];
@@ -202,6 +206,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && !in_array(($_POST['action'] ?? ''),
         }
         foreach (['subject_knowledge', 'computer_knowledge', 'demo_class'] as $col) {
             if ($values[$col] !== null && ($values[$col] < 1 || $values[$col] > 10)) $missing[] = 'scores between 1 and 10';
+        }
+        if ($values['written_test'] !== null) {
+            if ($writtenMax === null || $writtenMax <= 0) $missing[] = 'the full marks of the written test ("Out of")';
+            elseif ($values['written_test'] < 0 || $values['written_test'] > $writtenMax) $missing[] = 'written test marks between 0 and the full marks';
         }
         if ($documents === '') $missing[] = 'the documents you checked';
         if ($experience === '') $missing[] = 'experience and qualifications';
@@ -223,12 +231,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && !in_array(($_POST['action'] ?? ''),
 
             pg_query($con, "BEGIN");
             $interviewId = uniqid();
+            $withMax = rtet_has_max_col($con);   // migrations/interview_written_test_max.sql
             $ok = pg_query_params($con, "INSERT INTO interview (documents, subject_knowledge, computer_knowledge, demo_class, written_test,
                     experience, remarks, interviewer_ids, interview_duration, declaration, submitted_by, ip_address,
-                    interview_id, application_number, applicant_name, applicant_email)
-                SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14::text, $15, $16
+                    interview_id, application_number, applicant_name, applicant_email" . ($withMax ? ", written_test_max" : "") . ")
+                SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14::text, $15, $16" . ($withMax ? ", $17::numeric" : "") . "
                 WHERE NOT EXISTS (SELECT 1 FROM interview WHERE application_number::text = $14::text)",
-                array_merge($common, [$interviewId, $applicationNumber, (string)$applicant['applicant_name'], (string)$applicant['email']]));
+                array_merge($common, [$interviewId, $applicationNumber, (string)$applicant['applicant_name'], (string)$applicant['email']],
+                    $withMax ? [$values['written_test'] === null ? null : $writtenMax] : []));
             // Someone else may have submitted a moment ago
             if ($ok && pg_affected_rows($ok) === 0) $ok = false;
             $ok = $ok && pg_query_params($con, "UPDATE signup SET application_status = $1 WHERE application_number = $2",
@@ -346,7 +356,8 @@ $docState = function ($name) use ($uploadedFiles) {
         });
     </script>
     <style>
-        .ti { --line: #eceff4; --sub: #6b7280; --soft: #f6f8fb; --blue: #1a73e8; }
+        /* also on the popups, which sit outside .ti */
+        .ti, #tiRtetModal { --line: #eceff4; --sub: #6b7280; --soft: #f6f8fb; --blue: #1a73e8; }
         .ti-card { background: #fff; border-radius: 16px; box-shadow: 0 1px 2px rgba(15, 23, 42, .04), 0 6px 18px rgba(15, 23, 42, .05); padding: 18px 20px; margin-bottom: 18px; }
         .ti-top { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; }
         .ti-find { display: flex; gap: 8px; margin-left: auto; min-width: min(100%, 340px); }
@@ -354,6 +365,9 @@ $docState = function ($name) use ($uploadedFiles) {
         .ti-btn.soft { background: var(--soft); color: #374151; }
         .ti-btn.soft:hover { background: #eceff4; color: #111827; }
         .ti-btn.blue { background: var(--blue); color: #fff; }
+        .ti-btn.light { background: #eef4fe; color: #1a5fc9; border: 1px solid #d6e4fb; }
+        .ti-btn.light:hover { background: #e2ecfd; color: #174ea6; }
+        .ti-btn.light .bi-box-arrow-up-right { font-size: 11px; opacity: .7; }
         .ti-btn.big { padding: 10px 22px; font-size: 15px; border-radius: 11px; }
         .ti-btn:disabled { opacity: .55; }
         .ti-chip { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; font-weight: 600; border-radius: 20px; padding: 2px 10px; white-space: nowrap; }
@@ -394,7 +408,8 @@ $docState = function ($name) use ($uploadedFiles) {
         .ti-scale button.on { background: var(--blue); border-color: var(--blue); color: #fff; }
         .ti-scale .clear { width: auto; padding: 0 10px; font-size: 12px; color: var(--sub); }
         .ti-scale .val { font-size: 13px; color: var(--sub); margin-left: 6px; min-width: 90px; }
-        .ti-written { display: flex; gap: 8px; max-width: 340px; }
+        .ti-written { display: flex; gap: 8px; max-width: 520px; flex-wrap: wrap; }
+        .ti-written .form-control { max-width: 120px; }
         .ti-panel { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
         .ti-person { display: inline-flex; align-items: center; gap: 8px; background: var(--soft); border-radius: 22px; padding: 5px 6px 5px 12px; font-size: 14px; }
         .ti-person small { color: var(--sub); }
@@ -552,7 +567,8 @@ $docState = function ($name) use ($uploadedFiles) {
                             <?php foreach ($scoreFields as $field => [$label, $col]): ?>
                                 <div class="ti-stat"><div class="k"><?php echo $h($label); ?></div><div class="v"><?php echo $interview[$col] === null || $interview[$col] === '' ? '<small>Not assessed</small>' : $h($interview[$col]) . ' <small>/ 10</small>'; ?></div></div>
                             <?php endforeach; ?>
-                            <div class="ti-stat"><div class="k">Written test (RTET)</div><div class="v"><?php echo $interview['written_test'] === null || $interview['written_test'] === '' ? '<small>Not given</small>' : $h($interview['written_test']); ?></div></div>
+                            <?php $wt = rtet_fmt($interview['written_test'], rtet_max_for($con, $interview, $applicationNumber)); ?>
+                            <div class="ti-stat"><div class="k">Written test (RTET)</div><div class="v"><?php echo $wt === null ? '<small>Not given</small>' : $h($wt); ?></div></div>
                             <div class="ti-stat"><div class="k">Duration</div><div class="v"><?php echo $interview['interview_duration'] ? $h($interview['interview_duration']) . ' <small>min</small>' : '<small>–</small>'; ?></div></div>
                         </div>
                         <div class="ti-sec">
@@ -618,9 +634,12 @@ $docState = function ($name) use ($uploadedFiles) {
                             <div class="ti-score">
                                 <label for="writtenTest">Written test marks (RTET)<?php echo $isRequired('writtenTest') ? ' <span class="ti-req">*</span>' : ''; ?></label>
                                 <div class="ti-written">
-                                    <input type="number" class="form-control" name="writtenTest" id="writtenTest" placeholder="Marks" step="any" value="<?php echo $h($val('writtenTest', 'written_test')); ?>" <?php echo $isRequired('writtenTest') ? 'required' : ''; ?>>
+                                    <input type="number" class="form-control" name="writtenTest" id="writtenTest" placeholder="Marks" min="0" step="any" value="<?php echo $h($val('writtenTest', 'written_test')); ?>" <?php echo $isRequired('writtenTest') ? 'required' : ''; ?>>
+                                    <span class="ti-sub align-self-center">out of</span>
+                                    <input type="number" class="form-control" name="writtenTestMax" id="writtenTestMax" placeholder="Full marks" min="1" step="any" value="<?php echo $h($posted ? ($_POST['writtenTestMax'] ?? '') : (string)(rtet_full_marks($con, $applicationNumber) ?? '')); ?>">
                                     <button type="button" class="ti-btn soft" id="tiFetchRtet"><i class="bi bi-cloud-download"></i> Get from RTET</button>
                                 </div>
+                                <div class="ti-sub mt-1" id="writtenPct"></div>
                             </div>
                         </div>
 
@@ -691,6 +710,7 @@ $docState = function ($name) use ($uploadedFiles) {
                         </details>
                     </div>
                     <div class="modal-footer border-0">
+                        <a class="ti-btn light me-auto d-none" id="tiRtetAn" target="_blank" rel="noopener"><i class="bi bi-bar-chart-line"></i> Exam analysis <i class="bi bi-box-arrow-up-right"></i></a>
                         <button type="button" class="ti-btn soft" id="tiRtetRefresh"><i class="bi bi-arrow-clockwise"></i> Refresh</button>
                         <button type="button" class="ti-btn blue" data-bs-dismiss="modal">Close</button>
                     </div>
@@ -725,6 +745,8 @@ $docState = function ($name) use ($uploadedFiles) {
                 const rtetBtn = $('#tiRtet');
                 function loadRtet() {
                     const body = $('#tiRtetBody');
+                    const an = $('#tiRtetAn');
+                    an.classList.add('d-none');   // shown again once the exam is completed
                     body.innerHTML = '<span class="spinner-border spinner-border-sm"></span> Loading…';
                     fetch('get_exam_details.php?application_number=' + encodeURIComponent(app), { credentials: 'same-origin' })
                         .then(r => r.json())
@@ -734,7 +756,11 @@ $docState = function ($name) use ($uploadedFiles) {
                             body.innerHTML = `
                                 <div class="d-flex justify-content-between align-items-center"><div><div class="fw-semibold text-dark">${esc(d.examName)}</div><div>Session ${esc(d.sessionId)}</div></div><span class="ti-chip ${status[0]}">${status[1]}</span></div>
                                 <div class="mt-3">OTP</div><div class="ti-otp">${esc(d.otp)}</div>
-                                ${d.status === 'submitted' ? `<a class="ti-btn blue mt-3" target="_blank" rel="noopener" href="redirect_iexplore.php?path=exam_analysis&session_name=${encodeURIComponent(d.sessionId)}&auth_code=${encodeURIComponent(d.otp)}"><i class="bi bi-bar-chart"></i> View exam analysis</a>` : ''}`;
+`;
+                            if (d.status === 'submitted') {
+                                an.href = 'redirect_iexplore.php?path=exam_analysis&session_name=' + encodeURIComponent(d.sessionId) + '&auth_code=' + encodeURIComponent(d.otp);
+                                an.classList.remove('d-none');
+                            }
                         })
                         .catch(() => { body.textContent = 'Could not load the test details. Please try again.'; });
                 }
@@ -764,6 +790,15 @@ $docState = function ($name) use ($uploadedFiles) {
                     paint();
                 });
 
+                // ---- Written test: marks, full marks and percentage
+                function writtenPct() {
+                    const m = parseFloat($('#writtenTest').value), x = parseFloat($('#writtenTestMax').value);
+                    $('#writtenPct').textContent = (m >= 0 && x > 0) ? (m + ' / ' + x + ' · ' + Math.round(m / x * 100) + '%' + (m > x ? ' – more than the full marks?' : '')) : '';
+                }
+                $('#writtenTest').addEventListener('input', writtenPct);
+                $('#writtenTestMax').addEventListener('input', writtenPct);
+                writtenPct();
+
                 // ---- Written test from RTET
                 $('#tiFetchRtet').addEventListener('click', function() {
                     const btn = this;
@@ -771,7 +806,12 @@ $docState = function ($name) use ($uploadedFiles) {
                     btn.innerHTML = '<span class="spinner-border spinner-border-sm"></span> Getting';
                     post({ 'form-type': 'fetch_rtet', application_number: app })
                         .then(r => {
-                            if (r.status === 'success') { $('#writtenTest').value = parseFloat(r.writtenTest); toast('Written test marks filled in.'); }
+                            if (r.status === 'success') {
+                                $('#writtenTest').value = parseFloat(r.writtenTest);
+                                if (r.writtenMax) $('#writtenTestMax').value = parseFloat(r.writtenMax);
+                                writtenPct();
+                                toast('Written test marks filled in' + (r.writtenMax ? ' (out of ' + parseFloat(r.writtenMax) + ').' : '.'));
+                            }
                             else toast(r.message || 'No result found.');
                         })
                         .catch(() => toast('Could not reach the RTET results.'))
@@ -818,6 +858,11 @@ $docState = function ($name) use ($uploadedFiles) {
                     if (!form.querySelector('input[name="documents[]"]:checked')) problems.push('documents you checked');
                     form.querySelectorAll('.ti-scale[data-required="1"]').forEach(s => { if (!s.querySelector('input').value) problems.push(s.closest('.ti-score').querySelector('label').textContent.replace('*', '').trim().toLowerCase()); });
                     if ($('#writtenTest').required && $('#writtenTest').value === '') problems.push('written test marks');
+                    if ($('#writtenTest').value !== '') {
+                        const wm = parseFloat($('#writtenTest').value), wx = parseFloat($('#writtenTestMax').value);
+                        if (!(wx > 0)) problems.push('the full marks of the written test ("Out of")');
+                        else if (wm < 0 || wm > wx) problems.push('written test marks between 0 and the full marks');
+                    }
                     if (!$('#experience').value.trim()) problems.push('experience and qualifications');
                     if (!$('#remarks').value.trim()) problems.push('remarks');
                     if (!panel.length) problems.push('at least one interviewer');

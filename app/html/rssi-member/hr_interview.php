@@ -5,6 +5,7 @@ include("../../util/login_util.php");
 include("../../util/email.php");
 include(__DIR__ . "/../image_functions.php");
 require_once __DIR__ . "/../../util/interview_outcome.php";
+require_once __DIR__ . "/../../util/rtet_marks.php";
 
 if (!isLoggedIn("aid")) {
     $_SESSION["login_redirect"] = $_SERVER["PHP_SELF"];
@@ -378,6 +379,8 @@ $avg = function ($row, $fields) {
         .ti-decide label.waiting:has(input:checked) { background: #fef7e0; border-color: #f6d777; color: #8a5a00; }
         .ti-tech { display: flex; flex-wrap: wrap; gap: 8px 18px; align-items: center; font-size: 14px; }
         .ti-tech b { color: #111827; }
+        .ti-tech .ti-an { margin-left: 6px; font-size: 13px; font-weight: 600; color: #1a73e8; text-decoration: none; white-space: nowrap; }
+        .ti-tech .ti-an:hover { text-decoration: underline; }
         .ti-qs ol { padding-left: 20px; }
         .ti-qs li { margin-bottom: 10px; }
     </style>
@@ -466,11 +469,11 @@ $avg = function ($row, $fields) {
                         </div>
                     </div>
                     <div class="ti-sec">
-                        <?php if ($tech): $techAvg = $avg($tech, ['subject_knowledge', 'computer_knowledge', 'demo_class']); ?>
+                        <?php if ($tech): $techAvg = $avg($tech, ['subject_knowledge', 'computer_knowledge', 'demo_class']); $rtetUrl = rtet_analysis_url($con, (string)$tech['application_number']); ?>
                             <div class="ti-tech">
                                 <span class="ti-sub">Technical interview:</span>
                                 <?php foreach ($techLabels as $col => $label): ?>
-                                    <span><?php echo $h($label); ?> <b><?php echo ($tech[$col] === null || $tech[$col] === '') ? '–' : $h($tech[$col]) . ($col === 'written_test' ? '' : '/10'); ?></b></span>
+                                    <span><?php echo $h($label); ?> <b><?php echo ($tech[$col] === null || $tech[$col] === '') ? '–' : ($col === 'written_test' ? $h(rtet_fmt($tech[$col], rtet_max_for($con, $tech, (string)$tech['application_number']))) : $h($tech[$col]) . '/10'); ?></b><?php if ($col === 'written_test' && $rtetUrl): ?> <a class="ti-an" href="<?php echo $h($rtetUrl); ?>" target="_blank" rel="noopener"><i class="bi bi-bar-chart"></i> View exam analysis</a><?php endif; ?></span>
                                 <?php endforeach; ?>
                                 <?php if ($techAvg !== null): ?><span class="ti-chip blue">Average <?php echo $h($techAvg); ?>/10</span><?php endif; ?>
                             </div>

@@ -17,6 +17,7 @@ date_default_timezone_set('Asia/Kolkata');
 
 require_once __DIR__ . "/../../util/interview_slots_util.php";
 require_once __DIR__ . "/../../util/interview_outcome.php";
+require_once __DIR__ . "/../../util/rtet_marks.php";
 
 $h = fn($v) => htmlspecialchars((string)($v ?? ''), ENT_QUOTES, 'UTF-8');
 $fmt = fn($ts, $f = 'd M Y, g:i a') => ($ts && ($t = strtotime($ts))) ? date($f, $t) : '';
@@ -330,7 +331,7 @@ $can = $a ? ap_rules($a) : [];
 $tech = $hr = null;
 $interviewPrefs = [];
 if ($a) {
-    $res = pg_query_params($con, "SELECT subject_knowledge, computer_knowledge, demo_class, written_test, remarks FROM interview WHERE application_number = $1 LIMIT 1", [$application_number]);
+    $res = pg_query_params($con, "SELECT * FROM interview WHERE application_number = $1 LIMIT 1", [$application_number]);
     $tech = $res ? pg_fetch_assoc($res) : null;
     $res = @pg_query_params($con, "SELECT hr_interview_status, remarks FROM hr_interview WHERE application_number = $1 LIMIT 1", [$application_number]);
     $hr = $res ? pg_fetch_assoc($res) : null;
@@ -369,7 +370,11 @@ if ($a) {
         ['Identity', $ident === 'Approved' ? 'done' : ($ident === 'Rejected' ? 'fail' : ($photoCheck === 'Approved' ? 'now' : 'todo')), $ident ?: ($photoCheck === 'Approved' ? (empty($a['supporting_document']) ? 'Waiting for document' : 'To check') : '')],
     ];
     if (($a['skip_tech_interview'] ?? '') === 't') $stages[] = ['Technical interview', 'done', 'Skipped'];
-    elseif ($tech) $stages[] = ['Technical interview', 'done', $avg !== null ? "Average $avg/10" : 'Assessed'];
+    elseif ($tech) {
+        // written test with its full marks and percentage, e.g. "Written 18 / 25 · 72%" (util/rtet_marks.php)
+        $wt = rtet_fmt($tech['written_test'], rtet_max_for($con, $tech, (string)$application_number));
+        $stages[] = ['Technical interview', 'done', trim(($avg !== null ? "Average $avg/10" : 'Assessed') . ($wt !== null ? ' · Written ' . $wt : ''))];
+    }
     elseif ($st === 'No-Show' && !empty($a['tech_interview_schedule']) && empty($a['hr_interview_schedule'])) $stages[] = ['Technical interview', 'fail', 'No-show'];
     elseif ($st === 'Interview Not Completed' && empty($a['hr_interview_schedule'])) $stages[] = ['Technical interview', 'fail', 'Not completed'];
     elseif ($st === 'Technical Interview Incomplete') $stages[] = ['Technical interview', 'now', 'Incomplete · needs a date'];
