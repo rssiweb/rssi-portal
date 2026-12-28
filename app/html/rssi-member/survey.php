@@ -934,7 +934,21 @@ $grades = ['Nursery', 'LKG', 'UKG', 'Class 1', 'Class 2', 'Class 3', 'Class 4', 
 
                 summary();
             };
-            form.querySelectorAll('input[name=needJobAssistance], input[name=interestInAdmission]').forEach(el => el.addEventListener('change', peopleSync));
+            // Before "No" clears the people already entered, ask. Rows with nothing typed are cleared without asking.
+            const filledRows = box => [...box.querySelectorAll('.sv-person')].filter(p =>
+                [...p.querySelectorAll('[data-n]')].some(f => f.type !== 'checkbox' && f.type !== 'radio' && String(f.value || '').trim() !== '')).length;
+            form.querySelectorAll('input[name=needJobAssistance], input[name=interestInAdmission]').forEach(el => el.addEventListener('change', () => {
+                if (el.value === 'no') {
+                    const isJob = el.name === 'needJobAssistance';
+                    const n = filledRows(isJob ? jobBox : kidBox);
+                    const what = isJob ? (n === 1 ? 'job seeker' : 'job seekers') : (n === 1 ? 'child' : 'children');
+                    if (n && !confirm(`You have entered ${n} ${what}. Remove ${n === 1 ? 'this entry' : 'them'}?\n\nOK = remove · Cancel = keep`)) {
+                        form.querySelector(`input[name=${el.name}][value=yes]`).checked = true;
+                        return;
+                    }
+                }
+                peopleSync();
+            }));
             ['addJob', 'addKid'].forEach(id => $(id).addEventListener('click', peopleSync));
 
             /* ---------- side panel */
@@ -991,13 +1005,6 @@ $grades = ['Nursery', 'LKG', 'UKG', 'Class 1', 'Class 2', 'Class 3', 'Class 4', 
                 if (yn('needAssistance') === 'yes' && !document.querySelector('#serviceChips input:checked')) {
                     return fail($('serviceChips'), 'Choose at least one citizen service.');
                 }
-                if (yn('needAssistance') === 'yes' && yn('bookAppointment') === 'yes') {
-                    // Only validate appointment fields when appointment is actually booked
-                    const apptFields = ['gender', 'appointmentDate', 'appointmentTime'];
-                    for (const id of apptFields) {
-                        if (!$(id).value) return fail($(id), '');
-                    }
-                }
                 if (!form.checkValidity()) {
                     const bad = form.querySelector(':invalid');
                     fail(bad, '');
@@ -1019,4 +1026,4 @@ $grades = ['Nursery', 'LKG', 'UKG', 'Class 1', 'Class 2', 'Class 3', 'Class 4', 
     </script>
 </body>
 
-</html>
+</html>

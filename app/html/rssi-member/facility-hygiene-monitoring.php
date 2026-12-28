@@ -54,20 +54,26 @@ foreach (pg_fetch_all(pg_query($con, "SELECT h.id, h.name, COALESCE(h.location_i
     if ($w['active']) $sites[$w['loc']]['active']++;
 }
 
-// Which location this page shows: ?site= (remembered), else the user's own office, else the first with washrooms in use.
+// Which location this page shows.
+//   Admin: ?site= (remembered), else their own office, else the first location with washrooms in use.
+//   Everyone else (approvers too): always their deputed location (depb on their profile) – no switching.
+$myOffice = (int)@pg_fetch_result(pg_query_params($con, "SELECT NULLIF(regexp_replace(COALESCE(depb::text, ''), '\\D', '', 'g'), '')::int FROM rssimyaccount_members WHERE associatenumber = $1", [$user_id]), 0, 0);
 $site = null;
-if (isset($_GET['site']) && isset($sites[(int)$_GET['site']])) {
+if (!$isAdmin) {
+    $site = $myOffice ?: null;
+} elseif (isset($_GET['site']) && isset($sites[(int)$_GET['site']])) {
     $site = (int)$_GET['site'];
     setcookie('fhm_site', (string)$site, ['expires' => time() + 365 * 86400, 'path' => '/', 'samesite' => 'Lax']);
 } elseif (isset($_COOKIE['fhm_site']) && isset($sites[(int)$_COOKIE['fhm_site']])) {
     $site = (int)$_COOKIE['fhm_site'];
 } else {
-    $myOffice = (int)@pg_fetch_result(pg_query_params($con, "SELECT NULLIF(regexp_replace(COALESCE(depb::text, ''), '\\D', '', 'g'), '')::int FROM rssimyaccount_members WHERE associatenumber = $1", [$user_id]), 0, 0);
     if ($myOffice && !empty($sites[$myOffice]['active'])) $site = $myOffice;
     else foreach ($sites as $sid => $si) if ($si['active']) { $site = $sid; break; }
     if ($site === null && $sites) $site = array_key_first($sites);
 }
-$siteName = $site !== null ? $sites[$site]['name'] : '';
+$siteName = $site === null ? '' : ($sites[$site]['name'] ?? $officeName[$site] ?? '');
+$canSwitch = $isAdmin && count($sites) > 1;
+$multiSite = count($sites) > 1;
 $siteW = array_values(array_filter($W, fn($w) => $w['loc'] === $site && $w['active']));     // washrooms to record / count
 $siteAll = array_values(array_filter($W, fn($w) => $w['loc'] === $site));                   // incl. ones no longer in use (history)
 $pgArr = fn(array $ids) => '{' . implode(',', array_map('intval', $ids ?: [0])) . '}';
@@ -109,7 +115,7 @@ $levelFrom = ['level1' => 'SUBMITTED', 'level2' => 'LEVEL1_APPROVED', 'level3' =
 $levelName = ['level1' => 'Level 1 (Assistant Teacher)', 'level2' => 'Level 2 (Offline Manager)', 'level3' => 'Final (Admin)'];
 
 $back = function () {
-    $q = array_intersect_key($_GET, array_flip(['tab', 'academic_year', 'w', 'month', 'page', 'st', 'site']));
+    $q = array_intersect_key($_GET, array_flip(['tab', 'academic_year', 'w', 'month', 'page', 'st', 'site', 'cv', 'd', 'rf', 'rt']));
     if (isset($GLOBALS['backSite'])) $q['site'] = $GLOBALS['backSite'];
     header('Location: facility-hygiene-monitoring.php' . ($q ? '?' . http_build_query($q) : ''));
     exit;
@@ -148,7 +154,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['fhm_washroom'])) {
 
 // ---------- Save a cleaning record ----------
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['submit_cleaning'])) {
-    $locs = array_values(array_filter(array_unique(array_map('intval', (array)($_POST['washroom'] ?? []))), fn($i) => isset($W[$i]) && $W[$i]['active']));
+    $locs = array_values(array_filter(array_unique(array_map('intval', (array)($_POST['washroom'] ?? []))), fn($i) => isset($W[$i]) && $W[$i]['active'] && ($isAdmin || $W[$i]['loc'] === $site)));
     $date = preg_match('/^\d{4}-\d{2}-\d{2}$/', $_POST['cleaning_date'] ?? '') ? $_POST['cleaning_date'] : '';
     $cleaner = trim((string)($_POST['cleaner_id'] ?? ''));
     $c = isset($_POST['is_cleaned']); $s = isset($_POST['is_sanitized']); $r = isset($_POST['is_restocked']);
@@ -190,6 +196,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && (isset($_POST['approve_action']) ||
         $status = ($action === 'approve') ? 'APPROVED' : 'REJECTED';
         if ($comments === '') $comments = 'Approved';
         $done = 0;
+        if (!$isAdmin) {   // approvers act only on records of their own location
+            $ok = pg_fetch_all(pg_query_params($con, "SELECT id FROM washroom_cleaning WHERE id = ANY($1::int[]) AND washroom_id = ANY($2::int[])", [$pgArr($ids), $siteIdsArr])) ?: [];
+            $ids = array_map('intval', array_column($ok, 'id'));
+        }
         foreach ($ids as $id) if (hygieneApprove($con, $id, $approval_level, $status, $comments, $user_id)) $done++;
         $skipped = count($ids) - $done;
         if ($done > 0) $_SESSION['success_message'] = ($status === 'APPROVED' ? 'Approved' : 'Rejected') . " $done record" . ($done === 1 ? '' : 's') . '.' . ($skipped ? " $skipped skipped (already processed by someone else)." : '');
@@ -253,7 +263,7 @@ if ($fw) { $lp[] = $fw; $lw .= " AND wc.washroom_id = $" . count($lp); }
 $mineRows = $myLevel ? (pg_fetch_all(pg_query_params($con, "$sel WHERE $lw AND wc.current_status = '" . $levelFrom[$myLevel] . "' AND wc.{$myLevel}_approver IS NULL ORDER BY wc.cleaning_date, hw.sort_order", $lp)) ?: []) : [];
 $progRows = $tab === 'progress' ? (pg_fetch_all(pg_query_params($con, "$sel WHERE $lw AND wc.current_status IN ('SUBMITTED', 'LEVEL1_APPROVED', 'LEVEL2_APPROVED') ORDER BY wc.cleaning_date DESC, hw.sort_order", $lp)) ?: []) : [];
 $otherWaiting = [];
-if ($myLevel) foreach (pg_fetch_all(pg_query_params($con, "SELECT COALESCE(hw.location_id, 0) AS loc, COUNT(*) AS n FROM washroom_cleaning wc JOIN hygiene_washrooms hw ON hw.id = wc.washroom_id
+if ($myLevel && $isAdmin) foreach (pg_fetch_all(pg_query_params($con, "SELECT COALESCE(hw.location_id, 0) AS loc, COUNT(*) AS n FROM washroom_cleaning wc JOIN hygiene_washrooms hw ON hw.id = wc.washroom_id
         WHERE wc.cleaning_date BETWEEN $1 AND $2 AND wc.current_status = '" . $levelFrom[$myLevel] . "' AND wc.{$myLevel}_approver IS NULL GROUP BY 1", [$fyFrom, $fyTo])) ?: [] as $o) {
     if ((int)$o['loc'] !== $site) $otherWaiting[(int)$o['loc']] = (int)$o['n'];
 }
@@ -278,15 +288,12 @@ $todayDone = array_map('intval', array_column(pg_fetch_all(pg_query_params($con,
 $m1 = date('Y-m-01');
 $monthStats = pg_fetch_assoc(pg_query_params($con, "SELECT COUNT(*) FILTER (WHERE current_status <> 'REJECTED') AS n, COUNT(*) FILTER (WHERE COALESCE(issues_found, '') <> '') AS issues,
         COUNT(*) FILTER (WHERE current_status = 'REJECTED') AS rejected FROM washroom_cleaning WHERE cleaning_date BETWEEN $1 AND CURRENT_DATE AND washroom_id = ANY($2::int[])", [$m1, $siteIdsArr])) ?: [];
-// Working days so far this month (not Sunday, not a holiday here), counted per washroom from the day it came into use
-$hr = @pg_query_params($con, "SELECT DISTINCT holiday_date::text d FROM holidays h WHERE holiday_date BETWEEN $1 AND CURRENT_DATE AND " . sprintf($holWhere, '$2::text', '$2::text'), [$m1, $siteKey]);
-$holi = $hr ? array_column(pg_fetch_all($hr) ?: [], 'd') : [];
-$expected = 0;
-foreach ($siteW as $w) for ($t = strtotime(max($m1, $w['from'])); $t <= strtotime(date('Y-m-d')); $t += 86400) if (date('w', $t) !== '0' && !in_array(date('Y-m-d', $t), $holi, true)) $expected++;
-$covered = (int)pg_fetch_result(pg_query_params($con, "SELECT COUNT(DISTINCT (wc.cleaning_date, wc.washroom_id)) FROM washroom_cleaning wc JOIN hygiene_washrooms hw ON hw.id = wc.washroom_id AND wc.cleaning_date >= hw.active_from
-    WHERE wc.cleaning_date BETWEEN $1 AND CURRENT_DATE AND wc.current_status <> 'REJECTED' AND EXTRACT(DOW FROM wc.cleaning_date) <> 0 AND wc.washroom_id = ANY($2::int[])
-    AND NOT (wc.cleaning_date::text = ANY($3::text[]))", [$m1, $activeIdsArr, '{' . implode(',', $holi) . '}']), 0, 0);
-$coverPct = $expected ? min(100, round(100 * $covered / $expected)) : null;
+// This month: on how many days each washroom was cleaned (records not rejected), and the last day
+$mDays = [];
+foreach (pg_fetch_all(pg_query_params($con, "SELECT washroom_id, COUNT(DISTINCT cleaning_date) AS d, MAX(cleaning_date)::text AS last FROM washroom_cleaning
+        WHERE cleaning_date BETWEEN $1 AND CURRENT_DATE AND current_status <> 'REJECTED' AND washroom_id = ANY($2::int[]) GROUP BY 1", [$m1, $siteIdsArr])) ?: [] as $r) $mDays[(int)$r['washroom_id']] = $r;
+$mAny = (int)pg_fetch_result(pg_query_params($con, "SELECT COUNT(DISTINCT cleaning_date) FROM washroom_cleaning WHERE cleaning_date BETWEEN $1 AND CURRENT_DATE AND current_status <> 'REJECTED' AND washroom_id = ANY($2::int[])", [$m1, $siteIdsArr]), 0, 0);
+$mLast = $mDays ? max(array_column($mDays, 'last')) : null;
 
 $cleaners = [];
 foreach (pg_fetch_all(pg_query($con, "SELECT associatenumber, fullname FROM rssimyaccount_members WHERE position = 'Housekeeping Attendant' AND COALESCE(filterstatus, 'Active') = 'Active' ORDER BY fullname")) ?: [] as $c) $cleaners[$c['associatenumber']] = $c['fullname'];
@@ -297,7 +304,7 @@ $error_message = $_SESSION['error_message'] ?? null;
 unset($_SESSION['success_message'], $_SESSION['error_message']);
 $openManage = !empty($_SESSION['fhm_open_manage']);
 unset($_SESSION['fhm_open_manage']);
-$url = fn(array $o) => 'facility-hygiene-monitoring.php?' . http_build_query(array_filter(array_merge(['tab' => $tab, 'academic_year' => $fy === $academic_year ? '' : $fy, 'w' => $fw ?: '', 'site' => count($sites) > 1 ? $site : ''], $o), fn($v) => $v !== '' && $v !== null));
+$url = fn(array $o) => 'facility-hygiene-monitoring.php?' . http_build_query(array_filter(array_merge(['tab' => $tab, 'academic_year' => $fy === $academic_year ? '' : $fy, 'w' => $fw ?: '', 'site' => $canSwitch ? $site : ''], $o), fn($v) => $v !== '' && $v !== null));
 $stText = ['SUBMITTED' => ['Waiting · Level 1', 'wait'], 'LEVEL1_APPROVED' => ['Waiting · Level 2', 'wait'], 'LEVEL2_APPROVED' => ['Waiting · final', 'info'], 'FINAL_APPROVED' => ['Approved', 'ok'], 'REJECTED' => ['Rejected', 'bad']];
 ?>
 <!DOCTYPE html>
@@ -327,9 +334,7 @@ $stText = ['SUBMITTED' => ['Waiting · Level 1', 'wait'], 'LEVEL1_APPROVED' => [
     <style>
         .fh-top { display: flex; justify-content: space-between; align-items: flex-end; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }
         .fh-card { background: #fff; border: 1px solid var(--rm-line); border-radius: var(--rm-radius); }
-        .fh-grid { display: grid; grid-template-columns: 320px minmax(0, 1fr); gap: 14px; align-items: start; }
-        @media (max-width: 1100px) { .fh-grid { grid-template-columns: 1fr; } }
-        .fh-form { padding: 16px; position: sticky; top: 76px; }
+        .fh-form .modal-body { padding: 16px 18px; }
         .fh-form h6 { font-weight: 700; margin-bottom: 12px; }
         .fh-form .form-label { font-size: .78rem; font-weight: 600; margin-bottom: 4px; }
         .fh-pick { display: flex; flex-wrap: wrap; gap: 6px; }
@@ -359,40 +364,112 @@ $stText = ['SUBMITTED' => ['Waiting · Level 1', 'wait'], 'LEVEL1_APPROVED' => [
         .fh-bulk { position: sticky; bottom: 12px; z-index: 30; display: none; justify-content: space-between; align-items: center; gap: 10px; background: #1f2937; color: #fff; border-radius: 12px; padding: 10px 14px; margin: 12px 14px; box-shadow: 0 10px 30px rgba(15, 23, 42, .25); }
         .fh-bulk.on { display: flex; }
 
-        /* Calendar (Google style) */
-        .gc-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 12px 14px; }
-        .gc-bar .today { border: 1px solid #dadce0; background: #fff; border-radius: 8px; padding: 5px 14px; font-weight: 600; font-size: .86rem; }
-        .gc-bar .nav button { border: 0; background: none; width: 32px; height: 32px; border-radius: 50%; color: #3c4043; }
-        .gc-bar .nav button:hover { background: #f1f3f4; }
-        .gc-title { font-size: 1.2rem; font-weight: 500; color: #3c4043; min-width: 170px; }
-        .gc-seg { display: inline-flex; border: 1px solid #dadce0; border-radius: 8px; overflow: hidden; margin-left: auto; }
-        .gc-seg button { border: 0; background: #fff; padding: 5px 12px; font-size: .82rem; color: #3c4043; }
-        .gc-seg button + button { border-left: 1px solid #dadce0; }
-        .gc-seg button.on { background: #e8f0fe; color: #1967d2; font-weight: 600; }
-        .gc { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); border-top: 1px solid #e6e9ee; }
-        .gc .wd { font-size: .7rem; font-weight: 600; color: #70757a; text-align: center; padding: 6px 0; border-left: 1px solid #e6e9ee; text-transform: uppercase; }
-        .gc .wd:first-child, .gc .day:nth-child(7n+1) { border-left: 0; }
-        .gc .day { min-height: 118px; border-left: 1px solid #e6e9ee; border-bottom: 1px solid #e6e9ee; padding: 4px 4px 6px; cursor: pointer; position: relative; }
-        .gc .day:hover { background: #f8fafd; }
-        .gc .day.out { background: #fafbfc; }
-        .gc .day.out .num { color: #b0b5bb; }
-        .gc .day.sun { background: #fbfbfc; }
-        .gc .num { font-size: .76rem; font-weight: 600; color: #3c4043; width: 24px; height: 24px; border-radius: 50%; display: flex; align-items: center; justify-content: center; margin: 0 auto 3px; }
-        .gc .day.today .num { background: #1a73e8; color: #fff; }
-        .gc .hol { font-size: .66rem; color: #7c3aed; text-align: center; margin-bottom: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-        .gc .ev { display: flex; align-items: center; gap: 4px; font-size: .7rem; border-radius: 4px; padding: 1px 5px; margin-bottom: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-        .gc .ev.ok { background: #e3f4ea; color: #145c33; } .gc .ev.wait { background: #fff4d6; color: #7a5600; } .gc .ev.info { background: #e8f0fe; color: #1a4fb0; }
-        .gc .ev.bad { background: #fde8e8; color: #a61b1b; } .gc .ev.miss { background: transparent; color: #b42318; border: 1px dashed #f3b4b4; }
-        .gc .ev .bi { font-size: .7rem; }
-        .gc .ev.iss::after { content: '!'; margin-left: auto; font-weight: 800; color: #b45309; }
-        .gc-foot { display: flex; flex-wrap: wrap; gap: 14px; align-items: center; padding: 10px 14px; border-top: 1px solid var(--rm-line); font-size: .76rem; color: var(--rm-sub); }
-        .gc-foot span i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 4px; vertical-align: -1px; }
-        .gc-sum { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; padding: 0 14px 14px; }
-        .gc-sum div { border: 1px solid var(--rm-line); border-radius: 10px; padding: 8px 10px; font-size: .8rem; }
-        .gc-sum b { display: block; font-size: .86rem; color: var(--rm-ink, #1f2937); }
-        .gc-week .day { min-height: 260px; }
-        .gc-week .ev { white-space: normal; }
-        @media (max-width: 700px) { .gc .day { min-height: 76px; } .gc .ev span.t { display: none; } }
+        /* Calendar – same layout as interview_slots.php */
+        :root { --c-line: #e6e9ee; --c-sub: #6b7280; --c-blue: #1a73e8; }
+        .cal { display: grid; grid-template-columns: 250px minmax(0, 1fr); gap: 20px; padding: 18px; align-items: start; }
+        @media (max-width: 991px) { .cal { grid-template-columns: minmax(0, 1fr); } }
+        .cal-side { display: flex; flex-direction: column; gap: 14px; }
+        .cal-add { border-radius: 24px; padding: 10px 18px; font-weight: 600; box-shadow: 0 1px 3px rgba(60,64,67,.3); background: #fff; border: 0; display: inline-flex; align-items: center; gap: 8px; color: #3c4043; width: fit-content; }
+        .cal-add:hover { box-shadow: 0 2px 6px rgba(60,64,67,.35); background: #f8fafd; }
+        .cal-add i { color: var(--c-blue); font-size: 22px; line-height: 1; }
+        .mini-top { display: flex; align-items: center; justify-content: space-between; font-weight: 600; font-size: 14px; padding: 0 4px 6px; }
+        .mini-top button, .cal-nav button { border: 0; background: none; width: 30px; height: 30px; border-radius: 50%; color: #3c4043; }
+        .mini-top button:hover, .cal-nav button:hover { background: #f1f3f4; }
+        .mini { display: grid; grid-template-columns: repeat(7, 1fr); text-align: center; row-gap: 2px; }
+        .mini .dh { font-size: 11px; color: var(--c-sub); padding: 2px 0; }
+        .mini button { border: 0; background: none; height: 30px; width: 30px; margin: 0 auto; border-radius: 50%; font-size: 12px; color: #3c4043; position: relative; padding: 0; }
+        .mini button.out { color: #b0b5bd; }
+        .mini button:hover { background: #f1f3f4; }
+        .mini button.inrange { background: #e8f0fe; border-radius: 0; width: 100%; }
+        .mini button.today { color: #fff; background: var(--c-blue); border-radius: 50%; width: 30px; }
+        .mini button.sel { box-shadow: inset 0 0 0 2px var(--c-blue); }
+        .mini button .d { position: absolute; bottom: 2px; left: 50%; transform: translateX(-50%); width: 4px; height: 4px; border-radius: 50%; background: #1e8e3e; }
+        .mini button.hol .d { background: #d93025; }
+        .side-box { border-top: 1px solid var(--c-line); padding-top: 12px; font-size: 13px; }
+        .side-box h6 { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--c-sub); margin-bottom: 8px; }
+        .stat { display: flex; justify-content: space-between; gap: 8px; padding: 3px 0; }
+        .stat b { font-weight: 600; white-space: nowrap; }
+        .stat-sub { font-size: 11.5px; color: var(--c-sub); margin: -2px 0 4px; }
+        .lg { display: flex; align-items: center; gap: 8px; padding: 3px 0; color: #3c4043; }
+        .lg i { width: 12px; height: 12px; border-radius: 3px; display: inline-block; }
+        .st-ok { background: #e6f4ea; border-left: 3px solid #1e8e3e; } .st-wait { background: #fef7e0; border-left: 3px solid #f9ab00; }
+        .st-info { background: #e8f0fe; border-left: 3px solid #1a73e8; } .st-bad { background: #fce8e6; border-left: 3px solid #d93025; }
+        .iss-mark { color: #b45309; width: 12px; text-align: center; }
+        .cal-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 10px; }
+        .cal-bar .today { border: 1px solid #dadce0; background: #fff; border-radius: 6px; padding: 5px 14px; font-weight: 500; color: #3c4043; }
+        .cal-bar .today:hover { background: #f8f9fa; }
+        .cal-nav { display: flex; }
+        .cal-title { font-size: 20px; font-weight: 500; color: #3c4043; margin: 0 6px 0 2px; white-space: nowrap; }
+        .seg { margin-left: auto; display: inline-flex; border: 1px solid #dadce0; border-radius: 6px; overflow: hidden; }
+        .seg button { border: 0; background: #fff; padding: 5px 14px; font-size: 14px; color: #3c4043; }
+        .seg button + button { border-left: 1px solid #dadce0; }
+        .seg button.on { background: #e8f0fe; color: #1967d2; font-weight: 600; }
+        .range { display: none; align-items: center; gap: 6px; font-size: 13px; }
+        .range.on { display: inline-flex; }
+        .range input { border: 1px solid #dadce0; border-radius: 6px; padding: 4px 8px; font-size: 13px; }
+        .cal-main { background: #fff; border: 1px solid var(--c-line); border-radius: 12px; overflow: hidden; position: relative; min-height: 420px; }
+        .cal-loading { position: absolute; top: 0; left: 0; right: 0; height: 3px; background: linear-gradient(90deg, transparent, var(--c-blue), transparent); background-size: 200% 100%; animation: ld 1s linear infinite; display: none; }
+        .cal-main.busy .cal-loading { display: block; }
+        @keyframes ld { from { background-position: 200% 0; } to { background-position: -200% 0; } }
+        .hol-chip { font-size: 11px; border-radius: 4px; padding: 1px 6px; background: #fce8e6; color: #a50e0e; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: left; }
+        /* status colours for a record */
+        .k-ok { --bg: #e6f4ea; --bd: #1e8e3e; --fg: #0d652d; } .k-wait { --bg: #fef7e0; --bd: #f9ab00; --fg: #7a5600; }
+        .k-info { --bg: #e8f0fe; --bd: #1a73e8; --fg: #174ea6; } .k-bad { --bg: #fce8e6; --bd: #d93025; --fg: #a50e0e; }
+        /* day / week columns */
+        .tg-head { display: grid; border-bottom: 1px solid var(--c-line); }
+        .tg-dh { text-align: center; padding: 8px 4px 6px; border-left: 1px solid var(--c-line); cursor: pointer; }
+        .tg-dh:first-child { border-left: 0; }
+        .tg-dh .w { font-size: 11px; color: var(--c-sub); text-transform: uppercase; letter-spacing: .05em; }
+        .tg-dh .n { font-size: 22px; width: 40px; height: 40px; line-height: 40px; border-radius: 50%; margin: 2px auto 0; color: #3c4043; }
+        .tg-dh:hover .n { background: #f1f3f4; }
+        .tg-dh.today .w { color: var(--c-blue); }
+        .tg-dh.today .n { background: var(--c-blue); color: #fff; }
+        .tg-hol { padding: 2px 4px 4px; display: flex; flex-direction: column; gap: 2px; border-left: 1px solid var(--c-line); }
+        .tg-hol:first-child { border-left: 0; }
+        .wk { display: grid; min-height: 380px; }
+        .wk-col { border-left: 1px solid var(--c-line); padding: 6px 4px; display: flex; flex-direction: column; gap: 4px; cursor: cell; min-width: 0; }
+        .wk-col:first-child { border-left: 0; }
+        .wk-col.future { background: #fafbfc; cursor: default; }
+        .wk-col.holiday { background: #fff7f6; }
+        .ev { border-radius: 6px; padding: 4px 6px; font-size: 11.5px; line-height: 1.3; cursor: pointer; background: var(--bg); border-left: 3px solid var(--bd); color: var(--fg); position: relative; transition: transform .08s, box-shadow .08s; }
+        .ev:hover { box-shadow: 0 1px 4px rgba(0,0,0,.18); transform: translateY(-1px); }
+        .ev .t { font-weight: 600; }
+        .ev .b { opacity: .85; overflow: hidden; text-overflow: ellipsis; }
+        .ev .iss { position: absolute; top: 3px; right: 6px; font-weight: 800; color: #b45309; }
+        .day-list { padding: 14px 16px; }
+        .day-list .dm-rec { cursor: default; }
+        /* month */
+        .mg-head, .mg { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); }
+        .mg-head div { text-align: center; font-size: 11px; color: var(--c-sub); text-transform: uppercase; padding: 6px 0; border-bottom: 1px solid var(--c-line); }
+        .mg-cell { min-height: 110px; border-right: 1px solid var(--c-line); border-bottom: 1px solid var(--c-line); padding: 4px; cursor: pointer; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+        .mg-cell:nth-child(7n) { border-right: 0; }
+        .mg-cell:hover { background: #f8fafd; }
+        .mg-cell.out { background: #fafbfc; }
+        .mg-cell.out .dn { color: #b0b5bd; }
+        .mg-cell .dn { font-size: 12px; font-weight: 500; text-align: center; width: 24px; height: 24px; line-height: 24px; border-radius: 50%; margin: 0 auto 2px; }
+        .mg-cell.today .dn { background: var(--c-blue); color: #fff; }
+        .mg-ev { font-size: 11px; border-radius: 4px; padding: 1px 5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: #3c4043; }
+        .mg-ev::before { content: ''; display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--bd); margin-right: 4px; vertical-align: 0; }
+        .mg-ev:hover { background: #f1f3f4; }
+        .mg-ev .iss { color: #b45309; font-weight: 800; margin-left: 3px; }
+        .mg-more { font-size: 11px; font-weight: 600; color: #3c4043; padding: 1px 5px; border-radius: 4px; }
+        .mg-more:hover { background: #f1f3f4; }
+        /* date range (schedule) */
+        .sc-day { display: grid; grid-template-columns: 110px minmax(0, 1fr); gap: 12px; padding: 10px 16px; border-bottom: 1px solid var(--c-line); }
+        .sc-day:last-child { border-bottom: 0; }
+        .sc-date { cursor: pointer; }
+        .sc-date .n { font-size: 22px; font-weight: 500; color: #3c4043; line-height: 1; }
+        .sc-date .w { font-size: 11px; color: var(--c-sub); text-transform: uppercase; }
+        .sc-date.today .n { color: var(--c-blue); }
+        .sc-list { display: flex; flex-direction: column; gap: 2px; }
+        .sc-ev { display: flex; align-items: center; gap: 10px; padding: 5px 8px; border-radius: 6px; cursor: pointer; font-size: 13.5px; }
+        .sc-ev:hover { background: #f1f3f4; }
+        .sc-ev .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--bd); flex: 0 0 auto; }
+        .sc-ev .tm { width: 170px; flex: 0 0 auto; color: #3c4043; font-weight: 600; }
+        .sc-ev .br { color: var(--c-sub); flex: 1; min-width: 0; }
+        .sc-ev .pk { font-size: 12px; color: var(--fg); font-weight: 600; white-space: nowrap; }
+        .cal-empty { text-align: center; color: var(--c-sub); padding: 60px 20px; }
+        .cal-empty i { font-size: 36px; display: block; margin-bottom: 6px; color: #c4c8ce; }
         .fh-site { display: flex; align-items: center; gap: 6px; color: var(--rm-sub); }
         .fh-site .form-select { width: auto; max-width: 320px; }
         .mw-loc { font-weight: 700; font-size: .88rem; margin: 12px 0 6px; }
@@ -420,7 +497,7 @@ $stText = ['SUBMITTED' => ['Waiting · Level 1', 'wait'], 'LEVEL1_APPROVED' => [
                 <?php echo generateDynamicBreadcrumb(); ?>
             </div>
             <div class="d-flex gap-2 align-items-center flex-wrap">
-                <?php if (count($sites) > 1): ?>
+                <?php if ($canSwitch): ?>
                     <form method="get" class="fh-site"><i class="bi bi-geo-alt"></i>
                         <input type="hidden" name="tab" value="<?= $h($tab) ?>">
                         <select name="site" class="form-select form-select-sm" onchange="this.form.submit()" aria-label="Location">
@@ -430,6 +507,7 @@ $stText = ['SUBMITTED' => ['Waiting · Level 1', 'wait'], 'LEVEL1_APPROVED' => [
                 <?php elseif ($siteName): ?>
                     <span class="fh-sub"><i class="bi bi-geo-alt"></i> <?= $h($siteName) ?></span>
                 <?php endif; ?>
+                <?php if ($siteW): ?><button type="button" class="btn btn-primary btn-sm js-rec"><i class="bi bi-plus-lg"></i> Record a cleaning</button><?php endif; ?>
                 <?php if ($isAdmin): ?><button type="button" class="btn btn-light btn-sm" data-bs-toggle="modal" data-bs-target="#manageModal"><i class="bi bi-gear"></i> Washrooms</button><?php endif; ?>
                 <button type="button" class="btn btn-light btn-sm" data-bs-toggle="modal" data-bs-target="#helpModal"><i class="bi bi-question-circle"></i> How it works</button>
             </div>
@@ -444,7 +522,7 @@ $stText = ['SUBMITTED' => ['Waiting · Level 1', 'wait'], 'LEVEL1_APPROVED' => [
                 </div>
             <?php endif; ?>
             <?php if (!$siteW): ?>
-                <div class="fh-card rm-empty py-5 mb-3"><i class="bi bi-door-closed"></i>No washrooms are set up<?= $siteName ? ' for ' . $h($siteName) : '' ?> yet.
+                <div class="fh-card rm-empty py-5 mb-3"><i class="bi bi-door-closed"></i><?= $isAdmin ? 'No washrooms are set up' . ($siteName ? ' for ' . $h($siteName) : '') . ' yet.' : ($site === null ? 'Your deputed location is not set on your profile, so there is nothing to record here.' : 'No washrooms are set up for your location' . ($siteName ? ' (' . $h($siteName) . ')' : '') . ' yet.') ?>
                     <?php if ($isAdmin): ?><div class="mt-2"><button type="button" class="btn btn-primary btn-sm" data-bs-toggle="modal" data-bs-target="#manageModal"><i class="bi bi-plus-lg"></i> Add a washroom</button></div><?php else: ?><div class="fh-sub mt-1">Please ask Admin to add them.</div><?php endif; ?>
                 </div>
             <?php endif; ?>
@@ -457,8 +535,13 @@ $stText = ['SUBMITTED' => ['Waiting · Level 1', 'wait'], 'LEVEL1_APPROVED' => [
                 </div>
                 <div class="rm-stat"><i class="bi bi-calendar2-check"></i>
                     <div class="k">This month</div>
-                    <div class="v"><?= $coverPct === null ? '–' : $coverPct . '%' ?></div>
-                    <div class="n"><?= $covered ?> of <?= $expected ?> washroom-days recorded (Sundays and holidays left out)</div>
+                    <div class="v"><?= $mAny ?> <small class="text-muted fw-normal" style="font-size:.9rem">day<?= $mAny === 1 ? '' : 's' ?> cleaned</small></div>
+                    <?php if (!$mAny): ?>
+                        <div class="n">No cleaning recorded yet this month</div>
+                    <?php else: ?>
+                        <div class="n"><?= implode(' · ', array_map(fn($w) => $h($short($w['name'])) . ' ' . (int)($mDays[$w['id']]['d'] ?? 0) . ' day' . ((int)($mDays[$w['id']]['d'] ?? 0) === 1 ? '' : 's'), array_values(array_filter($siteAll, fn($w) => $w['active'] || isset($mDays[$w['id']]))))) ?></div>
+                        <div class="n">Last cleaned: <?= $h(date('D, d M', strtotime($mLast))) ?></div>
+                    <?php endif; ?>
                 </div>
                 <?php if ($myLevel): ?>
                     <a class="rm-stat text-decoration-none" href="<?= $h($url(['tab' => 'mine'])) ?>"><i class="bi bi-person-check"></i>
@@ -480,45 +563,7 @@ $stText = ['SUBMITTED' => ['Waiting · Level 1', 'wait'], 'LEVEL1_APPROVED' => [
                 </div>
             </div>
 
-            <div class="fh-grid">
-                <form method="post" class="fh-card fh-form" id="cleaningForm" autocomplete="off">
-                    <input type="hidden" name="submit_cleaning" value="1">
-                    <h6><i class="bi bi-plus-circle text-primary"></i> Record a cleaning</h6>
-                    <label class="form-label mb-0">Washroom(s) *</label>
-                    <div class="fh-sub mb-2" id="wrHint"></div>
-                    <div class="fh-pick mb-3">
-                        <?php foreach ($siteW as $w): ?>
-                            <input type="checkbox" class="btn-check" name="washroom[]" id="wr<?= $w['id'] ?>" value="<?= $w['id'] ?>" <?= in_array($w['id'], $todayDone, true) ? '' : 'checked' ?>>
-                            <label class="btn btn-outline-primary btn-sm" for="wr<?= $w['id'] ?>"><?= $h($short($w['name'])) ?></label>
-                        <?php endforeach; ?>
-                        <?php if (!$siteW): ?><span class="fh-sub">No washrooms set up here yet.</span><?php endif; ?>
-                    </div>
-                    <div class="mb-3">
-                        <label class="form-label" for="cleaning_date">Date *</label>
-                        <input type="date" class="form-control form-control-sm" id="cleaning_date" name="cleaning_date" value="<?= date('Y-m-d') ?>" max="<?= date('Y-m-d') ?>" required>
-                    </div>
-                    <div class="mb-3">
-                        <label class="form-label" for="cleaner_id">Cleaned by *</label>
-                        <select class="form-select form-select-sm" id="cleaner_id" name="cleaner_id" required>
-                            <option value="">Choose</option>
-                            <?php foreach ($cleaners as $id => $name): ?><option value="<?= $h($id) ?>" <?= (count($cleaners) === 1 || $id === $lastCleaner) ? 'selected' : '' ?>><?= $h($name) ?></option><?php endforeach; ?>
-                        </select>
-                    </div>
-                    <label class="form-label">What was done? *</label>
-                    <div class="fh-pick mb-3">
-                        <input type="checkbox" class="btn-check" name="is_cleaned" id="is_cleaned" checked><label class="btn btn-outline-success btn-sm" for="is_cleaned"><i class="bi bi-stars"></i> Cleaned</label>
-                        <input type="checkbox" class="btn-check" name="is_sanitized" id="is_sanitized"><label class="btn btn-outline-success btn-sm" for="is_sanitized"><i class="bi bi-shield-plus"></i> Sanitized</label>
-                        <input type="checkbox" class="btn-check" name="is_restocked" id="is_restocked"><label class="btn btn-outline-success btn-sm" for="is_restocked"><i class="bi bi-box2"></i> Restocked</label>
-                    </div>
-                    <div class="mb-3">
-                        <label class="form-label" for="issues_found">Anything wrong? <span class="fh-sub">(optional)</span></label>
-                        <textarea class="form-control form-control-sm" id="issues_found" name="issues_found" rows="2" placeholder="e.g. tap leaking, soap finished"></textarea>
-                    </div>
-                    <label class="form-check mb-3 fh-sub"><input type="checkbox" class="form-check-input" name="allow_second" value="1"> Record again even if this washroom is already recorded that day</label>
-                    <button type="submit" class="btn btn-primary w-100" id="saveBtn"><i class="bi bi-check2"></i> Save</button>
-                </form>
-
-                <div class="fh-card">
+            <div class="fh-card">
                     <div class="fh-tabs">
                         <?php if ($myLevel): ?><a class="fh-tab <?= $tab === 'mine' ? 'on' : '' ?>" href="<?= $h($url(['tab' => 'mine', 'page' => '', 'st' => ''])) ?>"><i class="bi bi-person-check"></i> Waiting for me<span class="n"><?= count($mineRows) ?></span></a><?php endif; ?>
                         <a class="fh-tab <?= $tab === 'calendar' ? 'on' : '' ?>" href="<?= $h($url(['tab' => 'calendar'])) ?>"><i class="bi bi-calendar3"></i> Calendar</a>
@@ -527,22 +572,46 @@ $stText = ['SUBMITTED' => ['Waiting · Level 1', 'wait'], 'LEVEL1_APPROVED' => [
                     </div>
 
                     <?php if ($tab === 'calendar'): ?>
-                        <div class="gc-bar">
-                            <button type="button" class="today" id="gcToday">Today</button>
-                            <span class="nav"><button type="button" id="gcPrev" aria-label="Previous"><i class="bi bi-chevron-left"></i></button><button type="button" id="gcNext" aria-label="Next"><i class="bi bi-chevron-right"></i></button></span>
-                            <span class="gc-title" id="gcTitle"></span>
-                            <select class="form-select form-select-sm" id="gcLoc" style="width:auto">
-                                <option value="">All washrooms</option>
-                                <?php foreach ($siteAll as $w): ?><option value="<?= $w['id'] ?>"><?= $h($short($w['name'])) ?><?= $w['active'] ? '' : ' (not in use)' ?></option><?php endforeach; ?>
-                            </select>
-                            <span class="gc-seg"><button type="button" data-v="month" class="on">Month</button><button type="button" data-v="week">Week</button></span>
-                        </div>
-                        <div id="gc"></div>
-                        <div class="gc-sum" id="gcSum"></div>
-                        <div class="gc-foot">
-                            <span><i style="background:#cdebd8"></i>Approved</span><span><i style="background:#ffe7a8"></i>Waiting for approval</span><span><i style="background:#f8c9c9"></i>Rejected</span>
-                            <span><i style="border:1px dashed #f3b4b4"></i>Not recorded (working day)</span><span><b style="color:#b45309">!</b> issue noted</span>
-                            <span class="ms-auto">Click a day to see details or add a record</span>
+                        <div class="cal">
+                            <aside class="cal-side">
+                                <?php if ($siteW): ?><button type="button" class="cal-add js-rec"><i class="bi bi-plus-lg"></i> Record a cleaning</button><?php endif; ?>
+                                <div>
+                                    <div class="mini-top"><button type="button" id="miniPrev" aria-label="Previous month"><i class="bi bi-chevron-left"></i></button><span id="miniTitle"></span><button type="button" id="miniNext" aria-label="Next month"><i class="bi bi-chevron-right"></i></button></div>
+                                    <div class="mini" id="mini"></div>
+                                </div>
+                                <div class="side-box">
+                                    <h6>Washroom</h6>
+                                    <select class="form-select form-select-sm" id="gcLoc">
+                                        <option value="">All washrooms</option>
+                                        <?php foreach ($siteAll as $w): ?><option value="<?= $w['id'] ?>"><?= $h($short($w['name'])) ?><?= $w['active'] ? '' : ' (not in use)' ?></option><?php endforeach; ?>
+                                    </select>
+                                </div>
+                                <div class="side-box"><h6 id="sumTitle">This month</h6><div id="gcSum"></div></div>
+                                <div class="side-box">
+                                    <h6>Legend</h6>
+                                    <div class="lg"><i class="st-ok"></i> Approved</div>
+                                    <div class="lg"><i class="st-wait"></i> Waiting for approval</div>
+                                    <div class="lg"><i class="st-info"></i> Waiting for final approval</div>
+                                    <div class="lg"><i class="st-bad"></i> Rejected</div>
+                                    <div class="lg"><b class="iss-mark">!</b> Issue noted</div>
+                                    <div class="small text-muted mt-1">Click a record for details. Click an empty day to record a cleaning for it.</div>
+                                </div>
+                            </aside>
+                            <div>
+                                <div class="cal-bar">
+                                    <button type="button" class="today" id="todayBtn">Today</button>
+                                    <div class="cal-nav"><button type="button" id="prevBtn" aria-label="Previous"><i class="bi bi-chevron-left"></i></button><button type="button" id="nextBtn" aria-label="Next"><i class="bi bi-chevron-right"></i></button></div>
+                                    <div class="cal-title" id="title"></div>
+                                    <div class="range" id="rangeBox"><input type="date" id="rFrom" aria-label="From"> <span>to</span> <input type="date" id="rTo" aria-label="To"></div>
+                                    <div class="seg" role="group">
+                                        <button type="button" data-view="day">Day</button>
+                                        <button type="button" data-view="week">Week</button>
+                                        <button type="button" data-view="month">Month</button>
+                                        <button type="button" data-view="range">Date range</button>
+                                    </div>
+                                </div>
+                                <div class="cal-main" id="calMain"><div class="cal-loading"></div><div id="view"></div></div>
+                            </div>
                         </div>
                     <?php else:
                         $list = $tab === 'mine' ? $mineRows : ($tab === 'progress' ? $progRows : $doneRows);
@@ -550,7 +619,7 @@ $stText = ['SUBMITTED' => ['Waiting · Level 1', 'wait'], 'LEVEL1_APPROVED' => [
                         <form method="get" class="fh-bar">
                             <input type="hidden" name="tab" value="<?= $h($tab) ?>">
                             <select name="academic_year" class="form-select form-select-sm" onchange="this.form.submit()"><?php foreach ($years as $y): ?><option <?= $fy === $y ? 'selected' : '' ?>><?= $y ?></option><?php endforeach; ?></select>
-                            <?php if (count($sites) > 1): ?><input type="hidden" name="site" value="<?= (int)$site ?>"><?php endif; ?>
+                            <?php if ($canSwitch): ?><input type="hidden" name="site" value="<?= (int)$site ?>"><?php endif; ?>
                             <select name="w" class="form-select form-select-sm" onchange="this.form.submit()"><option value="">All washrooms</option><?php foreach ($siteAll as $w): ?><option value="<?= $w['id'] ?>" <?= $fw === $w['id'] ? 'selected' : '' ?>><?= $h($short($w['name'])) ?><?= $w['active'] ? '' : ' (not in use)' ?></option><?php endforeach; ?></select>
                             <?php if ($tab === 'done'): ?>
                                 <select name="st" class="form-select form-select-sm" onchange="this.form.submit()"><option value="">Approved & rejected</option><option value="FINAL_APPROVED" <?= $dst === 'FINAL_APPROVED' ? 'selected' : '' ?>>Approved</option><option value="REJECTED" <?= $dst === 'REJECTED' ? 'selected' : '' ?>>Rejected</option></select>
@@ -599,10 +668,55 @@ $stText = ['SUBMITTED' => ['Waiting · Level 1', 'wait'], 'LEVEL1_APPROVED' => [
                             <?php endif; ?>
                         <?php endif; ?>
                     <?php endif; ?>
-                </div>
             </div>
         </section>
     </main>
+
+    <!-- Record a cleaning -->
+    <div class="modal fade" id="recModal" tabindex="-1" aria-hidden="true">
+        <div class="modal-dialog modal-dialog-centered">
+            <div class="modal-content">
+                <form method="post" id="cleaningForm" autocomplete="off" class="fh-form">
+                    <input type="hidden" name="submit_cleaning" value="1">
+                    <div class="modal-header"><h5 class="modal-title"><i class="bi bi-plus-circle text-primary"></i> Record a cleaning<?= $multiSite && $siteName ? ' <small class="fh-sub fw-normal">· ' . $h($siteName) . '</small>' : '' ?></h5><button type="button" class="btn-close" data-bs-dismiss="modal"></button></div>
+                    <div class="modal-body">
+                            <label class="form-label mb-0">Washroom(s) *</label>
+                            <div class="fh-sub mb-2" id="wrHint"></div>
+                            <div class="fh-pick mb-3">
+                                <?php foreach ($siteW as $w): ?>
+                                    <input type="checkbox" class="btn-check" name="washroom[]" id="wr<?= $w['id'] ?>" value="<?= $w['id'] ?>" <?= in_array($w['id'], $todayDone, true) ? '' : 'checked' ?>>
+                                    <label class="btn btn-outline-primary btn-sm" for="wr<?= $w['id'] ?>"><?= $h($short($w['name'])) ?></label>
+                                <?php endforeach; ?>
+                                <?php if (!$siteW): ?><span class="fh-sub">No washrooms set up here yet.</span><?php endif; ?>
+                            </div>
+                            <div class="mb-3">
+                                <label class="form-label" for="cleaning_date">Date *</label>
+                                <input type="date" class="form-control form-control-sm" id="cleaning_date" name="cleaning_date" value="<?= date('Y-m-d') ?>" max="<?= date('Y-m-d') ?>" required>
+                            </div>
+                            <div class="mb-3">
+                                <label class="form-label" for="cleaner_id">Cleaned by *</label>
+                                <select class="form-select form-select-sm" id="cleaner_id" name="cleaner_id" required>
+                                    <option value="">Choose</option>
+                                    <?php foreach ($cleaners as $id => $name): ?><option value="<?= $h($id) ?>" <?= (count($cleaners) === 1 || $id === $lastCleaner) ? 'selected' : '' ?>><?= $h($name) ?></option><?php endforeach; ?>
+                                </select>
+                            </div>
+                            <label class="form-label">What was done? *</label>
+                            <div class="fh-pick mb-3">
+                                <input type="checkbox" class="btn-check" name="is_cleaned" id="is_cleaned" checked><label class="btn btn-outline-success btn-sm" for="is_cleaned"><i class="bi bi-stars"></i> Cleaned</label>
+                                <input type="checkbox" class="btn-check" name="is_sanitized" id="is_sanitized"><label class="btn btn-outline-success btn-sm" for="is_sanitized"><i class="bi bi-shield-plus"></i> Sanitized</label>
+                                <input type="checkbox" class="btn-check" name="is_restocked" id="is_restocked"><label class="btn btn-outline-success btn-sm" for="is_restocked"><i class="bi bi-box2"></i> Restocked</label>
+                            </div>
+                            <div class="mb-3">
+                                <label class="form-label" for="issues_found">Anything wrong? <span class="fh-sub">(optional)</span></label>
+                                <textarea class="form-control form-control-sm" id="issues_found" name="issues_found" rows="2" placeholder="e.g. tap leaking, soap finished"></textarea>
+                            </div>
+                            <label class="form-check mb-3 fh-sub"><input type="checkbox" class="form-check-input" name="allow_second" value="1"> Record again even if this washroom is already recorded that day</label>
+                    </div>
+                    <div class="modal-footer"><button type="button" class="btn btn-light" data-bs-dismiss="modal">Cancel</button><button type="submit" class="btn btn-primary" id="saveBtn"><i class="bi bi-check2"></i> Save</button></div>
+                </form>
+            </div>
+        </div>
+    </div>
 
     <!-- Approve / reject -->
     <div class="modal fade" id="actModal" tabindex="-1" aria-hidden="true">
@@ -690,13 +804,13 @@ $stText = ['SUBMITTED' => ['Waiting · Level 1', 'wait'], 'LEVEL1_APPROVED' => [
                 <div class="modal-header"><h5 class="modal-title">How it works</h5><button type="button" class="btn-close" data-bs-dismiss="modal"></button></div>
                 <div class="modal-body" style="font-size:.9rem">
                     <ol class="ps-3 mb-3">
-                        <li class="mb-2"><b>Record</b> each cleaning on the left: pick the washroom(s), who cleaned, and what was done. One record is made per washroom.</li>
+                        <li class="mb-2"><b>Record</b> each cleaning with <b>Record a cleaning</b>: pick the washroom(s), who cleaned, and what was done. One record is made per washroom.</li>
                         <li class="mb-2"><b>Level 1</b> – an Assistant Teacher checks it and approves.</li>
                         <li class="mb-2"><b>Level 2</b> – the Offline Manager approves.</li>
                         <li class="mb-2"><b>Final</b> – Admin approves. A rejection at any level stops the record; it needs a comment.</li>
                     </ol>
-                    <p class="fh-sub">The page shows one location at a time<?= count($sites) > 1 ? ' – switch at the top; your choice is remembered' : '' ?>. Admin adds or changes washrooms with the <b>Washrooms</b> button.</p>
-                    <div class="fh-sub">The calendar shows every day at a glance: green approved, yellow waiting, red rejected, and a dashed red box for a working day with no record. Sundays and holidays are not counted as missed.</div>
+                    <p class="fh-sub"><?= $isAdmin ? 'The page shows one location at a time' . ($canSwitch ? ' – switch at the top; your choice is remembered' : '') . '.' : 'You see and record the washrooms of your deputed location' . ($siteName ? ' (' . $h($siteName) . ')' : '') . '.' ?> Admin adds or changes washrooms with the <b>Washrooms</b> button.</p>
+                    <div class="fh-sub">The calendar shows what was recorded on each day: green approved, yellow waiting, blue waiting for final approval, red rejected. Switch between Day, Week, Month or any date range.</div>
                 </div>
             </div>
         </div>
@@ -772,13 +886,29 @@ $stText = ['SUBMITTED' => ['Waiting · Level 1', 'wait'], 'LEVEL1_APPROVED' => [
                     const d = JSON.parse(tr.dataset.d);
                     const one = e.target.closest('.js-one');
                     if (one) return act([d.id], one.dataset.a, `${esc(d.short)} · ${esc(d.date_label)} · cleaned by ${esc(d.cleaner)}`);
-                    if (e.target.closest('.js-view')) return showDay(d.date, [d]);
+                    if (e.target.closest('.js-view')) return showDay(d.date, [d], null, false);
                 });
                 document.querySelectorAll('.js-bulk').forEach(b => b.addEventListener('click', () => {
                     const on = picks().filter(p => p.checked).map(p => +p.value);
                     if (on.length) act(on, b.dataset.a, on.length + ' records selected');
                 }));
             }
+
+            // ---------- Record a cleaning (pop-up) ----------
+            const recModalEl = document.getElementById('recModal');
+            const recModal = recModalEl ? new bootstrap.Modal(recModalEl) : null;
+            const TODAY = <?= json_encode(date('Y-m-d')) ?>;
+            const TODAY_DONE = <?= json_encode(array_values($todayDone)) ?>;
+            function openRecord(date, ids) {
+                if (!recModal) return;
+                form.cleaning_date.value = date || TODAY;
+                const pick = ids || LOCS.filter(l => !TODAY_DONE.includes(l));
+                form.querySelectorAll('[name="washroom[]"]').forEach(c => c.checked = pick.includes(+c.value));
+                wrHint();
+                dayModal.hide();
+                recModal.show();
+            }
+            document.querySelectorAll('.js-rec').forEach(b => b.addEventListener('click', () => openRecord(TODAY)));
 
             // ---------- Day / record details ----------
             const recHtml = r => `<div class="dm-rec"><div class="d-flex justify-content-between gap-2 flex-wrap"><div><b>${esc(r.short)}</b> <span class="fh-sub">cleaned by ${esc(r.cleaner)} · entered by ${esc(r.by)}</span></div>${pill(r.status)}</div>
@@ -788,109 +918,208 @@ $stText = ['SUBMITTED' => ['Waiting · Level 1', 'wait'], 'LEVEL1_APPROVED' => [
                 ${LEVEL && canAct(r) ? `<div class="d-flex justify-content-end gap-2 mt-2"><button class="btn btn-sm btn-outline-danger" data-act="reject" data-id="${r.id}">Reject</button><button class="btn btn-sm btn-success" data-act="approve" data-id="${r.id}"><i class="bi bi-check-lg"></i> Approve</button></div>` : ''}</div>`;
             const FROM = { level1: 'SUBMITTED', level2: 'LEVEL1_APPROVED', level3: 'LEVEL2_APPROVED' };
             const canAct = r => r.status === FROM[LEVEL] && !r.steps[{ level1: 0, level2: 1, level3: 2 }[LEVEL]].by;
-            function showDay(date, recs, holiday) {
+            // washrooms in use on that day that have no (non-rejected) record yet
+            const missingOn = (date, recs) => LOCS.filter(l => date >= FROM_DAY[l] && !recs.some(r => r.wid === l && r.status !== 'REJECTED'));
+            // fromCalendar: only then is "Record for this day" offered (today or earlier, and something still to record)
+            function showDay(date, recs, holiday, fromCalendar) {
                 const d = new Date(date + 'T00:00:00');
                 document.getElementById('dayTitle').textContent = d.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
-                const missing = LOCS.filter(l => date >= FROM_DAY[l] && !recs.some(r => r.wid === l && r.status !== 'REJECTED'));
+                const missing = missingOn(date, recs);
                 let html = holiday ? `<div class="alert alert-light py-2"><i class="bi bi-calendar-heart"></i> ${esc(holiday)}</div>` : '';
-                html += recs.length ? recs.map(recHtml).join('') : '<div class="rm-empty py-4"><i class="bi bi-calendar-x"></i>Nothing recorded on this day.</div>';
-                const future = date > '<?= date('Y-m-d') ?>';
-                if (missing.length && !future && d.getDay() !== 0) html += `<div class="fh-sub">Not recorded: ${missing.map(m => esc(SHORT(m))).join(', ')}</div>`;
+                html += recs.length ? recs.map(recHtml).join('') : '<div class="rm-empty py-4"><i class="bi bi-calendar"></i>Nothing recorded on this day.</div>';
                 document.getElementById('dayBody').innerHTML = html;
-                document.getElementById('dayFoot').innerHTML = future ? '<button class="btn btn-light" data-bs-dismiss="modal">Close</button>' : `<button class="btn btn-light" data-bs-dismiss="modal">Close</button><button class="btn btn-primary" id="addForDay"><i class="bi bi-plus-lg"></i> Record for this day</button>`;
+                const canAdd = fromCalendar && recModal && date <= TODAY && missing.length;
+                document.getElementById('dayFoot').innerHTML = '<button class="btn btn-light" data-bs-dismiss="modal">Close</button>' + (canAdd ? '<button class="btn btn-primary" id="addForDay"><i class="bi bi-plus-lg"></i> Record for this day</button>' : '');
                 document.getElementById('dayBody').querySelectorAll('[data-act]').forEach(b => b.onclick = () => { const r = recs.find(x => x.id === +b.dataset.id); act([r.id], b.dataset.act, `${esc(r.short)} · ${esc(r.date_label)} · cleaned by ${esc(r.cleaner)}`); });
                 const add = document.getElementById('addForDay');
-                if (add) add.onclick = () => {
-                    form.cleaning_date.value = date;
-                    form.querySelectorAll('[name="washroom[]"]').forEach(c => c.checked = missing.includes(+c.value));
-                    wrHint();
-                    dayModal.hide(); form.scrollIntoView({ behavior: 'smooth' }); form.cleaning_date.focus();
-                };
+                if (add) add.onclick = () => openRecord(date, missing);
                 dayModal.show();
             }
 
-            // ---------- Calendar ----------
-            const gc = document.getElementById('gc');
-            if (!gc) return;
+            // ---------- Calendar (same layout as interview_slots.php) ----------
+            const view = document.getElementById('view');
+            if (!view) return;
+            const $ = id => document.getElementById(id);
             const WD = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-            const iso = d => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
-            const st = { cur: new Date(), view: 'month', loc: '', data: {}, hol: {}, today: '' };
-            try { const p = new URLSearchParams(location.search); if (p.get('month')) st.cur = new Date(p.get('month') + '-01T00:00:00'); if (p.get('cv') === 'week') st.view = 'week'; } catch (e) {}
+            const pad = n => String(n).padStart(2, '0');
+            const iso = d => d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
+            const parse = k => new Date(k + 'T00:00:00');
+            const addDays = (d, n) => { const x = new Date(d); x.setDate(x.getDate() + n); return x; };
+            const weekStart = d => addDays(new Date(d.getFullYear(), d.getMonth(), d.getDate()), -d.getDay());
+            const kind = s => ({ FINAL_APPROVED: 'k-ok', REJECTED: 'k-bad', LEVEL2_APPROVED: 'k-info' }[s] || 'k-wait');
+            const tasks = r => [r.c && 'Cleaned', r.s && 'Sanitized', r.r && 'Restocked'].filter(Boolean).join(' · ');
+            const tip = r => `${SHORT(r.loc)} – ${(STAT[r.status] || [r.status])[0]}${tasks(r) ? ' – ' + tasks(r) : ''}${r.issue ? ' – ' + r.issue : ''}`;
+
+            const st = { view: 'month', cur: new Date(), from: null, to: null, loc: '', data: {}, hol: {}, mini: null };
+            try {
+                const p = new URLSearchParams(location.search);
+                if (['day', 'week', 'month', 'range'].includes(p.get('cv'))) st.view = p.get('cv');
+                if (/^\d{4}-\d{2}-\d{2}$/.test(p.get('d') || '')) st.cur = parse(p.get('d'));
+                else if (/^\d{4}-\d{2}$/.test(p.get('month') || '')) st.cur = parse(p.get('month') + '-01');
+                if (/^\d{4}-\d{2}-\d{2}$/.test(p.get('rf') || '') && /^\d{4}-\d{2}-\d{2}$/.test(p.get('rt') || '')) { st.from = parse(p.get('rf')); st.to = parse(p.get('rt')); }
+            } catch (e) {}
+            if (!st.from) { st.from = new Date(st.cur.getFullYear(), st.cur.getMonth(), 1); st.to = parse(TODAY) < addDays(st.from, 31) && parse(TODAY) >= st.from ? parse(TODAY) : new Date(st.cur.getFullYear(), st.cur.getMonth() + 1, 0); }
+            st.mini = new Date(st.cur.getFullYear(), st.cur.getMonth(), 1);
+
+            // data: one request per month (each also carries a week either side)
             const cache = {};
-            const tone = s => ({ FINAL_APPROVED: 'ok', REJECTED: 'bad', LEVEL2_APPROVED: 'info' }[s] || 'wait');
-            function load(ym) {
-                if (cache[ym]) return Promise.resolve(cache[ym]);
-                return fetch('facility-hygiene-monitoring.php?ajax=month&ym=' + ym + (SITE !== null ? '&site=' + SITE : '')).then(r => r.json()).then(d => (cache[ym] = d));
+            const load = ym => cache[ym] ? Promise.resolve(cache[ym]) : fetch('facility-hygiene-monitoring.php?ajax=month&ym=' + ym + (SITE !== null ? '&site=' + SITE : '')).then(r => r.json()).then(d => (cache[ym] = d));
+            const monthsBetween = (a, b) => { const out = []; let x = new Date(a.getFullYear(), a.getMonth(), 1); while (x <= b) { out.push(iso(x).slice(0, 7)); x = new Date(x.getFullYear(), x.getMonth() + 1, 1); } return out; };
+            function span() {
+                if (st.view === 'day') return [st.cur, st.cur];
+                if (st.view === 'week') { const s = weekStart(st.cur); return [s, addDays(s, 6)]; }
+                if (st.view === 'range') return [st.from, st.to];
+                const f = new Date(st.cur.getFullYear(), st.cur.getMonth(), 1), s = addDays(f, -f.getDay());
+                const last = new Date(st.cur.getFullYear(), st.cur.getMonth() + 1, 0);
+                return [s, addDays(s, Math.ceil((f.getDay() + last.getDate()) / 7) * 7 - 1)];
             }
-            function calSync() {
-                const ym = iso(st.cur).slice(0, 7);
-                const need = [ym];
-                if (st.view === 'week') { const s = weekStart(st.cur), e = new Date(s); e.setDate(e.getDate() + 6); need.push(iso(s).slice(0, 7), iso(e).slice(0, 7)); }
-                gc.innerHTML = '<div class="text-center py-5"><span class="spinner-border text-primary"></span></div>';
-                Promise.all([...new Set(need)].map(load)).then(all => {
-                    st.data = {}; st.hol = {};
-                    all.forEach(d => { st.today = d.today; d.records.forEach(r => (st.data[r.date] = st.data[r.date] || []).some(x => x.id === r.id) || st.data[r.date].push(r)); d.holidays.forEach(h => st.hol[h.d] = h.n || 'Holiday'); });
+            const recsOn = k => (st.data[k] || []).filter(r => !st.loc || r.wid === st.loc);
+            function refresh() {
+                const [a, b] = span();
+                const need = new Set([...monthsBetween(a, b), iso(st.mini).slice(0, 7)]);
+                $('calMain').classList.add('busy');
+                Promise.all([...need].map(load)).then(all => {
+                    all.forEach(d => {
+                        d.records.forEach(r => { const l = (st.data[r.date] = st.data[r.date] || []); if (!l.some(x => x.id === r.id)) l.push(r); });
+                        d.holidays.forEach(h => st.hol[h.d] = h.n || 'Holiday');
+                    });
+                    $('calMain').classList.remove('busy');
                     draw();
-                    const u = new URL(location.href); u.searchParams.set('tab', 'calendar'); u.searchParams.set('month', ym); if (st.view === 'week') u.searchParams.set('cv', 'week'); else u.searchParams.delete('cv'); history.replaceState(null, '', u);
-                }).catch(() => gc.innerHTML = '<div class="rm-empty py-5"><i class="bi bi-wifi-off"></i>Could not load the calendar.</div>');
+                    const u = new URL(location.href);
+                    u.searchParams.set('tab', 'calendar'); u.searchParams.set('cv', st.view); u.searchParams.set('d', iso(st.cur)); u.searchParams.delete('month');
+                    if (st.view === 'range') { u.searchParams.set('rf', iso(st.from)); u.searchParams.set('rt', iso(st.to)); } else { u.searchParams.delete('rf'); u.searchParams.delete('rt'); }
+                    history.replaceState(null, '', u);
+                }).catch(() => { $('calMain').classList.remove('busy'); view.innerHTML = '<div class="cal-empty"><i class="bi bi-wifi-off"></i>Could not load the calendar.</div>'; });
             }
-            const weekStart = d => { const x = new Date(d.getFullYear(), d.getMonth(), d.getDate()); x.setDate(x.getDate() - x.getDay()); return x; };
-            function dayCell(d, inMonth) {
-                const k = iso(d), recs = (st.data[k] || []).filter(r => !st.loc || r.wid === st.loc), hol = st.hol[k];
-                const locs = st.loc ? [st.loc] : LOCS;
-                const past = k <= st.today, sun = d.getDay() === 0;
-                let ev = '';
-                locs.forEach(l => {
-                    const rs = recs.filter(r => r.wid === l);
-                    if (rs.length) rs.forEach(r => { const tasks = [r.c && 'Cleaned', r.s && 'Sanitized', r.r && 'Restocked'].filter(Boolean).join(' · ');
-                        ev += `<div class="ev ${tone(r.status)} ${r.issue ? 'iss' : ''}" title="${esc(SHORT(l) + ' – ' + (STAT[r.status] || [r.status])[0] + (tasks ? ' – ' + tasks : '') + (r.issue ? ' – ' + r.issue : ''))}"><i class="bi ${r.status === 'FINAL_APPROVED' ? 'bi-check2' : r.status === 'REJECTED' ? 'bi-x' : 'bi-hourglass-split'}"></i><span class="t">${esc(st.view === 'week' ? SHORT(l) : TINY(l))}</span>${st.view === 'week' ? `<span class="fh-sub ms-1">${esc(tasks)}</span>` : ''}</div>`; });
-                    else if (past && !sun && !hol && inMonth && (!FROM_DAY[l] || k >= FROM_DAY[l])) ev += `<div class="ev miss" title="${esc(SHORT(l))} – not recorded"><i class="bi bi-dash-circle"></i><span class="t">${esc(TINY(l))} – missed</span></div>`;
-                });
-                recs.filter(r => !locs.includes(r.wid)).forEach(r => ev += `<div class="ev ${tone(r.status)}"><span class="t">${esc(SHORT(r.loc))}</span></div>`);
-                return `<div class="day ${inMonth ? '' : 'out'} ${sun ? 'sun' : ''} ${k === st.today ? 'today' : ''}" data-day="${k}"><div class="num">${d.getDate()}</div>${hol ? `<div class="hol" title="${esc(hol)}">${esc(hol)}</div>` : ''}${ev}</div>`;
-            }
+
             function draw() {
-                const y = st.cur.getFullYear(), m = st.cur.getMonth();
-                let html = '<div class="gc ' + (st.view === 'week' ? 'gc-week' : '') + '">' + WD.map(w => `<div class="wd">${w}</div>`).join('');
-                if (st.view === 'month') {
-                    document.getElementById('gcTitle').textContent = st.cur.toLocaleDateString('en-GB', { month: 'long', year: 'numeric' });
-                    const first = new Date(y, m, 1), start = new Date(first); start.setDate(1 - first.getDay());
-                    const last = new Date(y, m + 1, 0), cells = Math.ceil((first.getDay() + last.getDate()) / 7) * 7;
-                    for (let i = 0; i < cells; i++) { const d = new Date(start); d.setDate(start.getDate() + i); html += dayCell(d, d.getMonth() === m); }
-                } else {
-                    const s = weekStart(st.cur), e = new Date(s); e.setDate(s.getDate() + 6);
-                    document.getElementById('gcTitle').textContent = s.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }) + ' – ' + e.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
-                    for (let i = 0; i < 7; i++) { const d = new Date(s); d.setDate(s.getDate() + i); html += dayCell(d, true); }
+                document.querySelectorAll('.seg button').forEach(b => b.classList.toggle('on', b.dataset.view === st.view));
+                $('rangeBox').classList.toggle('on', st.view === 'range');
+                $('rFrom').value = iso(st.from); $('rTo').value = iso(st.to);
+                const fmt = (d, o) => d.toLocaleDateString('en-GB', o);
+                if (st.view === 'day') { $('title').textContent = fmt(st.cur, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }); drawDay(); }
+                else if (st.view === 'week') { const s = weekStart(st.cur), e = addDays(s, 6); $('title').textContent = (s.getMonth() === e.getMonth() ? s.getDate() : fmt(s, { day: 'numeric', month: 'short' })) + ' – ' + fmt(e, { day: 'numeric', month: 'short', year: 'numeric' }); drawWeek(); }
+                else if (st.view === 'range') { $('title').textContent = fmt(st.from, { day: 'numeric', month: 'short' }) + ' – ' + fmt(st.to, { day: 'numeric', month: 'short', year: 'numeric' }); drawRange(); }
+                else { $('title').textContent = fmt(st.cur, { month: 'long', year: 'numeric' }); drawMonth(); }
+                drawMini(); summary();
+            }
+            const holChip = k => st.hol[k] ? `<div class="hol-chip" title="${esc(st.hol[k])}">${esc(st.hol[k])}</div>` : '';
+            const evCard = r => `<div class="ev ${kind(r.status)}" data-rec="${r.id}" data-day="${r.date}" title="${esc(tip(r))}">${r.issue ? '<span class="iss">!</span>' : ''}<div class="t">${esc(SHORT(r.loc))}</div><div class="b">${esc(tasks(r) || '—')}</div><div class="b">${esc(r.cleaner)}</div></div>`;
+
+            function drawMonth() {
+                const y = st.cur.getFullYear(), m = st.cur.getMonth(), [s, e] = span();
+                let html = '<div class="mg-head">' + WD.map(w => `<div>${w}</div>`).join('') + '</div><div class="mg">';
+                for (let d = new Date(s); d <= e; d = addDays(d, 1)) {
+                    const k = iso(d), rs = recsOn(k), more = rs.length > 3 ? rs.length - 2 : 0;
+                    html += `<div class="mg-cell ${d.getMonth() !== m ? 'out' : ''} ${k === TODAY ? 'today' : ''}" data-day="${k}"><div class="dn">${d.getDate()}</div>${holChip(k)}`
+                        + (more ? rs.slice(0, 2) : rs).map(r => `<div class="mg-ev ${kind(r.status)}" data-rec="${r.id}" data-day="${k}" title="${esc(tip(r))}">${esc(TINY(r.loc))}${r.issue ? '<span class="iss">!</span>' : ''}</div>`).join('')
+                        + (more ? `<div class="mg-more" data-day="${k}">${more} more</div>` : '') + '</div>';
                 }
-                gc.innerHTML = html + '</div>';
-                summary();
+                view.innerHTML = html + '</div>';
             }
+            function drawCols(days) {
+                const cols = `repeat(${days.length}, minmax(0, 1fr))`;
+                let html = `<div class="tg-head" style="grid-template-columns:${cols}">` + days.map(d => { const k = iso(d); return `<div class="tg-dh ${k === TODAY ? 'today' : ''}" data-day="${k}"><div class="w">${WD[d.getDay()]}</div><div class="n">${d.getDate()}</div></div>`; }).join('') + '</div>';
+                if (days.some(d => st.hol[iso(d)])) html += `<div class="tg-head" style="grid-template-columns:${cols}">` + days.map(d => `<div class="tg-hol">${holChip(iso(d))}</div>`).join('') + '</div>';
+                html += `<div class="wk" style="grid-template-columns:${cols}">` + days.map(d => { const k = iso(d), rs = recsOn(k);
+                    return `<div class="wk-col ${k > TODAY ? 'future' : ''} ${st.hol[k] ? 'holiday' : ''}" data-day="${k}">${rs.map(evCard).join('')}</div>`; }).join('') + '</div>';
+                return html;
+            }
+            function drawWeek() { const s = weekStart(st.cur); view.innerHTML = drawCols([0, 1, 2, 3, 4, 5, 6].map(i => addDays(s, i))); }
+            function drawDay() {
+                const k = iso(st.cur), rs = recsOn(k), missing = missingOn(k, st.data[k] || []);
+                const add = recModal && k <= TODAY && missing.length ? `<div class="text-end mb-2"><button type="button" class="btn btn-sm btn-primary" data-add="${k}"><i class="bi bi-plus-lg"></i> Record for this day</button></div>` : '';
+                view.innerHTML = `<div class="day-list">${st.hol[k] ? `<div class="alert alert-light py-2"><i class="bi bi-calendar-heart"></i> ${esc(st.hol[k])}</div>` : ''}${add}`
+                    + (rs.length ? rs.map(recHtml).join('') : '<div class="cal-empty"><i class="bi bi-calendar"></i>Nothing recorded on this day.</div>') + '</div>';
+                view.querySelectorAll('[data-act]').forEach(b => b.onclick = () => { const r = rs.find(x => x.id === +b.dataset.id); act([r.id], b.dataset.act, `${esc(r.short)} · ${esc(r.date_label)} · cleaned by ${esc(r.cleaner)}`); });
+            }
+            function drawRange() {
+                let html = '';
+                for (let d = new Date(st.from); d <= st.to; d = addDays(d, 1)) {
+                    const k = iso(d), rs = recsOn(k);
+                    if (!rs.length && !st.hol[k]) continue;
+                    html += `<div class="sc-day"><div class="sc-date ${k === TODAY ? 'today' : ''}" data-day="${k}"><div class="n">${d.getDate()}</div><div class="w">${d.toLocaleDateString('en-GB', { weekday: 'short', month: 'short' })}</div></div><div class="sc-list">${st.hol[k] ? holChip(k) : ''}`
+                        + rs.map(r => `<div class="sc-ev ${kind(r.status)}" data-rec="${r.id}" data-day="${k}"><span class="dot"></span><span class="tm">${esc(SHORT(r.loc))}</span><span class="br">${esc(tasks(r) || '—')} · ${esc(r.cleaner)}${r.issue ? ' · <span style="color:#b45309">' + esc(r.issue) + '</span>' : ''}</span><span class="pk">${esc((STAT[r.status] || [r.status])[0])}</span></div>`).join('') + '</div></div>';
+                }
+                view.innerHTML = html || '<div class="cal-empty"><i class="bi bi-calendar4"></i>Nothing recorded between these dates.</div>';
+            }
+            function drawMini() {
+                const y = st.mini.getFullYear(), m = st.mini.getMonth(), f = new Date(y, m, 1), s = addDays(f, -f.getDay());
+                $('miniTitle').textContent = st.mini.toLocaleDateString('en-GB', { month: 'long', year: 'numeric' });
+                const [a, b] = st.view === 'month' ? [new Date(st.cur.getFullYear(), st.cur.getMonth(), 1), new Date(st.cur.getFullYear(), st.cur.getMonth() + 1, 0)] : span();
+                let html = WD.map(w => `<div class="dh">${w[0]}</div>`).join('');
+                for (let i = 0; i < 42; i++) {
+                    const d = addDays(s, i), k = iso(d), has = recsOn(k).some(r => r.status !== 'REJECTED');
+                    const cls = [d.getMonth() !== m && 'out', k === TODAY && 'today', st.view !== 'month' && st.view !== 'day' && d >= a && d <= b && k !== TODAY && 'inrange', st.view === 'day' && k === iso(st.cur) && 'sel', st.hol[k] && !has && 'hol'].filter(Boolean).join(' ');
+                    html += `<button type="button" class="${cls}" data-mini="${k}">${d.getDate()}${has || st.hol[k] ? '<span class="d"></span>' : ''}</button>`;
+                }
+                $('mini').innerHTML = html;
+            }
+            // side panel: what was done in the month shown (or the date range)
             function summary() {
-                const y = st.cur.getFullYear(), m = st.cur.getMonth(), last = new Date(y, m + 1, 0).getDate();
-                const box = document.getElementById('gcSum');
-                const locs = st.loc ? [st.loc] : LOCS;
-                box.innerHTML = locs.map(l => {
-                    let work = 0, done = 0, issues = 0, wait = 0;
-                    for (let i = 1; i <= last; i++) {
-                        const k = iso(new Date(y, m, i));
-                        if (k > st.today) break;
-                        const rs = (st.data[k] || []).filter(r => r.wid === l && r.status !== 'REJECTED');
-                        if (new Date(y, m, i).getDay() !== 0 && !st.hol[k] && (!FROM_DAY[l] || k >= FROM_DAY[l])) { work++; if (rs.length) done++; }
-                        issues += rs.filter(r => r.issue).length; wait += rs.filter(r => r.status !== 'FINAL_APPROVED').length;
+                let a, b, label;
+                if (st.view === 'range') { a = st.from; b = st.to; label = 'These dates'; }
+                else { a = new Date(st.cur.getFullYear(), st.cur.getMonth(), 1); b = new Date(st.cur.getFullYear(), st.cur.getMonth() + 1, 0); label = a.toLocaleDateString('en-GB', { month: 'long', year: 'numeric' }); }
+                $('sumTitle').textContent = label;
+                const ids = st.loc ? [st.loc] : [...new Set([...LOCS, ...Object.values(st.data).flat().filter(r => WNAME[r.wid] !== undefined).map(r => r.wid)])];
+                const anyDays = new Set(); let html = '';
+                ids.forEach(l => {
+                    const days = new Set(); let wait = 0, iss = 0, last = '';
+                    for (let d = new Date(a); d <= b; d = addDays(d, 1)) {
+                        const k = iso(d), rs = (st.data[k] || []).filter(r => r.wid === l && r.status !== 'REJECTED');
+                        if (rs.length) { days.add(k); anyDays.add(k); last = k; }
+                        wait += rs.filter(r => r.status !== 'FINAL_APPROVED').length; iss += rs.filter(r => r.issue).length;
                     }
-                    return `<div><b>${esc(SHORT(l))}</b>${done} of ${work} working days recorded${work - done > 0 ? ` · <span style="color:#b42318">${work - done} missed</span>` : ''}<br><span class="fh-sub">${wait} waiting for approval · ${issues} issue${issues === 1 ? '' : 's'}</span></div>`;
-                }).join('');
-                box.style.display = st.view === 'month' ? '' : 'none';
+                    if (!days.size && !LOCS.includes(l)) return;
+                    html += `<div class="stat"><span>${esc(SHORT(l))}</span><b>${days.size} day${days.size === 1 ? '' : 's'}</b></div>`
+                        + `<div class="stat-sub">${days.size ? 'Last ' + parse(last).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }) : 'Nothing recorded'}${wait ? ' · ' + wait + ' waiting' : ''}${iss ? ' · ' + iss + ' issue' + (iss === 1 ? '' : 's') : ''}</div>`;
+                });
+                $('gcSum').innerHTML = (ids.length > 1 ? `<div class="stat"><span>Any washroom</span><b>${anyDays.size} day${anyDays.size === 1 ? '' : 's'}</b></div>` : '') + (html || '<div class="text-muted">Nothing recorded.</div>');
             }
-            gc.addEventListener('click', e => { const d = e.target.closest('[data-day]'); if (!d) return; showDay(d.dataset.day, (st.data[d.dataset.day] || []).filter(r => !st.loc || r.wid === st.loc), st.hol[d.dataset.day]); });
-            const step = n => { if (st.view === 'month') st.cur = new Date(st.cur.getFullYear(), st.cur.getMonth() + n, 1); else st.cur.setDate(st.cur.getDate() + 7 * n); calSync(); };
-            document.getElementById('gcPrev').onclick = () => step(-1);
-            document.getElementById('gcNext').onclick = () => step(1);
-            document.getElementById('gcToday').onclick = () => { st.cur = new Date(); calSync(); };
-            document.getElementById('gcLoc').onchange = e => { st.loc = e.target.value ? +e.target.value : ''; draw(); };
-            document.querySelectorAll('.gc-seg button').forEach(b => b.onclick = () => { document.querySelectorAll('.gc-seg button').forEach(x => x.classList.toggle('on', x === b)); st.view = b.dataset.v; if (st.view === 'week' && st.cur.getMonth() !== new Date().getMonth()) st.cur = new Date(st.cur.getFullYear(), st.cur.getMonth(), 1); calSync(); });
-            if (st.view === 'week') document.querySelectorAll('.gc-seg button').forEach(x => x.classList.toggle('on', x.dataset.v === 'week'));
-            calSync();
+
+            // clicks
+            view.addEventListener('click', e => {
+                const add = e.target.closest('[data-add]'); if (add) return openRecord(add.dataset.add, missingOn(add.dataset.add, st.data[add.dataset.add] || []));
+                if (e.target.closest('[data-act]')) return;
+                const rec = e.target.closest('[data-rec]'), day = e.target.closest('[data-day]');
+                if (!day) return;
+                const k = day.dataset.day, all = st.data[k] || [];
+                if (rec) return showDay(k, recsOn(k), st.hol[k], true);
+                if (day.classList.contains('tg-dh') || day.classList.contains('sc-date')) { st.cur = parse(k); st.view = 'day'; return refresh(); }
+                if (day.classList.contains('mg-more') || recsOn(k).length) return showDay(k, recsOn(k), st.hol[k], true);
+                if (k <= TODAY && recModal && missingOn(k, all).length) return openRecord(k, missingOn(k, all));
+                showDay(k, [], st.hol[k], true);
+            });
+            const step = n => {
+                if (st.view === 'day') st.cur = addDays(st.cur, n);
+                else if (st.view === 'week') st.cur = addDays(st.cur, 7 * n);
+                else if (st.view === 'range') { const len = Math.round((st.to - st.from) / 864e5) + 1; st.from = addDays(st.from, len * n); st.to = addDays(st.to, len * n); st.cur = new Date(st.from); }
+                else st.cur = new Date(st.cur.getFullYear(), st.cur.getMonth() + n, 1);
+                st.mini = new Date(st.cur.getFullYear(), st.cur.getMonth(), 1);
+                refresh();
+            };
+            $('prevBtn').onclick = () => step(-1);
+            $('nextBtn').onclick = () => step(1);
+            $('todayBtn').onclick = () => { st.cur = parse(TODAY); if (st.view === 'range') { const len = Math.round((st.to - st.from) / 864e5); st.to = parse(TODAY); st.from = addDays(st.to, -len); } st.mini = new Date(st.cur.getFullYear(), st.cur.getMonth(), 1); refresh(); };
+            document.querySelectorAll('.seg button').forEach(b => b.onclick = () => { st.view = b.dataset.view; if (st.view === 'range') { st.from = new Date(st.cur.getFullYear(), st.cur.getMonth(), 1); st.to = new Date(st.cur.getFullYear(), st.cur.getMonth() + 1, 0); } refresh(); });
+            const setRange = () => {
+                let f = $('rFrom').value, t = $('rTo').value;
+                if (!f || !t) return;
+                if (f > t) [f, t] = [t, f];
+                if ((parse(t) - parse(f)) / 864e5 > 366) { alert('Please choose up to one year.'); return draw(); }
+                st.from = parse(f); st.to = parse(t); st.cur = new Date(st.from); st.mini = new Date(st.from.getFullYear(), st.from.getMonth(), 1); refresh();
+            };
+            $('rFrom').onchange = setRange; $('rTo').onchange = setRange;
+            $('miniPrev').onclick = () => { st.mini = new Date(st.mini.getFullYear(), st.mini.getMonth() - 1, 1); refresh(); };
+            $('miniNext').onclick = () => { st.mini = new Date(st.mini.getFullYear(), st.mini.getMonth() + 1, 1); refresh(); };
+            $('mini').addEventListener('click', e => {
+                const b = e.target.closest('[data-mini]'); if (!b) return;
+                const d = parse(b.dataset.mini);
+                if (st.view === 'range') { const len = Math.round((st.to - st.from) / 864e5); st.from = d; st.to = addDays(d, len); }
+                st.cur = d; st.mini = new Date(d.getFullYear(), d.getMonth(), 1); refresh();
+            });
+            $('gcLoc').onchange = e => { st.loc = e.target.value ? +e.target.value : ''; draw(); };
+            refresh();
         })();
     </script>
 </body>
