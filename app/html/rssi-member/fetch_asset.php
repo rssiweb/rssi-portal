@@ -2,7 +2,12 @@
 require_once __DIR__ . "/../../bootstrap.php";
 include(__DIR__ . "/../image_functions.php");
 
+include(__DIR__ . "/../../util/login_util.php");
 header('Content-Type: application/json');
+if (!isLoggedIn("aid")) {
+    echo json_encode(['error' => 'Please sign in']);
+    exit;
+}
 
 $asset_id = $_GET['asset_id'] ?? '';
 

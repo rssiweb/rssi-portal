@@ -18,8 +18,14 @@ try {
         throw new Exception('Not authenticated');
     }
 
-    $asset_id = $_POST['asset_id'] ?? '';
-    $verified_by = $_POST['verified_by'] ?? '';
+    $asset_id = trim((string)($_POST['asset_id'] ?? ''));
+    // The check is always recorded for the person who is signed in, and the ID may only hold letters, digits, - and _
+    $verified_by = (string)$associatenumber;
+    if ($asset_id !== '' && !preg_match('/^[A-Za-z0-9_-]{1,40}$/', $asset_id)) {
+        throw new Exception('Invalid asset ID');
+    }
+    $asset_id = pg_escape_string($con, $asset_id);
+    $verified_by = pg_escape_string($con, $verified_by);
     $action_type = $_POST['action_type'] ?? '';
 
     if (!$asset_id || !$verified_by || !$action_type) {

@@ -2,6 +2,7 @@
 require_once __DIR__ . "/../../bootstrap.php";
 include("../../util/login_util.php");
 include("../../util/email.php");
+require_once __DIR__ . "/../../util/leave_balance.php";
 
 if (!isLoggedIn("aid")) {
     $_SESSION["login_redirect"] = $_SERVER["PHP_SELF"];
@@ -10,19 +11,22 @@ if (!isLoggedIn("aid")) {
     exit;
 }
 
-// Check admin
-$is_admin = ($role == 'Admin');
-$associatenumber = $associatenumber;
+/*
+ * Leave Approval
+ * Admin reviews every leave; a supervisor reviews the leaves of people who report to them. Nobody reviews their own leave.
+ * List view: waiting requests first, approve / reject one by one or several at once, with the applicant's balance and
+ * who else is off on those days. Calendar view: unchanged (get_calendar_leaves.php).
+ */
+$h = fn($v) => htmlspecialchars((string)($v ?? ''), ENT_QUOTES, 'UTF-8');
+$is_admin = ($role ?? '') === 'Admin';
+$me = (string)$associatenumber;
 
-// Check if supervisor
-$is_supervisor = false;
-$supervisor_check = pg_query($con, "SELECT supervisor FROM rssimyaccount_members WHERE associatenumber='$associatenumber'");
-if ($supervisor_check && pg_num_rows($supervisor_check) > 0) {
-    $supervisor_data = pg_fetch_assoc($supervisor_check);
-    $is_supervisor = !empty($supervisor_data['supervisor']);
-}
+// Supervisor = someone has this person as their supervisor
+$teamIds = [];
+$tr = pg_query_params($con, "SELECT associatenumber FROM rssimyaccount_members WHERE supervisor = $1", [$me]);
+foreach (pg_fetch_all($tr) ?: [] as $t) $teamIds[] = $t['associatenumber'];
+$is_supervisor = count($teamIds) > 0;
 
-// Redirect if neither admin nor supervisor
 if (!$is_admin && !$is_supervisor) {
     header("Location: access_denied.php");
     exit;
@@ -30,237 +34,180 @@ if (!$is_admin && !$is_supervisor) {
 
 validation();
 
-// Academic year calculation
-if (in_array(date('m'), [1, 2, 3])) {
-    $academic_year = (date('Y') - 1) . '-' . date('Y');
-} else {
-    $academic_year = date('Y') . '-' . (date('Y') + 1);
-}
-
+$academic_year = lv_current_year();
 $now = date('Y-m-d H:i:s');
-$year = $academic_year;
+$pgArr = fn(array $a) => '{' . implode(',', array_map(fn($v) => '"' . str_replace(['\\', '"'], ['\\\\', '\\"'], (string)$v) . '"', $a)) . '}';
 
-// --------------------
-// Handle bulk approval
-// --------------------
-if ($_SERVER['REQUEST_METHOD'] === 'POST' && !empty($_POST['form-type']) && $_POST['form-type'] === "bulkapproval") {
+// Which leaves this reviewer may see / act on
+$scopeSql = function (array &$p) use ($is_admin, $teamIds, $me, $pgArr) {
+    $p[] = $me;
+    $w = "l.applicantid <> $" . count($p);
+    if (!$is_admin) { $p[] = $pgArr($teamIds); $w .= " AND l.applicantid = ANY($" . count($p) . "::text[])"; }
+    return $w;
+};
 
-    $message = '';
-    $message_type = '';
-
-    if (!empty($_POST['leave_ids']) && is_array($_POST['leave_ids'])) {
-        $leave_ids = $_POST['leave_ids'];
-        $status = $_POST['bulk_status'] ?? '';
-        $comment = htmlspecialchars($_POST['bulk_comment'] ?? '', ENT_QUOTES, 'UTF-8');
-
-        if (!empty($status)) {
-            $success_count = 0;
-
-            foreach ($leave_ids as $leave_id) {
-                $update_query = "UPDATE leavedb_leavedb SET 
-                                status = '$status', 
-                                comment = '$comment',
-                                reviewer_id = '$associatenumber',
-                                reviewed_on = '$now'
-                                WHERE leaveid = '$leave_id'";
-                $result = pg_query($con, $update_query);
-
-                if ($result) {
-                    $success_count++;
-
-                    // Fetch leave info
-                    $leave_info = pg_query($con, "SELECT * FROM leavedb_leavedb WHERE leaveid = '$leave_id'");
-                    if ($leave_info && pg_num_rows($leave_info) > 0) {
-                        $leave_data = pg_fetch_assoc($leave_info);
-                        $applicantid = $leave_data['applicantid'];
-
-                        // Fetch applicant details from members table
-                        $nameassociate = '';
-                        $emailassociate = '';
-                        $resultt = pg_query($con, "SELECT fullname, email FROM rssimyaccount_members WHERE associatenumber='$applicantid'");
-                        if ($resultt && pg_num_rows($resultt) > 0) {
-                            $nameassociate = pg_fetch_result($resultt, 0, 0);
-                            $emailassociate = pg_fetch_result($resultt, 0, 1);
-                        }
-
-                        // Fetch applicant details from student table
-                        $namestudent = '';
-                        $emailstudent = '';
-                        $resulttt = pg_query($con, "SELECT studentname, emailaddress FROM rssimyprofile_student WHERE student_id='$applicantid'");
-                        if ($resulttt && pg_num_rows($resulttt) > 0) {
-                            $namestudent = pg_fetch_result($resulttt, 0, 0);
-                            $emailstudent = pg_fetch_result($resulttt, 0, 1);
-                        }
-
-                        $applicantname = trim($nameassociate . ' ' . $namestudent);
-                        $emailList = array_filter([$emailassociate, $emailstudent]); // clean empty ones
-                        $emails = implode(',', $emailList);
-
-                        $fromdate = $leave_data['fromdate'];
-                        $todate   = $leave_data['todate'];
-                        $halfday  = $leave_data['halfday']; // assuming you have this column in leavedb_leavedb
-
-                        $days = round((strtotime($todate) - strtotime($fromdate)) / (60 * 60 * 24) + 1);
-
-                        if ($halfday == 1) {
-                            $days = $days / 2;
-                        }
-
-                        if (!empty($emails)) {
-                            sendEmail("leaveconf", [
-                                "leaveid" => $leave_id,
-                                "applicantid" => $applicantid,
-                                "applicantname" => $applicantname,
-                                "fromdate" => date("d/m/Y", strtotime($leave_data['fromdate'])),
-                                "todate" => date("d/m/Y", strtotime($leave_data['todate'])),
-                                "typeofleave" => $leave_data['typeofleave'],
-                                "status" => $status,
-                                "comment" => $comment,
-                                "reviewer" => $fullname,
-                                "now" => $now,
-                                "day" => $days
-                            ], $emails);
-                        }
-                    }
-                }
-            }
-
-            $message = $success_count > 0
-                ? "Successfully updated $success_count leave request(s)."
-                : "No leaves were updated.";
-            $message_type = $success_count > 0 ? "success" : "warning";
-        } else {
-            $message = "Please select a status for bulk action.";
-            $message_type = "danger";
-        }
-    } else {
-        $message = "Please select at least one leave request.";
-        $message_type = "danger";
-    }
-
-    // --------------------
-    // Redirect to prevent resubmission
-    // --------------------
-    $_SESSION['flash_message'] = $message;
-    $_SESSION['flash_message_type'] = $message_type;
-    header("Location: " . $_SERVER['PHP_SELF']);
+// ---------- Details for one leave (balance, others away the same days) ----------
+if (($_GET['ajax'] ?? '') === 'detail') {
+    header('Content-Type: application/json');
+    $p = [(string)($_GET['id'] ?? '')];
+    $w = $scopeSql($p);
+    $l = pg_fetch_assoc(pg_query_params($con, "SELECT l.leaveid, l.applicantid, l.fromdate, l.todate, l.lyear, f.supervisor, f.depb
+                                              FROM leavedb_leavedb l LEFT JOIN rssimyaccount_members f ON f.associatenumber = l.applicantid
+                                              WHERE l.leaveid = $1 AND $w", $p));
+    if (!$l) { echo json_encode(['ok' => false]); exit; }
+    $bal = lv_balance($con, $l['applicantid'], $l['lyear'] ?: $academic_year);
+    // Others away on any of those days: same team (supervisor's view) or same supervisor / location (Admin)
+    $q = [$l['fromdate'], $l['todate'], $l['applicantid']];
+    $peer = '';
+    if (!$is_admin) { $q[] = $pgArr($teamIds); $peer = " AND l.applicantid = ANY($4::text[])"; }
+    elseif (!empty($l['supervisor'])) { $q[] = $l['supervisor']; $peer = " AND f.supervisor = $4"; }
+    elseif (!empty($l['depb'])) { $q[] = $l['depb']; $peer = " AND f.depb = $4"; }
+    $others = pg_fetch_all(pg_query_params($con, "SELECT l.applicantid, COALESCE(f.fullname, s.studentname) AS name, l.fromdate, l.todate, l.status, l.typeofleave
+                                                  FROM leavedb_leavedb l
+                                                  LEFT JOIN rssimyaccount_members f ON f.associatenumber = l.applicantid
+                                                  LEFT JOIN rssimyprofile_student s ON s.student_id = l.applicantid
+                                                  WHERE l.fromdate <= $2 AND l.todate >= $1 AND l.applicantid <> $3 AND COALESCE(l.status, 'Pending') <> 'Rejected' $peer
+                                                  ORDER BY l.fromdate LIMIT 12", $q)) ?: [];
+    // Earlier leaves this year
+    $hist = pg_fetch_assoc(pg_query_params($con, "SELECT COUNT(*) n, COALESCE(SUM(days) FILTER (WHERE status = 'Approved'), 0) appr, COUNT(*) FILTER (WHERE status = 'Rejected') rej
+                                                 FROM leavedb_leavedb WHERE applicantid = $1 AND lyear = $2 AND leaveid <> $3", [$l['applicantid'], $l['lyear'], $l['leaveid']])) ?: [];
+    echo json_encode([
+        'ok' => true,
+        'balance' => ['sl' => lv_num($bal['sl']), 'sl_credit' => lv_num($bal['sl_credit']), 'cl' => lv_num($bal['cl']), 'cl_credit' => lv_num($bal['cl_credit'])],
+        'others' => array_map(fn($o) => ['name' => $o['name'] ?: $o['applicantid'], 'id' => $o['applicantid'], 'when' => lv_range($o['fromdate'], $o['todate']), 'status' => $o['status'] ?: 'Pending', 'type' => $o['typeofleave']], $others),
+        'history' => ['n' => (int)($hist['n'] ?? 0), 'approved_days' => lv_num($hist['appr'] ?? 0), 'rejected' => (int)($hist['rej'] ?? 0)],
+    ]);
     exit;
 }
 
-// Retrieve flash message
+// ---------- Review (one or many) ----------
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['form-type'] ?? '') === 'bulkapproval') {
+    $ids = array_values(array_filter(array_map('strval', (array)($_POST['leave_ids'] ?? [])), fn($v) => $v !== ''));
+    $status = in_array($_POST['bulk_status'] ?? '', ['Approved', 'Under review', 'Rejected'], true) ? $_POST['bulk_status'] : '';
+    $comment = trim((string)($_POST['bulk_comment'] ?? ''));
+    $back = $_POST['back'] ?? 'leave_approval.php';
+    if (!preg_match('/^leave_approval\.php(\?[^\s]*)?$/', $back)) $back = 'leave_approval.php';
+    if (!$ids || $status === '') {
+        $_SESSION['flash_message'] = !$ids ? 'Please select at least one leave request.' : 'Please choose Approve, Under review or Reject.';
+        $_SESSION['flash_message_type'] = 'danger';
+        header('Location: ' . $back);
+        exit;
+    }
+    if ($status === 'Rejected' && $comment === '') {
+        $_SESSION['flash_message'] = 'Please add a remark when rejecting, so the applicant knows why.';
+        $_SESSION['flash_message_type'] = 'danger';
+        header('Location: ' . $back);
+        exit;
+    }
+    $done = 0; $skipped = 0;
+    foreach ($ids as $leave_id) {
+        $p = [$leave_id];
+        $w = $scopeSql($p);
+        $leave = pg_fetch_assoc(pg_query_params($con, "SELECT l.* FROM leavedb_leavedb l WHERE l.leaveid = $1 AND $w", $p));
+        if (!$leave) { $skipped++; continue; }
+        $ok = pg_query_params($con, "UPDATE leavedb_leavedb SET status = $1, comment = $2, reviewer_id = $3, reviewed_on = $4 WHERE leaveid = $5",
+            [$status, $comment, $me, $now, $leave_id]);
+        if (!$ok) { $skipped++; continue; }
+        $done++;
+        // Tell the applicant
+        $a = pg_fetch_assoc(pg_query_params($con, "SELECT fullname, email FROM rssimyaccount_members WHERE associatenumber = $1", [$leave['applicantid']])) ?: [];
+        $s = pg_fetch_assoc(pg_query_params($con, "SELECT studentname, emailaddress FROM rssimyprofile_student WHERE student_id = $1", [$leave['applicantid']])) ?: [];
+        $emails = implode(',', array_filter([$a['email'] ?? '', $s['emailaddress'] ?? '']));
+        if ($emails !== '') {
+            $days = round((strtotime($leave['todate']) - strtotime($leave['fromdate'])) / 86400 + 1);
+            if ((int)$leave['halfday'] === 1) $days = $days / 2;
+            @sendEmail("leaveconf", [
+                "leaveid" => $leave_id, "applicantid" => $leave['applicantid'], "applicantname" => trim(($a['fullname'] ?? '') . ' ' . ($s['studentname'] ?? '')),
+                "fromdate" => date("d/m/Y", strtotime($leave['fromdate'])), "todate" => date("d/m/Y", strtotime($leave['todate'])),
+                "typeofleave" => $leave['typeofleave'], "status" => $status, "comment" => htmlspecialchars($comment, ENT_QUOTES, 'UTF-8'),
+                "reviewer" => $fullname, "now" => $now, "day" => $days,
+            ], $emails);
+        }
+    }
+    $_SESSION['flash_message'] = $done ? ($done === 1 ? 'Leave ' . ($status === 'Under review' ? 'marked under review' : strtolower($status)) . '.' : "$done leave requests marked " . strtolower($status) . '.') . ($skipped ? " $skipped could not be changed." : '') : 'No leave was changed.';
+    $_SESSION['flash_message_type'] = $done ? 'success' : 'warning';
+    header('Location: ' . $back);
+    exit;
+}
+
 $message = $_SESSION['flash_message'] ?? '';
 $message_type = $_SESSION['flash_message_type'] ?? '';
 unset($_SESSION['flash_message'], $_SESSION['flash_message_type']);
 
-// --------------------
-// Filters for TABLE VIEW only
-// --------------------
-$lyear = $_POST['lyear'] ?? $year;
-$status_filter = $_POST['status_filter'] ?? '';
-$type_filter = $_POST['type_filter'] ?? '';
-$applicant_id = $_POST['applicant_id'] ?? '';
-$leave_id = $_POST['leave_id'] ?? '';
-$enable_leave_id = isset($_POST['enable_leave_id']); // Check if checkbox was checked
+// ---------- List filters (GET, so a view can be shared or bookmarked) ----------
+$years = lv_year_options(5);
+$tab = in_array($_GET['tab'] ?? '', ['waiting', 'Approved', 'Rejected', 'all'], true) ? $_GET['tab'] : 'waiting';
+$lyear = in_array($_GET['lyear'] ?? '', $years, true) ? $_GET['lyear'] : $academic_year;
+$types = ['Sick Leave', 'Casual Leave', 'Leave Without Pay', 'Adjustment Leave'];
+$type_filter = in_array($_GET['type'] ?? '', $types, true) ? $_GET['type'] : '';
+$q = trim((string)($_GET['q'] ?? ''));
+$date_from = preg_match('/^\d{4}-\d{2}-\d{2}$/', $_GET['from'] ?? '') ? $_GET['from'] : '';
+$date_to = preg_match('/^\d{4}-\d{2}-\d{2}$/', $_GET['to'] ?? '') ? $_GET['to'] : '';
 
-// Date range filters
-$date_from = $_POST['date_from'] ?? '';
-$date_to = $_POST['date_to'] ?? '';
-
-// Build query for TABLE VIEW
-$where_conditions = [];
-
-// If searching exclusively by leave_id - IGNORE ALL OTHER FILTERS including academic year
-if ($enable_leave_id && !empty($leave_id)) {
-    $where_conditions[] = "l.leaveid = '$leave_id'";
-}
-// Normal multi-filter search
+$p = [];
+$w = [$scopeSql($p)];
+$base = $w; $baseP = $p;      // for the tab counts
+$add = function ($sql, ...$vals) use (&$w, &$p) {
+    foreach ($vals as $v) { $p[] = $v; $i = strpos($sql, '?'); if ($i !== false) $sql = substr_replace($sql, '$' . count($p), $i, 1); }
+    $w[] = $sql;
+};
+if ($q !== '') $add("(l.leaveid ILIKE ? OR l.applicantid ILIKE ? OR COALESCE(f.fullname, s.studentname) ILIKE ?)", "%$q%", "%$q%", "%$q%");
+if ($type_filter) $add("l.typeofleave = ?", $type_filter);
+if ($date_from) $add("l.todate >= ?", $date_from);
+if ($date_to) $add("l.fromdate <= ?", $date_to);
+$filterW = $w; $filterP = $p;
+if ($tab === 'waiting') $w[] = "COALESCE(l.status, 'Pending') IN ('Pending', 'Under review')";
 else {
-    // Always apply academic year filter in normal mode
-    $where_conditions[] = "l.lyear = '$lyear'";
-
-    // Date range filter - checks if leave date range overlaps with selected range
-    if (!empty($date_from) && !empty($date_to)) {
-        // Convert to proper date format if needed
-        $date_from = date('Y-m-d', strtotime($date_from));
-        $date_to = date('Y-m-d', strtotime($date_to));
-        
-        // Check if the leave period overlaps with the selected date range
-        // This will show leaves that have any day falling within the selected range
-        $where_conditions[] = "(l.fromdate <= '$date_to' AND l.todate >= '$date_from')";
-    } elseif (!empty($date_from)) {
-        // Only from date provided - show leaves starting from this date
-        $date_from = date('Y-m-d', strtotime($date_from));
-        $where_conditions[] = "l.todate >= '$date_from'";
-    } elseif (!empty($date_to)) {
-        // Only to date provided - show leaves up to this date
-        $date_to = date('Y-m-d', strtotime($date_to));
-        $where_conditions[] = "l.fromdate <= '$date_to'";
-    }
-
-    // Status filter
-    if (!empty($status_filter)) {
-        $where_conditions[] = "l.status = '$status_filter'";
-    } else if (empty($status_filter) && empty($type_filter) && empty($applicant_id) && empty($leave_id)) {
-        // Default: show only pending/under review when no specific filters are applied
-        $where_conditions[] = "l.status IN ('Pending', 'Under review') AND f.filterstatus = 'Active'";
-    }
-
-    // Type filter
-    if (!empty($type_filter)) {
-        $where_conditions[] = "l.typeofleave = '$type_filter'";
-    }
-
-    // Applicant ID filter
-    if (!empty($applicant_id)) {
-        $where_conditions[] = "l.applicantid = '$applicant_id'";
-    }
-
-    // Leave ID filter (when not in exclusive mode)
-    if (!empty($leave_id) && !$enable_leave_id) {
-        $where_conditions[] = "l.leaveid = '$leave_id'";
-    }
+    $add("l.lyear = ?", $lyear);
+    if ($tab !== 'all') $add("l.status = ?", $tab);
 }
 
-// Supervisor: show only team members' leaves
-if ($is_supervisor && !$is_admin) {
-    $team_members = pg_query($con, "SELECT associatenumber FROM rssimyaccount_members WHERE supervisor = '$associatenumber'");
-    $team_ids = [];
-    if ($team_members && pg_num_rows($team_members) > 0) {
-        while ($member = pg_fetch_assoc($team_members)) {
-            $team_ids[] = "'" . $member['associatenumber'] . "'";
-        }
-    }
-    if (!empty($team_ids)) {
-        $where_conditions[] = "l.applicantid IN (" . implode(",", $team_ids) . ")";
-    } else {
-        $where_conditions[] = "1 = 0";
-    }
-}
+$sql = "SELECT l.*, TO_CHAR(l.fromdate, 'YYYY-MM-DD') AS fromdate_formatted, TO_CHAR(l.todate, 'YYYY-MM-DD') AS todate_formatted,
+               REPLACE(l.doc, 'view', 'preview') AS docp, COALESCE(f.fullname, s.studentname) AS applicant_name,
+               CASE WHEN f.associatenumber IS NOT NULL THEN COALESCE(f.position, f.engagement) ELSE 'Student' || COALESCE(' · ' || s.class, '') END AS applicant_role,
+               f.filterstatus, r.fullname AS reviewer_name
+        FROM leavedb_leavedb l
+        LEFT JOIN rssimyaccount_members f ON l.applicantid = f.associatenumber
+        LEFT JOIN rssimyprofile_student s ON l.applicantid = s.student_id
+        LEFT JOIN rssimyaccount_members r ON l.reviewer_id = r.associatenumber
+        WHERE " . implode(' AND ', $w) . "
+        ORDER BY " . ($tab === 'waiting' ? "l.fromdate ASC, l.timestamp ASC" : "l.timestamp DESC") . " LIMIT 500";
+$res = pg_query_params($con, $sql, $p);
+$resultArr = $res ? (pg_fetch_all($res) ?: []) : [];
 
-// Exclude current user's own leaves
-$where_conditions[] = "l.applicantid != '$associatenumber'";
-$where_clause = implode(" AND ", $where_conditions);
+// Counts (search / type / dates applied; year applies to the non-waiting tabs)
+$cp = $filterP;
+$cp[] = $lyear;
+$yi = count($cp);
+$counts = pg_fetch_assoc(pg_query_params($con, str_replace('{Y}', '$' . $yi, "SELECT
+        COUNT(*) FILTER (WHERE COALESCE(l.status, 'Pending') IN ('Pending', 'Under review')) AS waiting,
+        COUNT(*) FILTER (WHERE COALESCE(l.status, 'Pending') IN ('Pending', 'Under review') AND l.fromdate <= CURRENT_DATE) AS late,
+        COUNT(*) FILTER (WHERE COALESCE(l.status, 'Pending') IN ('Pending', 'Under review') AND l.fromdate BETWEEN CURRENT_DATE + 1 AND CURRENT_DATE + 7) AS soon,
+        COUNT(*) FILTER (WHERE l.status = 'Approved' AND l.lyear = {Y}) AS approved,
+        COUNT(*) FILTER (WHERE l.status = 'Rejected' AND l.lyear = {Y}) AS rejected,
+        COUNT(*) FILTER (WHERE l.lyear = {Y}) AS all_n,
+        COUNT(DISTINCT l.applicantid) FILTER (WHERE l.status = 'Approved' AND CURRENT_DATE BETWEEN l.fromdate AND l.todate) AS away_today
+    FROM leavedb_leavedb l
+    LEFT JOIN rssimyaccount_members f ON l.applicantid = f.associatenumber
+    LEFT JOIN rssimyprofile_student s ON l.applicantid = s.student_id
+    WHERE " . implode(' AND ', $filterW)), $cp)) ?: [];
 
-// Get leave requests for TABLE VIEW
-$result = pg_query($con, "SELECT l.*, 
-                         TO_CHAR(l.fromdate, 'YYYY-MM-DD') as fromdate_formatted,
-                         TO_CHAR(l.todate, 'YYYY-MM-DD') as todate_formatted,
-                         REPLACE(l.doc, 'view', 'preview') docp,
-                         COALESCE(f.fullname, s.studentname) as applicant_name,
-                         COALESCE(f.email, s.emailaddress) as applicant_email,
-                         r.fullname as reviewer_name
-                         FROM leavedb_leavedb l
-                         LEFT JOIN rssimyaccount_members f ON l.applicantid = f.associatenumber  
-                         LEFT JOIN rssimyprofile_student s ON l.applicantid = s.student_id 
-                         LEFT JOIN rssimyaccount_members r ON l.reviewer_id = r.associatenumber
-                         WHERE $where_clause
-                         ORDER BY l.timestamp DESC");
-
-$resultArr = $result ? pg_fetch_all($result) : [];
-
-// For Calendar View - we'll load data via AJAX to optimize performance
+$selfUrl = function (array $over = []) {
+    $qs = array_merge(array_intersect_key($_GET, array_flip(['tab', 'lyear', 'type', 'q', 'from', 'to'])), $over);
+    $qs = array_filter($qs, fn($v) => $v !== '' && $v !== null);
+    return 'leave_approval.php' . ($qs ? '?' . http_build_query($qs) : '');
+};
+$filtered = $q !== '' || $type_filter || $date_from || $date_to || $lyear !== $academic_year;
+$initials = function ($n) { $p = preg_split('/\s+/', trim((string)$n)); return strtoupper(mb_substr($p[0] ?? '', 0, 1) . mb_substr(count($p) > 1 ? end($p) : '', 0, 1)); };
+$when = function ($from, $to) {
+    $t = strtotime(date('Y-m-d'));
+    $a = strtotime($from); $b = strtotime($to);
+    if ($b < $t) return ['past', 'already over'];
+    if ($a <= $t) return ['now', 'on leave now'];
+    $d = (int)round(($a - $t) / 86400);
+    return [$d <= 3 ? 'soon' : '', $d === 1 ? 'starts tomorrow' : "starts in $d days"];
+};
 ?>
-
 <!doctype html>
 <html lang="en">
 
@@ -268,68 +215,71 @@ $resultArr = $result ? pg_fetch_all($result) : [];
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <?php include 'includes/meta.php' ?>
-
-
-
-    <!-- Favicons -->
     <link href="../img/favicon.ico" rel="icon">
-    <!-- Vendor CSS Files -->
-    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.2.3/dist/css/bootstrap.min.css" rel="stylesheet" integrity="sha384-rbsA2VBKQhggwzxH7pPCaAqO46MgnOM80zW1RWuH61DGLwZJEdK2Kadq2F9CUG65" crossorigin="anonymous">
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.2.3/dist/css/bootstrap.min.css" rel="stylesheet">
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css">
-
-    <!-- Template Main CSS File -->
     <link href="../assets_new/css/style.css?v=1.1.0" rel="stylesheet">
-
+    <link href="../assets_new/css/rssi-modern.css?v=1.0.0" rel="stylesheet">
     <script src="https://cdn.jsdelivr.net/gh/manucaralmo/GlowCookies@3.0.1/src/glowCookies.min.js"></script>
-    <!-- Glow Cookies v3.0.1 -->
     <script>
-        glowCookies.start('en', {
-            analytics: 'G-S25QWTFJ2S',
-            policyLink: 'https://www.rssi.in/disclaimer'
-        });
+        glowCookies.start('en', { analytics: 'G-S25QWTFJ2S', policyLink: 'https://www.rssi.in/disclaimer' });
     </script>
     <style>
-        .x-btn:focus,
-        .button:focus,
-        [type="submit"]:focus {
-            outline: none;
-        }
-
-        #passwordHelpBlock {
-            display: block;
-        }
-
-        .input-help {
-            vertical-align: top;
-            display: inline-block;
-        }
-
-        tbody tr {
-            cursor: pointer;
-        }
-
-        tbody tr:hover {
-            background-color: #f5f5f5;
-        }
-
-        .bulk-actions {
-            background-color: #f8f9fa;
-            padding: 15px;
-            border-radius: 5px;
-            margin-bottom: 20px;
-            display: none;
-        }
-
-        .checkbox-cell {
-            width: 30px;
-        }
-
-        .pdf-viewer {
-            width: 100%;
-            height: 50vh;
-            border: none;
-        }
-
+        .la-top { display: flex; justify-content: space-between; align-items: flex-end; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }
+        .la-seg { display: inline-flex; background: #fff; border: 1px solid var(--rm-line); border-radius: 10px; padding: 3px; }
+        .la-seg label { padding: 6px 14px; border-radius: 8px; font-weight: 600; font-size: .86rem; color: #4b5563; cursor: pointer; margin: 0; }
+        .la-seg input { display: none; }
+        .la-seg input:checked + label { background: var(--rm-brand); color: #fff; }
+        .la-card { background: #fff; border: 1px solid var(--rm-line); border-radius: var(--rm-radius); }
+        .la-bar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between; padding: 12px 14px; border-bottom: 1px solid var(--rm-line); }
+        .la-tabs { display: flex; gap: 4px; flex-wrap: wrap; }
+        .la-tab { border-radius: 8px; padding: 6px 12px; font-size: .86rem; font-weight: 600; color: #4b5563; text-decoration: none; }
+        .la-tab:hover { background: var(--rm-soft, #f6f8fb); color: var(--rm-brand); }
+        .la-tab.on { background: var(--rm-brand-soft, #eef3fd); color: var(--rm-brand); }
+        .la-tab .n { font-weight: 500; margin-left: 4px; font-size: .76rem; color: var(--rm-sub); }
+        .la-tab.on .n { color: var(--rm-brand); }
+        .la-filters { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+        .la-filters .form-control, .la-filters .form-select { width: auto; }
+        .la-filters .q { min-width: 230px; }
+        table.la-t { width: 100%; border-collapse: collapse; font-size: .86rem; }
+        table.la-t th { font-size: .7rem; text-transform: uppercase; letter-spacing: .04em; color: var(--rm-sub); font-weight: 600; background: #fafbfc; padding: 8px 10px; border-bottom: 1px solid var(--rm-line); white-space: nowrap; }
+        table.la-t td { padding: 11px 10px; border-bottom: 1px solid var(--rm-line); vertical-align: top; }
+        table.la-t tr:hover td { background: #fafcff; }
+        table.la-t tr.sel td { background: #f3f7ff; }
+        .la-who { display: flex; gap: 10px; align-items: flex-start; min-width: 190px; }
+        .la-av { width: 34px; height: 34px; border-radius: 50%; background: var(--rm-brand-soft, #eef3fd); color: var(--rm-brand); display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: .78rem; flex: none; }
+        .la-name { font-weight: 600; color: var(--rm-ink, #1f2937); }
+        .la-sub { font-size: .76rem; color: var(--rm-sub); }
+        .la-dates { white-space: nowrap; font-weight: 600; }
+        .la-when { font-size: .74rem; font-weight: 600; }
+        .la-when.now { color: #b42318; } .la-when.soon { color: #b45309; } .la-when.past { color: #9ca3af; } .la-when.later { color: var(--rm-sub); }
+        .la-type { font-weight: 600; }
+        .la-reason { color: #4b5563; max-width: 300px; }
+        .la-reason .more { display: none; }
+        .la-reason.open .more { display: inline; }
+        .la-reason.open .dots { display: none; }
+        .la-days { font-weight: 700; font-size: 1rem; }
+        .la-act { display: flex; gap: 6px; justify-content: flex-end; white-space: nowrap; }
+        .la-ok { border: 1px solid #b7e1c7; background: #f1faf4; color: #1e7a46; border-radius: 8px; padding: 4px 10px; font-size: .8rem; font-weight: 600; }
+        .la-ok:hover { background: #e2f4e9; }
+        .la-no { border: 1px solid #f3c7c7; background: #fff5f5; color: #b42318; border-radius: 8px; padding: 4px 10px; font-size: .8rem; font-weight: 600; }
+        .la-no:hover { background: #fde8e8; }
+        .la-ic { border: 1px solid var(--rm-line); background: #fff; border-radius: 8px; width: 30px; height: 30px; display: inline-flex; align-items: center; justify-content: center; color: #4b5563; }
+        .la-ic:hover { color: var(--rm-brand); background: var(--rm-soft, #f6f8fb); }
+        .la-rev { font-size: .76rem; color: var(--rm-sub); margin-top: 4px; max-width: 220px; }
+        .la-bulk { position: sticky; bottom: 12px; z-index: 30; display: none; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; background: #1f2937; color: #fff; border-radius: 12px; padding: 10px 14px; margin-top: 12px; box-shadow: 0 10px 30px rgba(15, 23, 42, .25); }
+        .la-bulk.on { display: flex; }
+        .la-bulk .btn { font-weight: 600; }
+        .la-kv { display: grid; grid-template-columns: 130px minmax(0, 1fr); gap: 6px 12px; font-size: .88rem; }
+        .la-kv .k { color: var(--rm-sub); }
+        .la-box { background: var(--rm-soft, #f6f8fb); border-radius: 10px; padding: 10px 12px; margin-top: 12px; }
+        .la-box h6 { font-size: .76rem; text-transform: uppercase; letter-spacing: .05em; color: var(--rm-sub); font-weight: 700; margin-bottom: 6px; }
+        .la-bal { display: flex; gap: 10px; }
+        .la-bal > div { flex: 1; background: #fff; border-radius: 8px; padding: 8px 10px; border: 1px solid var(--rm-line); }
+        .la-bal b { font-size: 1.1rem; }
+        .la-oth { font-size: .84rem; padding: 4px 0; display: flex; justify-content: space-between; gap: 8px; border-bottom: 1px dashed #e5e7eb; }
+        .la-oth:last-child { border-bottom: 0; }
+        .pdf-viewer { width: 100%; height: 60vh; border: none; }
         /* Leave calendar (same look as the interview slots calendar) */
         .lc { --c-line: #e6e9ee; --c-sub: #6b7280; --c-blue: #1a73e8; display: grid; grid-template-columns: 250px minmax(0, 1fr); gap: 20px; background: #fff; border-radius: 12px; padding: 18px; box-shadow: 0 0 20px rgba(1, 41, 112, .08); align-items: start; }
         @media (max-width: 991px) { .lc { grid-template-columns: minmax(0, 1fr); } .lc-side { order: 2; } }
@@ -457,255 +407,177 @@ $resultArr = $result ? pg_fetch_all($result) : [];
         .lv-item .kv span { display: block; font-size: 11px; color: #6b7280; text-transform: uppercase; letter-spacing: .03em; }
         .lv-item .note { margin-top: 8px; font-size: 13px; background: #f8f9fb; border-radius: 8px; padding: 6px 10px; color: #3c4043; }
     </style>
-    <!-- CSS Library Files -->
-    <link rel="stylesheet" href="https://cdn.datatables.net/2.1.4/css/dataTables.bootstrap5.css">
-    <!-- JavaScript Library Files -->
-    <script src="https://code.jquery.com/jquery-3.7.1.min.js"></script>
-    <script src="https://cdn.datatables.net/2.1.4/js/dataTables.js"></script>
-    <script src="https://cdn.datatables.net/2.1.4/js/dataTables.bootstrap5.js"></script>
 </head>
 
-<body>
+<body class="rm">
     <?php include 'includes/header.php'; ?>
     <?php include 'inactive_session_expire_check.php'; ?>
 
     <main id="main" class="main">
+        <div class="la-top">
+            <div class="pagetitle mb-0">
+                <h1>Leave Approval</h1>
+                <nav>
+                    <ol class="breadcrumb">
+                        <li class="breadcrumb-item"><a href="home.php">Home</a></li>
+                        <li class="breadcrumb-item"><a href="#">Leave Management System</a></li>
+                        <li class="breadcrumb-item active">Leave Approval</li>
+                    </ol>
+                </nav>
+            </div>
+            <div class="la-seg" role="group">
+                <input type="radio" name="view-type" id="view-table" <?= ($_GET['view'] ?? '') !== 'calendar' ? 'checked' : '' ?>><label for="view-table"><i class="bi bi-list-check"></i> List</label>
+                <input type="radio" name="view-type" id="view-calendar" <?= ($_GET['view'] ?? '') === 'calendar' ? 'checked' : '' ?>><label for="view-calendar"><i class="bi bi-calendar3"></i> Calendar</label>
+            </div>
+        </div>
 
-        <div class="pagetitle">
-            <h1>Leave Approval</h1>
-            <nav>
-                <ol class="breadcrumb">
-                    <li class="breadcrumb-item"><a href="home.php">Home</a></li>
-                    <li class="breadcrumb-item"><a href="#">Leave Management System</a></li>
-                    <li class="breadcrumb-item active">Leave Approval</li>
-                </ol>
-            </nav>
-        </div><!-- End Page Title -->
+        <section class="section">
+            <?php if ($message !== ''): ?>
+                <div class="alert alert-<?= $h($message_type) ?> alert-dismissible fade show" role="alert">
+                    <i class="bi <?= $message_type === 'success' ? 'bi-check-circle' : 'bi-exclamation-triangle' ?>"></i> <?= $h($message) ?>
+                    <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button>
+                </div>
+            <?php endif; ?>
 
-        <section class="section dashboard">
-            <div class="row">
+            <!-- LIST VIEW -->
+            <div id="table-view-section">
+                <div class="rm-stats mb-3">
+                    <a class="rm-stat hl text-decoration-none" href="<?= $h($selfUrl(['tab' => 'waiting'])) ?>"><i class="bi bi-hourglass-split"></i>
+                        <div class="k">Waiting for you</div>
+                        <div class="v"><?= (int)($counts['waiting'] ?? 0) ?></div>
+                        <div class="n">pending or under review</div>
+                    </a>
+                    <div class="rm-stat"><i class="bi bi-exclamation-circle"></i>
+                        <div class="k">Already started</div>
+                        <div class="v" style="<?= !empty($counts['late']) ? 'color:#b42318' : '' ?>"><?= (int)($counts['late'] ?? 0) ?></div>
+                        <div class="n">waiting, but the leave has begun</div>
+                    </div>
+                    <div class="rm-stat"><i class="bi bi-calendar-event"></i>
+                        <div class="k">Starting this week</div>
+                        <div class="v"><?= (int)($counts['soon'] ?? 0) ?></div>
+                        <div class="n">waiting, starts in the next 7 days</div>
+                    </div>
+                    <div class="rm-stat"><i class="bi bi-person-dash"></i>
+                        <div class="k">Away today</div>
+                        <div class="v"><?= (int)($counts['away_today'] ?? 0) ?></div>
+                        <div class="n"><?= $is_admin ? 'people' : 'of your team' ?> on approved leave</div>
+                    </div>
+                </div>
 
-                <!-- Reports -->
-                <div class="col-12">
-                    <div class="card">
-
-                        <div class="card-body">
-                            <br>
-
-                            <?php if (!empty($message)): ?>
-                                <div class="alert alert-<?php echo $message_type; ?> alert-dismissible fade show" role="alert">
-                                    <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button>
-                                    <i class="bi <?php echo $message_type == 'success' ? 'bi-check-circle' : 'bi-exclamation-triangle'; ?>"></i>
-                                    <span><?php echo $message; ?></span>
-                                </div>
+                <div class="la-card">
+                    <div class="la-bar">
+                        <div class="la-tabs">
+                            <?php foreach (['waiting' => ['Waiting', 'waiting'], 'Approved' => ['Approved', 'approved'], 'Rejected' => ['Rejected', 'rejected'], 'all' => ['All', 'all_n']] as $k => [$label, $ck]): ?>
+                                <a class="la-tab <?= $tab === $k ? 'on' : '' ?>" href="<?= $h($selfUrl(['tab' => $k])) ?>"><?= $label ?><span class="n"><?= (int)($counts[$ck] ?? 0) ?></span></a>
+                            <?php endforeach; ?>
+                        </div>
+                        <form method="get" class="la-filters">
+                            <input type="hidden" name="tab" value="<?= $h($tab) ?>">
+                            <input type="search" name="q" class="form-control form-control-sm q" placeholder="Name, applicant ID or leave ID" value="<?= $h($q) ?>">
+                            <select name="type" class="form-select form-select-sm">
+                                <option value="">All types</option>
+                                <?php foreach ($types as $t): ?><option <?= $type_filter === $t ? 'selected' : '' ?>><?= $t ?></option><?php endforeach; ?>
+                            </select>
+                            <?php if ($tab !== 'waiting'): ?>
+                                <select name="lyear" class="form-select form-select-sm" title="Leave year">
+                                    <?php foreach ($years as $y): ?><option <?= $lyear === $y ? 'selected' : '' ?>><?= $y ?></option><?php endforeach; ?>
+                                </select>
                             <?php endif; ?>
+                            <input type="date" name="from" class="form-control form-control-sm" value="<?= $h($date_from) ?>" title="Leave on or after">
+                            <input type="date" name="to" class="form-control form-control-sm" value="<?= $h($date_to) ?>" title="Leave on or before">
+                            <button class="btn btn-primary btn-sm" type="submit"><i class="bi bi-funnel"></i> Apply</button>
+                            <?php if ($filtered): ?><a class="btn btn-light btn-sm" href="leave_approval.php?tab=<?= $h($tab) ?>">Reset</a><?php endif; ?>
+                        </form>
+                    </div>
 
-                            <div class="calendar-view-selector mb-3">
-                                <div class="btn-group" role="group">
-                                    <input type="radio" class="btn-check" name="view-type" id="view-table" autocomplete="off" <?php echo (!isset($_GET['view']) || $_GET['view'] == 'list') ? 'checked' : ''; ?>>
-                                    <label class="btn btn-outline-primary" for="view-table">
-                                        <i class="bi bi-list"></i> Table View
-                                    </label>
-
-                                    <input type="radio" class="btn-check" name="view-type" id="view-calendar" autocomplete="off" <?php echo (isset($_GET['view']) && $_GET['view'] == 'calendar') ? 'checked' : ''; ?>>
-                                    <label class="btn btn-outline-primary" for="view-calendar">
-                                        <i class="bi bi-calendar"></i> Calendar View
-                                    </label>
-                                </div>
-                            </div>
-
-                            <!-- TABLE VIEW SECTION -->
-                            <div id="table-view-section">
-                                <div class="row align-items-center">
-                                    <div class="col-md-12">
-                                        <form action="" method="POST" class="mb-3">
-                                            <div class="form-group d-inline-block">
-                                                <div class="col2 d-inline-block">
-                                                    <input name="leave_id" id="leave_id" class="form-control d-inline-block" style="width:max-content;"
-                                                        placeholder="Leave ID" value="<?php echo $leave_id ?>"
-                                                        <?php echo empty($leave_id) ? 'disabled' : '' ?>>
-
-                                                    <input name="applicant_id" id="applicant_id" class="form-control d-inline-block" style="width:max-content;" placeholder="Applicant ID" value="<?php echo $applicant_id ?>">
-
-                                                    <select name="lyear" id="lyear" class="form-select d-inline-block" style="width:max-content;" required>
-                                                        <?php if ($lyear == null) { ?>
-                                                            <option disabled selected hidden>Academic Year</option>
-                                                        <?php } else { ?>
-                                                            <option hidden selected><?php echo $lyear ?></option>
-                                                        <?php } ?>
-                                                        <?php
-                                                        $currentYear = (in_array(date('m'), [1, 2, 3])) ? date('Y') - 1 : date('Y');
-                                                        for ($i = 0; $i < 5; $i++) {
-                                                            $startYear = $currentYear;
-                                                            $endYear = $startYear + 1;
-                                                            echo "<option value='$startYear-$endYear'>$startYear-$endYear</option>";
-                                                            $currentYear--;
-                                                        }
-                                                        ?>
-                                                    </select>
-
-                                                    <select name="status_filter" id="status_filter" class="form-select d-inline-block" style="width:max-content;">
-                                                        <option value="" <?php echo $status_filter == '' ? 'selected' : ''; ?> disabled>Select Status</option>
-                                                        <option value="Pending" <?php echo $status_filter == 'Pending' ? 'selected' : ''; ?>>Pending</option>
-                                                        <option value="Under review" <?php echo $status_filter == 'Under review' ? 'selected' : ''; ?>>Under Review</option>
-                                                        <option value="Approved" <?php echo $status_filter == 'Approved' ? 'selected' : ''; ?>>Approved</option>
-                                                        <option value="Rejected" <?php echo $status_filter == 'Rejected' ? 'selected' : ''; ?>>Rejected</option>
-                                                    </select>
-
-                                                    <select name="type_filter" id="type_filter" class="form-select d-inline-block" style="width:max-content;">
-                                                        <option value="" <?php echo $type_filter == '' ? 'selected' : ''; ?> disabled>Select Type</option>
-                                                        <option value="Sick Leave" <?php echo $type_filter == 'Sick Leave' ? 'selected' : ''; ?>>Sick Leave</option>
-                                                        <option value="Casual Leave" <?php echo $type_filter == 'Casual Leave' ? 'selected' : ''; ?>>Casual Leave</option>
-                                                        <option value="Leave Without Pay" <?php echo $type_filter == 'Leave Without Pay' ? 'selected' : ''; ?>>Leave Without Pay</option>
-                                                        <option value="Adjustment Leave" <?php echo $type_filter == 'Adjustment Leave' ? 'selected' : ''; ?>>Adjustment Leave</option>
-                                                    </select>
-                                                    <input type="date" name="date_from" id="date_from" class="form-control d-inline-block" style="width:max-content;"
-                                                        placeholder="From Date" value="<?php echo $_POST['date_from'] ?? ''; ?>">
-                                                    <input type="date" name="date_to" id="date_to" class="form-control d-inline-block" style="width:max-content;"
-                                                        placeholder="To Date" value="<?php echo $_POST['date_to'] ?? ''; ?>">
+                    <?php if (!$resultArr): ?>
+                        <div class="rm-empty py-5"><i class="bi <?= $tab === 'waiting' ? 'bi-check2-circle' : 'bi-inbox' ?>"></i><?= $tab === 'waiting' ? 'Nothing is waiting for review.' : 'No leave requests here.' ?></div>
+                    <?php else: ?>
+                        <div class="table-responsive">
+                            <table class="la-t" id="table-id">
+                                <thead>
+                                    <tr>
+                                        <th style="width:30px"><input type="checkbox" class="form-check-input" id="selAll" title="Select all waiting"></th>
+                                        <th>Applicant</th>
+                                        <th>Dates</th>
+                                        <th class="text-center">Days</th>
+                                        <th>Leave</th>
+                                        <th>Status</th>
+                                        <th class="text-end"></th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    <?php foreach ($resultArr as $a):
+                                        $st = $a['status'] ?: 'Pending';
+                                        $open = in_array($st, ['Pending', 'Under review'], true);
+                                        [$wc, $wt] = $when($a['fromdate'], $a['todate']);
+                                        $cm = (string)($a['applicantcomment'] ?? '');
+                                        $d = [
+                                            'id' => $a['leaveid'], 'name' => $a['applicant_name'] ?: $a['applicantid'], 'applicant' => $a['applicantid'], 'role' => $a['applicant_role'],
+                                            'type' => $a['typeofleave'], 'shift' => $a['shift'], 'halfday' => (int)$a['halfday'] === 1, 'reason' => $a['creason'], 'comment' => $cm,
+                                            'dates' => lv_range($a['fromdate'], $a['todate']), 'days' => lv_num($a['days']), 'applied' => date('d M Y, h:i A', strtotime($a['timestamp'])),
+                                            'by' => $a['appliedby'] === $a['applicantid'] ? 'Self' : ($a['appliedby'] ? 'On behalf (' . $a['appliedby'] . ')' : 'System'),
+                                            'status' => $st, 'reviewer' => trim(($a['reviewer_name'] ?: '') . ($a['reviewer_id'] ? ' (' . $a['reviewer_id'] . ')' : '')),
+                                            'remark' => $a['comment'], 'doc' => $a['doc'] ? $a['docp'] : null, 'open' => $open,
+                                        ]; ?>
+                                        <tr data-d="<?= $h(json_encode($d)) ?>">
+                                            <td><input type="checkbox" class="form-check-input leave-checkbox" value="<?= $h($a['leaveid']) ?>" <?= $open ? '' : 'disabled' ?>></td>
+                                            <td>
+                                                <div class="la-who">
+                                                    <span class="la-av"><?= $h($initials($a['applicant_name'] ?: $a['applicantid'])) ?></span>
+                                                    <div>
+                                                        <div class="la-name"><?= $h($a['applicant_name'] ?: $a['applicantid']) ?></div>
+                                                        <div class="la-sub"><?= $h($a['applicantid']) ?><?= $a['applicant_role'] ? ' · ' . $h($a['applicant_role']) : '' ?><?= $a['filterstatus'] && $a['filterstatus'] !== 'Active' ? ' · <span style="color:#b42318">' . $h($a['filterstatus']) . '</span>' : '' ?></div>
+                                                    </div>
                                                 </div>
-                                            </div>
+                                            </td>
+                                            <td>
+                                                <div class="la-dates"><?= $h(lv_range($a['fromdate'], $a['todate'])) ?></div>
+                                                <?php if ($open || $wc === 'now'): ?><div class="la-when <?= $wc ?: 'later' ?>"><?= $h($wt) ?></div><?php endif; ?>
+                                                <div class="la-sub">applied <?= date('d M', strtotime($a['timestamp'])) ?> · <?= $h($d['by']) ?></div>
+                                            </td>
+                                            <td class="text-center"><span class="la-days"><?= $h(lv_num($a['days'])) ?></span><?= (int)$a['halfday'] === 1 ? '<div class="la-sub">half day</div>' : '' ?></td>
+                                            <td>
+                                                <div class="la-type"><?= $h($a['typeofleave']) ?><?= $a['shift'] ? ' <span class="la-sub">· ' . $h($a['shift']) . '</span>' : '' ?></div>
+                                                <div class="la-reason"><?= $h($a['creason']) ?><?php if ($cm !== ''): ?><?= $a['creason'] ? ' – ' : '' ?><?php if (mb_strlen($cm) > 70): ?><?= $h(mb_substr($cm, 0, 70)) ?><span class="dots">… <a href="#" class="js-more">more</a></span><span class="more"><?= $h(mb_substr($cm, 70)) ?></span><?php else: ?><?= $h($cm) ?><?php endif; ?><?php endif; ?></div>
+                                                <?php if ($a['doc']): ?><a href="#" class="la-sub js-doc" data-doc="<?= $h($a['docp']) ?>"><i class="bi bi-paperclip"></i> Document</a><?php endif; ?>
+                                            </td>
+                                            <td>
+                                                <?= lv_pill($st) ?>
+                                                <?php if (!$open || $a['comment']): ?>
+                                                    <div class="la-rev"><?= $a['reviewer_name'] || $a['reviewer_id'] ? 'by ' . $h($a['reviewer_name'] ?: $a['reviewer_id']) : '' ?><?= $a['comment'] ? ($a['reviewer_name'] || $a['reviewer_id'] ? ': ' : '') . '“' . $h(mb_strimwidth((string)$a['comment'], 0, 80, '…')) . '”' : '' ?></div>
+                                                <?php endif; ?>
+                                            </td>
+                                            <td>
+                                                <div class="la-act">
+                                                    <?php if ($open): ?>
+                                                        <button type="button" class="la-ok js-quick" data-st="Approved" title="Approve"><i class="bi bi-check-lg"></i> Approve</button>
+                                                        <button type="button" class="la-no js-quick" data-st="Rejected" title="Reject"><i class="bi bi-x-lg"></i></button>
+                                                    <?php endif; ?>
+                                                    <button type="button" class="la-ic js-view" title="Details"><i class="bi bi-three-dots"></i></button>
+                                                </div>
+                                            </td>
+                                        </tr>
+                                    <?php endforeach; ?>
+                                </tbody>
+                            </table>
+                        </div>
+                        <?php if (count($resultArr) >= 500): ?><div class="la-sub p-2">Showing the first 500. Narrow the search to see more.</div><?php endif; ?>
+                    <?php endif; ?>
+                </div>
 
-                                            <div class="col2 left mb-3 d-inline-block">
-                                                <button type="submit" name="search_by_id" class="btn btn-primary">
-                                                    <i class="bi bi-filter"></i>&nbsp;Search
-                                                </button>
-                                                <a href="<?php echo $_SERVER['PHP_SELF']; ?>" class="btn btn-secondary">
-                                                    <i class="bi bi-arrow-clockwise"></i>&nbsp;Reset Filters
-                                                </a>
-                                            </div>
-                                            <!-- Checkbox to toggle Leave ID filter -->
-                                            <div class="form-check d-inline-block me-2">
-                                                <input class="form-check-input" type="checkbox" name="enable_leave_id" id="enable_leave_id"
-                                                    <?php echo !empty($leave_id) ? 'checked' : '' ?>>
-                                                <label class="form-check-label" for="enable_leave_id">Search by Leave ID</label>
-                                            </div>
-                                        </form>
-                                    </div>
+                <div class="la-bulk" id="bulkBar">
+                    <span><b id="bulkN">0</b> selected</span>
+                    <div class="d-flex gap-2 flex-wrap">
+                        <button type="button" class="btn btn-success btn-sm js-bulk" data-st="Approved"><i class="bi bi-check-lg"></i> Approve</button>
+                        <button type="button" class="btn btn-light btn-sm js-bulk" data-st="Under review">Under review</button>
+                        <button type="button" class="btn btn-danger btn-sm js-bulk" data-st="Rejected"><i class="bi bi-x-lg"></i> Reject</button>
+                        <button type="button" class="btn btn-link btn-sm text-white" id="bulkClear">Clear</button>
+                    </div>
+                </div>
+            </div>
 
-                                    <div class="col-md-12 text-end">
-                                        <button id="bulk-review-button" class="btn btn-primary" disabled>Bulk Review (0)</button>
-                                    </div>
-                                </div>
-
-                                <!-- Bulk Review Modal -->
-                                <div class="modal fade" id="bulkReviewModal" tabindex="-1" aria-labelledby="bulkReviewModalLabel" aria-hidden="true">
-                                    <div class="modal-dialog">
-                                        <div class="modal-content">
-                                            <div class="modal-header">
-                                                <h5 class="modal-title" id="bulkReviewModalLabel">Bulk Review</h5>
-                                                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
-                                            </div>
-                                            <div class="modal-body">
-                                                <form id="bulk-review-form" action="" method="POST">
-                                                    <input type="hidden" name="form-type" value="bulkapproval">
-                                                    <div class="mb-3">
-                                                        <label for="bulk-status" class="form-label">Status</label>
-                                                        <select name="bulk_status" id="bulk-status" class="form-select" required>
-                                                            <option disabled selected hidden>Select Status</option>
-                                                            <option value="Approved">Approved</option>
-                                                            <option value="Under review">Under review</option>
-                                                            <option value="Rejected">Rejected</option>
-                                                        </select>
-                                                    </div>
-                                                    <div class="mb-3">
-                                                        <label for="bulk_comment" class="form-label">Remarks</label>
-                                                        <textarea name="bulk_comment" id="bulk_comment" class="form-control" placeholder="Remarks"></textarea>
-                                                    </div>
-                                                    <button type="submit" class="btn btn-primary">Apply</button>
-                                                </form>
-                                            </div>
-                                        </div>
-                                    </div>
-                                </div>
-
-                                <form id="main-form" method="POST" action="">
-                                    <input type="hidden" name="form-type" value="bulkapproval">
-
-                                    <div class="table-responsive">
-                                        <table class="table" id="table-id">
-                                            <thead>
-                                                <tr>
-                                                    <th class="checkbox-cell"></th>
-                                                    <th>Leave ID</th>
-                                                    <th>Applicant</th>
-                                                    <th>Applied On</th>
-                                                    <th>From - To Date</th>
-                                                    <th>Days</th>
-                                                    <th>Leave Details</th>
-                                                    <th>Applied by</th>
-                                                    <th>Status</th>
-                                                    <th>Reviewer</th>
-                                                    <th width="15%">Remarks</th>
-                                                </tr>
-                                            </thead>
-                                            <tbody>
-                                                <?php if (!empty($resultArr)) { ?>
-                                                    <?php foreach ($resultArr as $array) { ?>
-                                                        <tr>
-                                                            <td class="checkbox-cell">
-                                                                <input
-                                                                    type="checkbox"
-                                                                    class="form-check-input leave-checkbox"
-                                                                    name="leave_ids[]"
-                                                                    value="<?php echo $array['leaveid']; ?>"
-                                                                    <?php echo ($array['status'] === 'Approved' || $array['status'] === 'Rejected') ? 'disabled' : ''; ?>>
-                                                            </td>
-                                                            <td>
-                                                                <?php if ($array['doc'] != null): ?>
-                                                                    <a href="javascript:void(0)" onclick="showpdf('<?php echo $array['docp']; ?>')">
-                                                                        <?php echo $array['leaveid']; ?>
-                                                                    </a>
-                                                                <?php else: ?>
-                                                                    <?php echo $array['leaveid']; ?>
-                                                                <?php endif; ?>
-                                                            </td>
-                                                            <td><?php echo $array['applicantid'] . '<br>' . $array['applicant_name']; ?></td>
-                                                            <td><?php echo date("d/m/Y g:i a", strtotime($array['timestamp'])); ?></td>
-                                                            <td><?php echo date("d/m/Y", strtotime($array['fromdate'])) . ' - ' . date("d/m/Y", strtotime($array['todate'])); ?></td>
-                                                            <td><?php echo $array['days']; ?></td>
-                                                            <td>
-                                                                <?php
-                                                                $typeofLeave = htmlspecialchars($array['typeofleave'] ?? '');
-                                                                $shift = htmlspecialchars($array['shift'] ?? '');
-                                                                echo $typeofLeave . ($shift ? '-' . $shift : '') . '<br>' . $array['creason'] . '<br>';
-
-                                                                $applicantComment = isset($array['applicantcomment']) ? $array['applicantcomment'] : '';
-                                                                $shortComment = strlen($applicantComment) > 30 ? substr($applicantComment, 0, 30) . "..." : $applicantComment;
-                                                                echo '<span class="short-comment">' . htmlspecialchars($shortComment) . '</span>';
-                                                                echo '<span class="full-comment" style="display: none;">' . htmlspecialchars($applicantComment) . '</span>';
-
-                                                                if (strlen($applicantComment) > 30) {
-                                                                    echo ' <a href="#" class="more-link">more</a>';
-                                                                }
-                                                                ?>
-                                                            </td>
-                                                            <td>
-                                                                <?php echo ($array['appliedby'] === $array['applicantid']) ? 'Self' : 'System';  ?>
-                                                            </td>
-                                                            <td>
-                                                                <?php echo $array['status']; ?>
-                                                            </td>
-                                                            <td>
-                                                                <?php echo $array['reviewer_id'] . '<br>' . $array['reviewer_name']; ?>
-                                                            </td>
-                                                            <td>
-                                                                <?php echo $array['comment']; ?>
-                                                            </td>
-                                                        </tr>
-                                                    <?php } ?>
-                                                <?php } else { ?>
-                                                    <tr>
-                                                        <td colspan="11">No records found or you are not authorized to view this data.</td>
-                                                    </tr>
-                                                <?php } ?>
-                                            </tbody>
-                                        </table>
-                                    </div>
-                                </form>
-                            </div>
-
-                            <!-- CALENDAR VIEW SECTION -->
+            <!-- CALENDAR VIEW (unchanged) -->
                             <div id="calendar-view-section" style="display: none;">
                                 <div class="lc">
                                     <!-- Side panel -->
@@ -777,42 +649,73 @@ $resultArr = $result ? pg_fetch_all($result) : [];
                                         </div>
                                     </div>
                                 </div>
-                            </div>
-                        </div>
-                    </div>
-                </div><!-- End Reports -->
-            </div>
         </section>
+    </main>
 
-    </main><!-- End #main -->
+    <!-- Review (one or many) -->
+    <div class="modal fade" id="reviewModal" tabindex="-1" aria-hidden="true">
+        <div class="modal-dialog modal-dialog-centered">
+            <div class="modal-content">
+                <form method="post" id="reviewForm">
+                    <input type="hidden" name="form-type" value="bulkapproval">
+                    <input type="hidden" name="back" value="<?= $h($selfUrl()) ?>">
+                    <div class="modal-header">
+                        <h5 class="modal-title" id="reviewTitle">Review</h5>
+                        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                    </div>
+                    <div class="modal-body">
+                        <div id="reviewWho" class="la-box mt-0 mb-3"></div>
+                        <label class="form-label fw-semibold small">Decision</label>
+                        <div class="d-flex gap-2 mb-3" id="reviewSt">
+                            <input type="radio" class="btn-check" name="bulk_status" id="rsA" value="Approved"><label class="btn btn-outline-success btn-sm" for="rsA"><i class="bi bi-check-lg"></i> Approve</label>
+                            <input type="radio" class="btn-check" name="bulk_status" id="rsU" value="Under review"><label class="btn btn-outline-secondary btn-sm" for="rsU">Under review</label>
+                            <input type="radio" class="btn-check" name="bulk_status" id="rsR" value="Rejected"><label class="btn btn-outline-danger btn-sm" for="rsR"><i class="bi bi-x-lg"></i> Reject</label>
+                        </div>
+                        <label class="form-label fw-semibold small" for="bulk_comment">Remark <span class="la-sub" id="remarkHint">(optional)</span></label>
+                        <textarea name="bulk_comment" id="bulk_comment" class="form-control" rows="2" placeholder="The applicant sees this in the email"></textarea>
+                        <div class="la-sub mt-2"><i class="bi bi-envelope"></i> The applicant gets an email with your decision.</div>
+                    </div>
+                    <div class="modal-footer">
+                        <button type="button" class="btn btn-light" data-bs-dismiss="modal">Cancel</button>
+                        <button type="submit" class="btn btn-primary" id="reviewGo">Save</button>
+                    </div>
+                </form>
+            </div>
+        </div>
+    </div>
+
+    <!-- Leave details (list) -->
+    <div class="modal fade" id="detailModal" tabindex="-1" aria-hidden="true">
+        <div class="modal-dialog modal-dialog-centered modal-lg modal-dialog-scrollable">
+            <div class="modal-content">
+                <div class="modal-header">
+                    <h5 class="modal-title"><span id="dmTitle"></span> <span id="dmPill"></span></h5>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                </div>
+                <div class="modal-body" id="dmBody"></div>
+                <div class="modal-footer" id="dmFoot"></div>
+            </div>
+        </div>
+    </div>
 
     <!-- PDF Viewer Modal -->
     <div class="modal fade" id="pdfViewerModal" tabindex="-1" aria-labelledby="pdfViewerModalLabel" aria-hidden="true">
         <div class="modal-dialog modal-dialog-scrollable modal-lg">
             <div class="modal-content">
                 <div class="modal-header">
-                    <h5 class="modal-title" id="pdfViewerModalLabel">Document Viewer</h5>
+                    <h5 class="modal-title" id="pdfViewerModalLabel">Document</h5>
                     <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
                 </div>
                 <div class="modal-body">
                     <iframe id="pdf-viewer" class="pdf-viewer" src="" sandbox="allow-scripts allow-same-origin"></iframe>
-                </div>
-                <div class="modal-footer">
-                    <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Close</button>
                 </div>
             </div>
         </div>
     </div>
 
     <a href="#" class="back-to-top d-flex align-items-center justify-content-center"><i class="bi bi-arrow-up-short"></i></a>
-
-    <!-- Vendor JS Files -->
-    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.2.3/dist/js/bootstrap.bundle.min.js" integrity="sha384-kenU1KFdBIe4zVF0s0G1M5b4hcpxyD9F7jL+jjXkk+Q2h455rYXK/7HAuoJl+0I4" crossorigin="anonymous"></script>
-
-    <!-- Template Main JS File -->
+    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.2.3/dist/js/bootstrap.bundle.min.js"></script>
     <script src="../assets_new/js/main.js"></script>
-
-
     <script>
         // ---- Calendar view (same layout as the interview slots calendar)
         let calendarInitialized = false;
@@ -1109,152 +1012,105 @@ $resultArr = $result ? pg_fetch_all($result) : [];
             }
             return { init };
         })();
-        // Make the entire row clickable to toggle the checkbox
-        document.querySelectorAll('#table-view-section tbody tr').forEach(row => {
-            row.addEventListener('click', (e) => {
-                // Check if the click was on a checkbox, link, or button to avoid unwanted toggling
-                if (e.target.tagName !== 'INPUT' && e.target.tagName !== 'A' && e.target.tagName !== 'BUTTON') {
-                    const checkbox = row.querySelector('td .leave-checkbox');
-                    if (checkbox && !checkbox.disabled) {
-                        checkbox.checked = !checkbox.checked;
 
-                        // Trigger the change event manually to update the bulk review button
-                        checkbox.dispatchEvent(new Event('change', {
-                            bubbles: true
-                        }));
-                    }
-                }
-            });
-        });
-
-        $(document).ready(function() {
-            <?php if (!empty($resultArr)) : ?>
-                // Initialize DataTables only if resultArr is not empty
-                $('#table-id').DataTable({
-                    "order": [] // Disable initial sorting
-                });
-            <?php endif; ?>
-        });
-
-        // PDF viewer function
+        // ---- List view
         function showpdf(docUrl) {
-            $('#pdf-viewer').attr('src', docUrl);
-            $('#pdfViewerModal').modal('show');
+            document.getElementById('pdf-viewer').src = docUrl;
+            bootstrap.Modal.getOrCreateInstance(document.getElementById('pdfViewerModal')).show();
         }
+        (function() {
+            const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+            const pill = s => { const c = { Approved: 'ok', Rejected: 'bad', Pending: 'wait', 'Under review': 'wait' }[s] || 'muted'; return `<span class="rm-pill ${c}">${esc(s)}</span>`; };
+            const table = document.getElementById('table-id');
+            const bar = document.getElementById('bulkBar');
+            const reviewModal = new bootstrap.Modal(document.getElementById('reviewModal'));
+            const detailModal = new bootstrap.Modal(document.getElementById('detailModal'));
+            const form = document.getElementById('reviewForm');
+            let target = [];
 
-        // Function to update the bulk review button
-        function updateBulkReviewButton() {
-            // Only count checkboxes inside the table
-            const selectedCount = document.querySelectorAll('.leave-checkbox:checked').length;
-            const bulkReviewButton = document.getElementById('bulk-review-button');
-            bulkReviewButton.textContent = `Bulk Review (${selectedCount})`;
-            bulkReviewButton.disabled = selectedCount === 0;
-        }
-
-        // Attach event listeners to table checkboxes only
-        document.querySelectorAll('.leave-checkbox').forEach(checkbox => {
-            checkbox.addEventListener('change', updateBulkReviewButton);
-        });
-
-        // Initial update of the button
-        updateBulkReviewButton();
-
-        // Open the bulk review modal and populate selected IDs
-        document.getElementById('bulk-review-button').addEventListener('click', () => {
-            const selectedIds = getSelectedIds();
-            if (selectedIds.length > 0) {
-                // Initialize and show the modal
-                const bulkReviewModal = new bootstrap.Modal(document.getElementById('bulkReviewModal'));
-                bulkReviewModal.show();
-            } else {
-                alert('Please select at least one leave request to proceed.');
+            const boxes = () => table ? [...table.querySelectorAll('.leave-checkbox:not(:disabled)')] : [];
+            const picked = () => boxes().filter(b => b.checked);
+            const refresh = () => {
+                const n = picked().length;
+                document.getElementById('bulkN').textContent = n;
+                bar.classList.toggle('on', n > 0);
+                boxes().forEach(b => b.closest('tr').classList.toggle('sel', b.checked));
+                const all = document.getElementById('selAll');
+                if (all) { all.checked = n > 0 && n === boxes().length; all.indeterminate = n > 0 && n < boxes().length; }
+            };
+            if (table) {
+                table.addEventListener('change', e => { if (e.target.classList.contains('leave-checkbox')) refresh(); });
+                const all = document.getElementById('selAll');
+                if (all) all.addEventListener('change', () => { boxes().forEach(b => b.checked = all.checked); refresh(); });
+                table.addEventListener('click', e => {
+                    const tr = e.target.closest('tr[data-d]'); if (!tr) return;
+                    const d = JSON.parse(tr.dataset.d);
+                    if (e.target.closest('.js-more')) { e.preventDefault(); e.target.closest('.la-reason').classList.add('open'); return; }
+                    if (e.target.closest('.js-doc')) { e.preventDefault(); showpdf(e.target.closest('.js-doc').dataset.doc); return; }
+                    if (e.target.closest('.js-quick')) { review([d], e.target.closest('.js-quick').dataset.st); return; }
+                    if (e.target.closest('.js-view')) { details(d); return; }
+                    if (e.target.closest('input, a, button')) return;
+                    details(d);
+                });
             }
-        });
+            document.getElementById('bulkClear').addEventListener('click', () => { boxes().forEach(b => b.checked = false); refresh(); });
+            document.querySelectorAll('.js-bulk').forEach(b => b.addEventListener('click', () => {
+                const ds = picked().map(x => JSON.parse(x.closest('tr').dataset.d));
+                if (ds.length) review(ds, b.dataset.st);
+            }));
 
-        // Handle form submission from the modal
-        document.getElementById('bulk-review-form').addEventListener('submit', function(e) {
-            // Get selected IDs
-            const selectedIds = getSelectedIds();
-
-            // Create hidden inputs for each selected ID
-            selectedIds.forEach(id => {
-                const input = document.createElement('input');
-                input.type = 'hidden';
-                input.name = 'leave_ids[]';
-                input.value = id;
-                this.appendChild(input);
-            });
-
-            // The form will now submit with all the necessary data
-        });
-
-        // Function to get selected IDs (only from table checkboxes)
-        function getSelectedIds() {
-            const selectedIds = [];
-            document.querySelectorAll('.leave-checkbox:checked').forEach(checkbox => {
-                selectedIds.push(checkbox.value);
-            });
-            return selectedIds;
-        }
-
-        // Use event delegation for dynamically created rows
-        $('#table-id').on('click', '.more-link', function(e) {
-            e.preventDefault();
-            var shortComment = $(this).siblings('.short-comment');
-            var fullComment = $(this).siblings('.full-comment');
-            if (fullComment.is(':visible')) {
-                shortComment.show();
-                fullComment.hide();
-                $(this).text('more');
-            } else {
-                shortComment.hide();
-                fullComment.show();
-                $(this).text('less');
+            const setHint = () => {
+                const st = (form.querySelector('[name=bulk_status]:checked') || {}).value;
+                const rej = st === 'Rejected';
+                document.getElementById('remarkHint').textContent = rej ? '(needed when rejecting)' : '(optional)';
+                document.getElementById('bulk_comment').required = rej;
+                const go = document.getElementById('reviewGo');
+                go.className = 'btn ' + (rej ? 'btn-danger' : st === 'Approved' ? 'btn-success' : 'btn-primary');
+                go.textContent = rej ? 'Reject' : st === 'Approved' ? 'Approve' : 'Save';
+            };
+            form.querySelectorAll('[name=bulk_status]').forEach(r => r.addEventListener('change', setHint));
+            function review(ds, st) {
+                target = ds;
+                form.querySelectorAll('input[name="leave_ids[]"]').forEach(i => i.remove());
+                ds.forEach(d => { const i = document.createElement('input'); i.type = 'hidden'; i.name = 'leave_ids[]'; i.value = d.id; form.appendChild(i); });
+                document.getElementById('reviewTitle').textContent = ds.length === 1 ? 'Review leave ' + ds[0].id : 'Review ' + ds.length + ' leave requests';
+                const days = ds.reduce((t, d) => t + (parseFloat(d.days) || 0), 0);
+                document.getElementById('reviewWho').innerHTML = ds.length === 1
+                    ? `<b>${esc(ds[0].name)}</b> <span class="la-sub">${esc(ds[0].applicant)}</span><div class="la-sub">${esc(ds[0].type)} · ${esc(ds[0].dates)} · ${esc(ds[0].days)} day${ds[0].days === '1' ? '' : 's'}</div>`
+                    : `<b>${ds.length} requests</b> · ${days} days<div class="la-sub">${ds.slice(0, 4).map(d => esc(d.name)).join(', ')}${ds.length > 4 ? ' and ' + (ds.length - 4) + ' more' : ''}</div>`;
+                form.querySelectorAll('[name=bulk_status]').forEach(r => r.checked = r.value === st);
+                document.getElementById('bulk_comment').value = '';
+                setHint();
+                detailModal.hide();
+                reviewModal.show();
+                setTimeout(() => document.getElementById('bulk_comment').focus(), 300);
             }
-        });
-    </script>
-    <script>
-        document.addEventListener('DOMContentLoaded', function() {
-            const enableLeaveIdCheckbox = document.getElementById('enable_leave_id');
-            const leaveIdInput = document.getElementById('leave_id');
-            const applicantIdInput = document.getElementById('applicant_id');
-            const lyearSelect = document.getElementById('lyear');
-            const statusFilterSelect = document.getElementById('status_filter');
-            const typeFilterSelect = document.getElementById('type_filter');
-            const dateFromInput = document.getElementById('date_from');
-            const dateToInput = document.getElementById('date_to');
+            form.addEventListener('submit', () => { const b = document.getElementById('reviewGo'); setTimeout(() => { b.disabled = true; b.innerHTML = '<span class="spinner-border spinner-border-sm"></span> Saving…'; }, 0); });
 
-            function toggleFilters() {
-                const isLeaveIdEnabled = enableLeaveIdCheckbox.checked;
-
-                // Toggle Leave ID field
-                leaveIdInput.disabled = !isLeaveIdEnabled;
-
-                // Toggle other filters
-                applicantIdInput.disabled = isLeaveIdEnabled;
-                lyearSelect.disabled = isLeaveIdEnabled;
-                statusFilterSelect.disabled = isLeaveIdEnabled;
-                typeFilterSelect.disabled = isLeaveIdEnabled;
-                dateFromInput.disabled = isLeaveIdEnabled;
-                dateToInput.disabled = isLeaveIdEnabled;
-
-                // Clear other filters when Leave ID is enabled
-                if (isLeaveIdEnabled) {
-                    applicantIdInput.value = '';
-                    // Don't clear lyear as it's required
-                    statusFilterSelect.value = '';
-                    typeFilterSelect.value = '';
-                    dateFromInput.value = '';
-                    dateToInput.value = '';
-                }
+            function details(d) {
+                document.getElementById('dmTitle').textContent = 'Leave ' + d.id;
+                document.getElementById('dmPill').innerHTML = pill(d.status);
+                const rows = [['Applicant', `<b>${esc(d.name)}</b> <span class="la-sub">${esc(d.applicant)}${d.role ? ' · ' + esc(d.role) : ''}</span>`], ['Leave', esc(d.type) + (d.shift ? ' · ' + esc(d.shift) : '') + (d.halfday ? ' · half day' : '')],
+                    ['Dates', esc(d.dates) + ' · <b>' + esc(d.days) + '</b> day' + (d.days === '1' ? '' : 's')], ['Reason', esc(d.reason || '—')], ['Note', d.comment ? esc(d.comment) : null],
+                    ['Applied', esc(d.applied) + ' · ' + esc(d.by)], ['Document', d.doc ? `<a href="#" onclick="showpdf('${esc(d.doc)}');return false"><i class="bi bi-paperclip"></i> Open</a>` : null],
+                    ['Reviewed by', d.reviewer ? esc(d.reviewer) : null], ['Remark', d.remark ? esc(d.remark) : null]].filter(r => r[1]);
+                document.getElementById('dmBody').innerHTML = '<div class="la-kv">' + rows.map(r => `<span class="k">${r[0]}</span><span>${r[1]}</span>`).join('') + '</div><div id="dmMore"><div class="la-box"><span class="spinner-border spinner-border-sm text-primary"></span> Loading balance and team…</div></div>';
+                document.getElementById('dmFoot').innerHTML = d.open
+                    ? '<button type="button" class="btn btn-light" data-st="Under review">Under review</button><button type="button" class="btn btn-outline-danger" data-st="Rejected">Reject</button><button type="button" class="btn btn-success" data-st="Approved"><i class="bi bi-check-lg"></i> Approve</button>'
+                    : '<button type="button" class="btn btn-light" data-bs-dismiss="modal">Close</button>';
+                document.getElementById('dmFoot').querySelectorAll('[data-st]').forEach(b => b.onclick = () => review([d], b.dataset.st));
+                detailModal.show();
+                fetch('leave_approval.php?ajax=detail&id=' + encodeURIComponent(d.id)).then(r => r.json()).then(x => {
+                    if (!x.ok) { document.getElementById('dmMore').innerHTML = ''; return; }
+                    const b = x.balance, hi = x.history;
+                    let html = `<div class="la-box"><h6>Leave balance (${esc(d.type && d.type.includes('Sick') ? 'sick' : d.type && d.type.includes('Casual') ? 'casual' : 'this year')})</h6>
+                        <div class="la-bal"><div><div class="la-sub">Sick leave left</div><b>${esc(b.sl)}</b> <span class="la-sub">of ${esc(b.sl_credit)}</span></div><div><div class="la-sub">Casual leave left</div><b>${esc(b.cl)}</b> <span class="la-sub">of ${esc(b.cl_credit)}</span></div></div>
+                        <div class="la-sub mt-2">This year: ${hi.n} other request${hi.n === 1 ? '' : 's'} · ${esc(hi.approved_days)} days approved${hi.rejected ? ' · ' + hi.rejected + ' rejected' : ''}. Balance already counts this request unless it is rejected.</div></div>`;
+                    html += '<div class="la-box"><h6>Also away on these days</h6>' + (x.others.length ? x.others.map(o => `<div class="la-oth"><span><b>${esc(o.name)}</b> <span class="la-sub">${esc(o.id)} · ${esc(o.type || '')}</span></span><span class="la-sub">${esc(o.when)} ${pill(o.status)}</span></div>`).join('') : '<div class="la-sub">Nobody else from the team.</div>') + '</div>';
+                    document.getElementById('dmMore').innerHTML = html;
+                }).catch(() => { document.getElementById('dmMore').innerHTML = ''; });
             }
-
-            // Initialize on page load
-            toggleFilters();
-
-            // Add event listener for checkbox changes
-            enableLeaveIdCheckbox.addEventListener('change', toggleFilters);
-        });
+        })();
     </script>
 </body>
 

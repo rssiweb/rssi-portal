@@ -1,9 +1,15 @@
 <?php
+/*
+ * Asset register (GPS)
+ *   Admin  : sees and manages every asset – add, edit, tag, link, bulk update, export.
+ *   Others : see the assets tagged to them, with photo/bill and the last check.
+ * Verification itself happens on scan-asset.php; the report is asset_verification_report.php.
+ */
 require_once __DIR__ . "/../../bootstrap.php";
 include(__DIR__ . "/../image_functions.php");
-
 include("../../util/login_util.php");
 include("../../util/drive.php");
+require_once __DIR__ . "/../../util/asset_util.php";
 
 if (!isLoggedIn("aid")) {
     $_SESSION["login_redirect"] = $_SERVER["PHP_SELF"];
@@ -15,221 +21,243 @@ if (!isLoggedIn("aid")) {
 validation();
 date_default_timezone_set('Asia/Kolkata');
 
-// ======================================================
-// ADMIN: ADD ASSET
-// ======================================================
-if ($role === 'Admin') {
+$h = 'as_h';
+$isAdmin = ($role ?? '') === 'Admin';
+$me = (string)$associatenumber;
+$now = date('Y-m-d H:i:s');
+$PHOTO_DIR = '19maeFLJUscJcS6k2xwR6Y-Bg6LtHG7NR';
+$BILL_DIR = '1TxjIHmYuvvyqe48eg9q_lnsyt1wDq6os';
+$json = function ($d) { header('Content-Type: application/json'); echo json_encode($d); exit; };
+$pgArr = fn(array $a) => '{' . implode(',', array_map(fn($v) => '"' . str_replace(['\\', '"'], ['\\\\', '\\"'], (string)$v) . '"', $a)) . '}';
+$locations = pg_fetch_all(pg_query($con, "SELECT id, name FROM office_locations WHERE is_active = TRUE ORDER BY name")) ?: [];
 
-    if (isset($_POST['form-type']) && $_POST['form-type'] === "addasset") {
-
-        $itemtype       = $_POST['itemtype'] ?? '';
-        $itemname       = $_POST['itemname'] ?? '';
-        $quantity       = (int)($_POST['quantity'] ?? 1);
-        $remarks        = isset($_POST['remarks']) ? htmlspecialchars($_POST['remarks'], ENT_QUOTES, 'UTF-8') : '';
-        $asset_status   = $_POST['asset_status'] ?? '';
-        $asset_category = $_POST['asset_category'] ?? '';
-        $unit_cost      = $_POST['unit_cost'] ?? '';
-        $purchase_date  = $_POST['purchase_date'] ?? '';
-        $now            = date('Y-m-d H:i:s');
-        $collectedby    = $associatenumber;
-
-        if ($itemtype === "") {
-            $_SESSION['error_message'] = "Please select an asset type!";
-            header("Location: " . $_SERVER['PHP_SELF']);
-            exit;
-        }
-
-        // Upload files once
-        $doclink_photo_path = null;
-        $doclink_bill_path  = null;
-
-        if (!empty($_FILES['asset_photo']['name'])) {
-            $doclink_photo_path = uploadeToDrive(
-                $_FILES['asset_photo'],
-                '19maeFLJUscJcS6k2xwR6Y-Bg6LtHG7NR',
-                'photo_' . time()
-            );
-        }
-
-        if (!empty($_FILES['purchase_bill']['name'])) {
-            $doclink_bill_path = uploadeToDrive(
-                $_FILES['purchase_bill'],
-                '1TxjIHmYuvvyqe48eg9q_lnsyt1wDq6os',
-                'bill_' . time()
-            );
-        }
-
-        $successCount = 0;
-
-        for ($i = 1; $i <= max(1, $quantity); $i++) {
-
-            $itemid = "A" . str_replace('.', '', sprintf('%.4f', microtime(true) + $i));
-
-            $insert = "
-                INSERT INTO gps (
-                    itemid, date, itemtype, itemname, quantity, remarks,
-                    collectedby, asset_status, asset_category, unit_cost,
-                    asset_photo, purchase_bill, purchase_date
-                ) VALUES (
-                    '$itemid', '$now', '$itemtype', '$itemname', 1, '$remarks',
-                    '$collectedby', '$asset_status', '$asset_category', '$unit_cost',
-                    '$doclink_photo_path', '$doclink_bill_path', '$purchase_date'
-                )
-            ";
-
-            if (pg_query($con, $insert)) {
-
-                $changes = json_encode([
-                    'itemtype'       => $itemtype,
-                    'itemname'       => $itemname,
-                    'quantity'       => 1,
-                    'asset_status'   => $asset_status,
-                    'collectedby'    => $collectedby,
-                    'remarks'        => $remarks,
-                    'asset_category' => $asset_category,
-                    'unit_cost'      => $unit_cost,
-                    'asset_photo'    => $doclink_photo_path,
-                    'purchase_bill'  => $doclink_bill_path,
-                    'purchase_date'  => $purchase_date
-                ]);
-
-                pg_query($con, "
-                    INSERT INTO gps_history (
-                        itemid, update_type, updatedby, date, changes
-                    ) VALUES (
-                        '$itemid', 'add_asset', '$collectedby', '$now', '$changes'
-                    )
-                ");
-
-                $successCount++;
-            }
-        }
-
-        $_SESSION[$successCount ? 'success_message' : 'error_message']
-            = $successCount ? "$successCount asset(s) added successfully!" : "Error adding assets.";
-
-        header("Location: " . $_SERVER['PHP_SELF']);
+// ---------- Add assets (Admin) ----------
+if ($isAdmin && $_SERVER['REQUEST_METHOD'] === 'POST' && (($_POST['form-type'] ?? '') === 'addasset')) {
+    $itemtype = in_array($_POST['itemtype'] ?? '', ['Purchased', 'Donation'], true) ? $_POST['itemtype'] : '';
+    $cat = in_array($_POST['asset_category'] ?? '', ['fixed', 'consumable'], true) ? $_POST['asset_category'] : '';
+    $name = trim((string)($_POST['itemname'] ?? ''));
+    $qty = max(1, min(200, (int)($_POST['quantity'] ?? 1)));
+    $cost = ($_POST['unit_cost'] ?? '') === '' ? null : (float)$_POST['unit_cost'];
+    $st = in_array($_POST['asset_status'] ?? '', ['Active', 'Inactive'], true) ? $_POST['asset_status'] : 'Active';
+    $pdate = preg_match('/^\d{4}-\d{2}-\d{2}$/', $_POST['purchase_date'] ?? '') ? $_POST['purchase_date'] : null;
+    $remarks = trim((string)($_POST['remarks'] ?? ''));
+    $tag = strtoupper(trim((string)($_POST['taggedto'] ?? '')));
+    $loc = ctype_digit((string)($_POST['location'] ?? '')) ? (int)$_POST['location'] : null;
+    if ($itemtype === '' || $cat === '' || $name === '') {
+        $_SESSION['error_message'] = 'Please give the asset type, category and name.';
+        header('Location: gps.php');
         exit;
     }
-}
-
-// ======================================================
-// READ FILTERS (FOR BOTH ROLES)
-// ======================================================
-$taggedto       = strtoupper($_GET['taggedto'] ?? '');
-$item_type      = $_GET['item_type'] ?? '';
-$assetid        = trim($_GET['assetid'] ?? '');
-$assetstatus    = $_GET['assetstatus'] ?? '';
-$assetcategory  = $_GET['assetcategory'] ?? '';
-
-// ======================================================
-// SESSION MESSAGES
-// ======================================================
-$success_message = $_SESSION['success_message'] ?? null;
-$error_message   = $_SESSION['error_message'] ?? null;
-unset($_SESSION['success_message'], $_SESSION['error_message']);
-
-// ======================================================
-// BUILD CONDITIONS (ROLE SAFE)
-// ======================================================
-$conditions = [];
-
-// Non-Admin base restriction
-if ($role !== 'Admin') {
-    $conditions[] = "gps.taggedto = '$associatenumber'";
-}
-
-// Asset ID search priority
-$isAssetSearch = ($assetid !== '');
-
-if ($isAssetSearch) {
-
-    if (strpos($assetid, ',') !== false) {
-        $ids = array_map('trim', explode(',', $assetid));
-        $ids = array_map(fn($id) => pg_escape_string($con, $id), $ids);
-        $conditions[] = "gps.itemid IN ('" . implode("','", $ids) . "')";
+    $photo = !empty($_FILES['asset_photo']['name']) ? uploadeToDrive($_FILES['asset_photo'], $PHOTO_DIR, 'photo_' . time()) : null;
+    $bill = !empty($_FILES['purchase_bill']['name']) ? uploadeToDrive($_FILES['purchase_bill'], $BILL_DIR, 'bill_' . time()) : null;
+    $ids = [];
+    for ($i = 1; $i <= $qty; $i++) {
+        $id = 'A' . str_replace('.', '', sprintf('%.4f', microtime(true) + $i));
+        $ok = pg_query_params($con, "INSERT INTO gps (itemid, date, itemtype, itemname, quantity, remarks, collectedby, taggedto, asset_status, asset_category, unit_cost, asset_photo, purchase_bill, purchase_date, location)
+                                     VALUES ($1, $2, $3, $4, 1, $5, $6, NULLIF($7, ''), $8, $9, $10, $11, $12, $13, $14)",
+            [$id, $now, $itemtype, $name, $remarks, $me, $tag, $st, $cat, $cost, $photo, $bill, $pdate, $loc]);
+        if (!$ok) continue;
+        $ids[] = $id;
+        pg_query_params($con, "INSERT INTO gps_history (itemid, update_type, updatedby, date, changes) VALUES ($1, 'add_asset', $2, $3, $4)",
+            [$id, $me, $now, json_encode(['itemtype' => $itemtype, 'itemname' => $name, 'quantity' => 1, 'asset_status' => $st, 'collectedby' => $me, 'taggedto' => $tag ?: null,
+                'remarks' => $remarks, 'asset_category' => $cat, 'unit_cost' => $cost, 'asset_photo' => $photo, 'purchase_bill' => $bill, 'purchase_date' => $pdate, 'location' => $loc])]);
+    }
+    if ($ids) {
+        $_SESSION['success_message'] = count($ids) . ' asset' . (count($ids) === 1 ? '' : 's') . ' added: ' . implode(', ', array_slice($ids, 0, 5)) . (count($ids) > 5 ? '…' : '') . '. Print the QR labels from each asset\'s details.';
+        header('Location: gps.php?assetid=' . rawurlencode(implode(',', $ids)));
     } else {
-        $safe = pg_escape_string($con, $assetid);
-        $conditions[] = "(gps.itemid = '$safe' OR gps.itemname ILIKE '%$safe%')";
+        $_SESSION['error_message'] = 'Could not add the asset.';
+        header('Location: gps.php');
     }
+    exit;
+}
+
+// ---------- Edit one asset (Admin) ----------
+if ($isAdmin && $_SERVER['REQUEST_METHOD'] === 'POST' && (($_POST['action'] ?? '') === 'edit')) {
+    $id = (string)($_POST['itemid'] ?? '');
+    $cur = pg_fetch_assoc(pg_query_params($con, "SELECT * FROM gps WHERE itemid = $1", [$id]));
+    if (!$cur) $json(['ok' => false, 'msg' => 'Asset not found.']);
+    $new = [
+        'itemtype' => in_array($_POST['itemtype'] ?? '', ['Purchased', 'Donation'], true) ? $_POST['itemtype'] : $cur['itemtype'],
+        'asset_category' => in_array($_POST['asset_category'] ?? '', ['fixed', 'consumable'], true) ? $_POST['asset_category'] : $cur['asset_category'],
+        'itemname' => trim((string)($_POST['itemname'] ?? $cur['itemname'])),
+        'quantity' => (string)max(1, (int)($_POST['quantity'] ?? $cur['quantity'])),
+        'unit_cost' => ($_POST['unit_cost'] ?? '') === '' ? null : (string)(float)$_POST['unit_cost'],
+        'asset_status' => in_array($_POST['asset_status'] ?? '', ['Active', 'Inactive'], true) ? $_POST['asset_status'] : $cur['asset_status'],
+        'purchase_date' => preg_match('/^\d{4}-\d{2}-\d{2}$/', $_POST['purchase_date'] ?? '') ? $_POST['purchase_date'] : null,
+        'remarks' => trim((string)($_POST['remarks'] ?? '')),
+        'collectedby' => strtoupper(trim((string)($_POST['collectedby'] ?? $cur['collectedby']))),
+        'taggedto' => strtoupper(trim((string)($_POST['taggedto'] ?? ''))) ?: null,
+        'location' => ctype_digit((string)($_POST['location'] ?? '')) ? (string)(int)$_POST['location'] : null,
+    ];
+    if ($new['itemname'] === '') $json(['ok' => false, 'msg' => 'The name cannot be empty.']);
+    $norm = fn($k, $v) => $v === null || $v === '' ? null : ($k === 'unit_cost' ? (string)(float)$v : (string)$v);
+    $changes = [];
+    foreach ($new as $k => $v) if ($norm($k, $cur[$k] ?? null) !== $norm($k, $v)) $changes[$k] = $v;
+    if (!empty($_FILES['asset_photo']['name'])) { $p = uploadeToDrive($_FILES['asset_photo'], $PHOTO_DIR, "photo_path_{$id}_" . time()); if ($p) $changes['asset_photo'] = $p; }
+    if (!empty($_FILES['purchase_bill']['name'])) { $p = uploadeToDrive($_FILES['purchase_bill'], $BILL_DIR, "bill_path_{$id}_" . time()); if ($p) $changes['purchase_bill'] = $p; }
+    // Links
+    $want = array_values(array_unique(array_filter(array_map('strval', json_decode((string)($_POST['linked_assets'] ?? '[]'), true) ?: []), fn($x) => $x !== '' && $x !== $id)));
+    $have = array_column(pg_fetch_all(pg_query_params($con, "SELECT linked_asset_itemid FROM asset_links WHERE asset_itemid = $1 AND is_active", [$id])) ?: [], 'linked_asset_itemid');
+    $add = array_values(array_diff($want, $have));
+    $rem = array_values(array_diff($have, $want));
+    if (!$changes && !$add && !$rem) $json(['ok' => false, 'msg' => 'Nothing changed.']);
+    pg_query($con, "BEGIN");
+    if ($changes) {
+        $set = []; $p = [];
+        foreach ($changes as $k => $v) { $p[] = $v; $set[] = "$k = $" . count($p); }
+        $p[] = $now; $set[] = "lastupdatedon = $" . count($p);
+        $p[] = $me; $set[] = "lastupdatedby = $" . count($p);
+        $p[] = $id;
+        if (!pg_query_params($con, "UPDATE gps SET " . implode(', ', $set) . " WHERE itemid = $" . count($p), $p)) { pg_query($con, "ROLLBACK"); $json(['ok' => false, 'msg' => 'Could not save.']); }
+    } else {
+        pg_query_params($con, "UPDATE gps SET lastupdatedon = $1, lastupdatedby = $2 WHERE itemid = $3", [$now, $me, $id]);
+    }
+    if ($rem) pg_query_params($con, "UPDATE asset_links SET is_active = FALSE, unlinked_on = $1, linked_by = $2 WHERE asset_itemid = $3 AND linked_asset_itemid = ANY($4::text[])", [$now, $me, $id, $pgArr($rem)]);
+    foreach ($add as $l) {
+        $u = pg_query_params($con, "UPDATE asset_links SET is_active = TRUE, unlinked_on = NULL, linked_on = $1, linked_by = $2 WHERE asset_itemid = $3 AND linked_asset_itemid = $4", [$now, $me, $id, $l]);
+        if (!$u || pg_affected_rows($u) === 0) pg_query_params($con, "INSERT INTO asset_links (asset_itemid, linked_asset_itemid, linked_by, linked_on) VALUES ($1, $2, $3, $4)", [$id, $l, $me, $now]);
+    }
+    if ($add || $rem) $changes['asset_links'] = array_filter(['added' => $add, 'removed' => $rem]);
+    pg_query_params($con, "INSERT INTO gps_history (itemid, update_type, updatedby, date, changes) VALUES ($1, 'edit', $2, $3, $4)", [$id, $me, $now, json_encode($changes)]);
+    pg_query($con, "COMMIT");
+    $json(['ok' => true, 'msg' => 'Saved.']);
+}
+
+// ---------- Details for one asset (JSON) ----------
+if (($_GET['ajax'] ?? '') === 'detail') {
+    $id = (string)($_GET['id'] ?? '');
+    $a = pg_fetch_assoc(pg_query_params($con, "SELECT g.*, ol.name AS location_name, t.fullname AS tname, t.phone AS tphone, t.email AS temail, i.fullname AS iname,
+                                              u.fullname AS uname
+                                              FROM gps g LEFT JOIN office_locations ol ON ol.id = g.location
+                                              LEFT JOIN rssimyaccount_members t ON t.associatenumber = g.taggedto
+                                              LEFT JOIN rssimyaccount_members i ON i.associatenumber = g.collectedby
+                                              LEFT JOIN rssimyaccount_members u ON u.associatenumber = g.lastupdatedby
+                                              WHERE g.itemid = $1", [$id]));
+    if (!$a || (!$isAdmin && $a['taggedto'] !== $me)) $json(['ok' => false]);
+    $links = pg_fetch_all(pg_query_params($con, "SELECT g.itemid, g.itemname, g.asset_status, m.fullname AS tname FROM asset_links al JOIN gps g ON g.itemid = al.linked_asset_itemid
+                                                LEFT JOIN rssimyaccount_members m ON m.associatenumber = g.taggedto WHERE al.asset_itemid = $1 AND al.is_active ORDER BY g.itemname", [$id])) ?: [];
+    $vers = pg_fetch_all(pg_query_params($con, "SELECT v.*, m.fullname AS vname FROM gps_verifications v LEFT JOIN rssimyaccount_members m ON m.associatenumber = v.verified_by
+                                               WHERE v.asset_id = $1 ORDER BY v.verification_date DESC LIMIT 6", [$id])) ?: [];
+    $hist = pg_fetch_all(pg_query_params($con, "SELECT h.update_type, h.updatedby, h.date, h.changes, m.fullname AS uname FROM gps_history h LEFT JOIN rssimyaccount_members m ON m.associatenumber = h.updatedby
+                                               WHERE h.itemid = $1 ORDER BY h.date DESC LIMIT 6", [$id])) ?: [];
+    $lastOk = pg_fetch_result(pg_query_params($con, "SELECT MAX(verification_date) FROM gps_verifications WHERE asset_id = $1 AND (verification_status IN ('verified', 'file_uploaded') OR admin_review_status = 'approved')", [$id]), 0, 0);
+    [$dk, $dt, $dtone] = as_due($lastOk);
+    $json(['ok' => true, 'a' => [
+        'id' => $a['itemid'], 'name' => $a['itemname'], 'type' => $a['itemtype'], 'cat' => $a['asset_category'], 'cat_label' => as_cat_label($a['asset_category']),
+        'qty' => (int)$a['quantity'], 'cost' => $a['unit_cost'], 'cost_label' => as_money($a['unit_cost']), 'status' => $a['asset_status'],
+        'pdate' => $a['purchase_date'], 'pdate_label' => as_date($a['purchase_date']), 'remarks' => html_entity_decode((string)$a['remarks'], ENT_QUOTES, 'UTF-8'),
+        'tag' => $a['taggedto'], 'tname' => $a['tname'], 'tphone' => $isAdmin ? $a['tphone'] : null, 'temail' => $isAdmin ? $a['temail'] : null,
+        'by' => $a['collectedby'], 'iname' => $a['iname'], 'loc' => $a['location'], 'loc_name' => $a['location_name'],
+        'photo' => $a['asset_photo'], 'photo_thumb' => as_thumb($a['asset_photo']), 'bill' => $a['purchase_bill'], 'bill_thumb' => as_thumb($a['purchase_bill']), 'bill_pdf' => as_is_pdf($a['purchase_bill']),
+        'added' => as_date($a['date']), 'updated' => $a['lastupdatedon'] ? as_date($a['lastupdatedon'], true) . ($a['uname'] ? ' by ' . $a['uname'] : '') : null,
+        'due' => $dt, 'due_tone' => $dtone,
+    ],
+        'links' => array_map(fn($l) => ['id' => $l['itemid'], 'name' => $l['itemname'], 'status' => $l['asset_status'], 'tname' => $l['tname']], $links),
+        'vers' => array_map(function ($v) { [$l, $t] = as_ver_label($v['verification_status']); [$rl, $rt] = as_review_label($v['admin_review_status'], $v['reviewed_by'], $v['verification_status']);
+            return ['on' => as_date($v['verification_date'], true), 'by' => $v['vname'] ?: $v['verified_by'], 'label' => $l, 'tone' => $t, 'review' => $rl, 'rtone' => $rt,
+                'note' => trim(implode(' · ', array_filter([$v['remarks'], $v['issue_description'], $v['update_reason'], ((int)$v['new_quantity'] !== (int)$v['old_quantity'] && $v['new_quantity'] !== null) ? 'Quantity ' . $v['old_quantity'] . ' → ' . $v['new_quantity'] : null])))]; }, $vers),
+        'hist' => array_map(function ($x) { [$l, $lines] = as_history_text($x['update_type'], $x['changes']); return ['on' => as_date($x['date'], true), 'by' => $x['uname'] ?: $x['updatedby'], 'label' => $l, 'lines' => array_slice($lines, 0, 6)]; }, $hist),
+    ]);
+}
+
+// ---------- Assets to link (Admin type-ahead) ----------
+if ($isAdmin && ($_GET['ajax'] ?? '') === 'assets') {
+    $q = trim((string)($_GET['q'] ?? ''));
+    $r = pg_query_params($con, "SELECT itemid, itemname FROM gps WHERE asset_status = 'Active' AND itemid <> $2 AND ($1 = '' OR itemid ILIKE $1 || '%' OR itemname ILIKE '%' || $1 || '%') ORDER BY itemname LIMIT 30", [$q, (string)($_GET['exclude'] ?? '')]);
+    $json(array_map(fn($x) => ['id' => $x['itemid'], 'text' => $x['itemname'] . ' (' . $x['itemid'] . ')'], pg_fetch_all($r) ?: []));
+}
+
+// ---------- Filters ----------
+$assetid = trim((string)($_GET['assetid'] ?? ''));
+$q = trim((string)($_GET['q'] ?? ''));
+$item_type = in_array($_GET['item_type'] ?? '', ['Purchased', 'Donation'], true) ? $_GET['item_type'] : '';
+$assetcategory = in_array($_GET['assetcategory'] ?? '', ['fixed', 'consumable'], true) ? $_GET['assetcategory'] : '';
+$assetstatus = in_array($_GET['assetstatus'] ?? '', ['Active', 'Inactive', 'any'], true) ? $_GET['assetstatus'] : ($isAdmin ? 'Active' : 'any');
+$taggedto = strtoupper(trim((string)($_GET['taggedto'] ?? '')));
+$loc = ctype_digit((string)($_GET['location'] ?? '')) ? (int)$_GET['location'] : null;
+$check = in_array($_GET['check'] ?? '', ['never', 'due', 'issue', 'untagged'], true) ? $_GET['check'] : '';
+
+$w = [];
+$p = [];
+$add = function ($sql, ...$vals) use (&$w, &$p) { foreach ($vals as $v) { $p[] = $v; $i = strpos($sql, '?'); if ($i !== false) $sql = substr_replace($sql, '$' . count($p), $i, 1); } $w[] = $sql; };
+if (!$isAdmin) $add("g.taggedto = ?", $me);
+if ($assetid !== '') {
+    $ids = array_values(array_filter(array_map('trim', explode(',', $assetid))));
+    if (count($ids) > 1) $add("g.itemid = ANY(?::text[])", $pgArr($ids));
+    else $add("(g.itemid = ? OR g.itemname ILIKE ?)", $ids[0], '%' . $ids[0] . '%');
 } else {
+    if ($q !== '') $add("(g.itemid ILIKE ? OR g.itemname ILIKE ? OR g.taggedto ILIKE ? OR t.fullname ILIKE ? OR g.remarks ILIKE ?)", "%$q%", "%$q%", "%$q%", "%$q%", "%$q%");
+    if ($item_type) $add("g.itemtype = ?", $item_type);
+    if ($assetcategory) $add("g.asset_category = ?", $assetcategory);
+    if ($assetstatus !== 'any') $add("g.asset_status = ?", $assetstatus);
+    if ($isAdmin && $taggedto !== '') $add("g.taggedto = ?", $taggedto);
+    if ($loc) $add("g.location = ?", $loc);
+    if ($check === 'never') $w[] = "lv.last_ok IS NULL";
+    if ($check === 'due') $w[] = "(lv.last_ok IS NULL OR lv.last_ok < NOW() - INTERVAL '" . AS_VERIFY_DAYS . " days')";
+    if ($check === 'issue') $w[] = "pv.open_n > 0";
+    if ($check === 'untagged') $w[] = "(g.taggedto IS NULL OR g.taggedto = '')";
+}
+$from = "FROM gps g
+         LEFT JOIN office_locations ol ON ol.id = g.location
+         LEFT JOIN rssimyaccount_members t ON t.associatenumber = g.taggedto
+         LEFT JOIN rssimyaccount_members i ON i.associatenumber = g.collectedby
+         LEFT JOIN (SELECT asset_id, MAX(verification_date) FILTER (WHERE verification_status IN ('verified', 'file_uploaded') OR admin_review_status = 'approved') AS last_ok,
+                           MAX(verification_date) AS last_any
+                    FROM gps_verifications GROUP BY asset_id) lv ON lv.asset_id = g.itemid
+         LEFT JOIN (SELECT asset_id, COUNT(*) AS open_n FROM gps_verifications WHERE admin_review_status = 'pending' GROUP BY asset_id) pv ON pv.asset_id = g.itemid
+         LEFT JOIN (SELECT asset_itemid, COUNT(*) AS n FROM asset_links WHERE is_active GROUP BY asset_itemid) lk ON lk.asset_itemid = g.itemid";
+$where = $w ? " WHERE " . implode(" AND ", $w) : "";
+$LIMIT = 400;
 
-    if ($item_type !== "" && $item_type !== "ALL") {
-        $conditions[] = "gps.itemtype = '$item_type'";
+// ---------- CSV ----------
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['export'])) {
+    $r = pg_query_params($con, "SELECT g.*, ol.name AS location_name, t.fullname AS tname, i.fullname AS iname, lv.last_ok, pv.open_n $from $where ORDER BY g.itemname, g.itemid", $p);
+    header('Content-Type: text/csv; charset=utf-8');
+    header('Content-Disposition: attachment; filename="assets_' . date('Y-m-d') . '.csv"');
+    $o = fopen('php://output', 'w');
+    fwrite($o, "\xEF\xBB\xBF");
+    fputcsv($o, ['Asset ID', 'Name', 'Quantity', 'Type', 'Category', 'Status', 'Unit cost', 'Purchase date', 'Location', 'Tagged to ID', 'Tagged to', 'Issued by', 'Last checked', 'Open reviews', 'Photo', 'Bill', 'Remarks', 'Added on']);
+    foreach (pg_fetch_all($r) ?: [] as $a) {
+        fputcsv($o, [$a['itemid'], $a['itemname'], $a['quantity'], $a['itemtype'], as_cat_label($a['asset_category']), $a['asset_status'], $a['unit_cost'], $a['purchase_date'], $a['location_name'],
+            $a['taggedto'], $a['tname'], $a['iname'] ?: $a['collectedby'], $a['last_ok'] ? date('d-m-Y', strtotime($a['last_ok'])) : 'Never', (int)$a['open_n'], $a['asset_photo'], $a['purchase_bill'],
+            html_entity_decode((string)$a['remarks'], ENT_QUOTES, 'UTF-8'), $a['date'] ? date('d-m-Y', strtotime($a['date'])) : '']);
     }
-
-    if ($assetcategory !== "" && $assetcategory !== "ALL") {
-        $conditions[] = "gps.asset_category = '$assetcategory'";
-    }
-
-    if ($assetstatus !== "") {
-        $conditions[] = "gps.asset_status = '$assetstatus'";
-    }
-
-    // Admin-only taggedto filter
-    if ($role === 'Admin' && $taggedto !== "") {
-        $conditions[] = "gps.taggedto = '$taggedto'";
-    }
+    fclose($o);
+    exit;
 }
 
-// No filter → show nothing
-$hasFilter =
-    $isAssetSearch ||
-    ($item_type) ||
-    ($assetcategory) ||
-    ($assetstatus) ||
-    ($role === 'Admin' && $taggedto);
+$res = pg_query_params($con, "SELECT g.*, ol.name AS location_name, t.fullname AS tname, t.phone AS tphone, t.email AS temail, i.fullname AS iname, lv.last_ok, lv.last_any,
+                                     COALESCE(pv.open_n, 0) AS open_n, COALESCE(lk.n, 0) AS link_n
+                              $from $where ORDER BY g.itemname ASC, g.purchase_date DESC NULLS LAST LIMIT " . ($LIMIT + 1), $p);
+$rows = $res ? (pg_fetch_all($res) ?: []) : [];
 
-if (!$hasFilter) {
-    $conditions[] = "1 = 0";
-}
+$more = count($rows) > $LIMIT;
+if ($more) array_pop($rows);
 
-// ======================================================
-// MAIN QUERY - UPDATED WITH LOCATION JOIN
-// ======================================================
-$query = "
-SELECT 
-    gps.*,
-    office_locations.name as location_name,  -- ADD THIS
-    tmember.fullname AS tfullname,
-    tmember.phone AS tphone,
-    tmember.email AS temail,
-    imember.fullname AS ifullname,
-    imember.phone AS iphone,
-    imember.email AS iemail,
-    v.verification_date,
-    v.verified_by,
-    verified_member.fullname AS verified_by_name,
-    v.verification_status,
-    v.admin_review_status
-FROM gps
-LEFT JOIN office_locations ON gps.location = office_locations.id  -- ADD THIS
-LEFT JOIN rssimyaccount_members AS tmember
-    ON gps.taggedto = tmember.associatenumber
-LEFT JOIN rssimyaccount_members AS imember
-    ON gps.collectedby = imember.associatenumber
-LEFT JOIN (
-    SELECT DISTINCT ON (asset_id)
-        asset_id, verification_date, verified_by,
-        verification_status, admin_review_status
-    FROM gps_verifications
-    ORDER BY asset_id, verification_date DESC
-) v ON gps.itemid = v.asset_id
-LEFT JOIN rssimyaccount_members AS verified_member
-    ON v.verified_by = verified_member.associatenumber
-";
+// Cards
+$sp = $isAdmin ? [] : [$me];
+$sw = $isAdmin ? "" : " AND g.taggedto = $1";
+$stats = pg_fetch_assoc(pg_query_params($con, "SELECT COUNT(*) FILTER (WHERE g.asset_status = 'Active') AS active,
+        COALESCE(SUM(CASE WHEN TRIM(g.unit_cost::text) ~ '^[0-9]+(\.[0-9]+)?$' THEN TRIM(g.unit_cost::text)::numeric ELSE 0 END
+            * CASE WHEN TRIM(g.quantity::text) ~ '^[0-9]+$' THEN TRIM(g.quantity::text)::numeric ELSE 1 END) FILTER (WHERE g.asset_status = 'Active'), 0) AS value,
+        COUNT(*) FILTER (WHERE g.asset_status = 'Active' AND (g.taggedto IS NULL OR g.taggedto = '')) AS untagged,
+        COUNT(*) FILTER (WHERE g.asset_status = 'Active' AND (lv.last_ok IS NULL OR lv.last_ok < NOW() - INTERVAL '" . AS_VERIFY_DAYS . " days')) AS due,
+        COUNT(*) FILTER (WHERE g.asset_status = 'Active' AND lv.last_ok IS NULL) AS never,
+        COUNT(*) FILTER (WHERE pv.open_n > 0) AS issues,
+        COUNT(*) AS total
+    FROM gps g
+    LEFT JOIN (SELECT asset_id, MAX(verification_date) FILTER (WHERE verification_status IN ('verified', 'file_uploaded') OR admin_review_status = 'approved') AS last_ok FROM gps_verifications GROUP BY asset_id) lv ON lv.asset_id = g.itemid
+    LEFT JOIN (SELECT asset_id, COUNT(*) AS open_n FROM gps_verifications WHERE admin_review_status = 'pending' GROUP BY asset_id) pv ON pv.asset_id = g.itemid
+    WHERE TRUE $sw", $sp)) ?: [];
 
-if ($conditions) {
-    $query .= " WHERE " . implode(" AND ", $conditions);
-}
-
-$query .= " ORDER BY gps.itemname ASC, gps.purchase_date DESC";
-
-// ======================================================
-// EXECUTE
-// ======================================================
-$result = pg_query($con, $query);
-$resultArr = $result ? pg_fetch_all($result) : [];
+$success_message = $_SESSION['success_message'] ?? null;
+$error_message = $_SESSION['error_message'] ?? null;
+unset($_SESSION['success_message'], $_SESSION['error_message']);
+$filtered = $assetid !== '' || $q !== '' || $item_type || $assetcategory || ($isAdmin ? $assetstatus !== 'Active' : $assetstatus !== 'any') || $taggedto !== '' || $loc || $check;
+$keep = fn(array $over) => 'gps.php?' . http_build_query(array_filter(array_merge(array_intersect_key($_GET, array_flip(['q', 'item_type', 'assetcategory', 'assetstatus', 'taggedto', 'location', 'check'])), $over), fn($v) => $v !== '' && $v !== null));
+$tagName = '';
+if ($taggedto !== '') $tagName = (string)@pg_fetch_result(pg_query_params($con, "SELECT fullname FROM rssimyaccount_members WHERE associatenumber = $1", [$taggedto]), 0, 0);
 ?>
 <!doctype html>
 <html lang="en">
@@ -239,2061 +267,471 @@ $resultArr = $result ? pg_fetch_all($result) : [];
     <script async src="https://www.googletagmanager.com/gtag/js?id=AW-11316670180"></script>
     <script>
         window.dataLayer = window.dataLayer || [];
-
-        function gtag() {
-            dataLayer.push(arguments);
-        }
+        function gtag() { dataLayer.push(arguments); }
         gtag('js', new Date());
-
         gtag('config', 'AW-11316670180');
     </script>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <?php include 'includes/meta.php' ?>
-
-    <!--<title>
-        <?php
-        echo ($role === 'Admin')
-            ? 'GPS'
-            : 'My Assets';
-        ?>
-    </title>-->
-
-    <!-- Favicons -->
     <link href="../img/favicon.ico" rel="icon">
-    <!-- Vendor CSS Files -->
-    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.2.3/dist/css/bootstrap.min.css" rel="stylesheet" integrity="sha384-rbsA2VBKQhggwzxH7pPCaAqO46MgnOM80zW1RWuH61DGLwZJEdK2Kadq2F9CUG65" crossorigin="anonymous">
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.2.3/dist/css/bootstrap.min.css" rel="stylesheet">
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css">
-
-    <!-- Template Main CSS File -->
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/select2@4.1.0-rc.0/dist/css/select2.min.css">
     <link href="../assets_new/css/style.css?v=1.1.0" rel="stylesheet">
-
+    <link href="../assets_new/css/rssi-modern.css?v=1.0.0" rel="stylesheet">
     <script src="https://cdn.jsdelivr.net/gh/manucaralmo/GlowCookies@3.0.1/src/glowCookies.min.js"></script>
-    <!-- Glow Cookies v3.0.1 -->
     <script>
-        glowCookies.start('en', {
-            analytics: 'G-S25QWTFJ2S',
-            //facebookPixel: '',
-            policyLink: 'https://www.rssi.in/disclaimer'
-        });
+        glowCookies.start('en', { analytics: 'G-S25QWTFJ2S', policyLink: 'https://www.rssi.in/disclaimer' });
     </script>
-
     <style>
-        .x-btn:focus,
-        .button:focus,
-        [type="submit"]:focus {
-            outline: none;
-        }
+        .as-top { display: flex; justify-content: space-between; align-items: flex-end; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }
+        .as-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+        .as-card { background: #fff; border: 1px solid var(--rm-line); border-radius: var(--rm-radius); }
+        .as-bar { padding: 12px 14px; border-bottom: 1px solid var(--rm-line); }
+        .as-filters { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+        .as-filters .form-select, .as-filters .form-control { width: auto; }
+        .as-filters .q { min-width: 260px; flex: 1 1 260px; max-width: 420px; }
+        .as-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+        .as-chip { border: 1px solid var(--rm-line); border-radius: 20px; padding: 3px 12px; font-size: .8rem; color: #374151; text-decoration: none; background: #fff; }
+        .as-chip:hover { color: var(--rm-brand); }
+        .as-chip.on { background: var(--rm-brand-soft, #eef3fd); border-color: #c9d8f6; color: var(--rm-brand); font-weight: 600; }
+        .as-chip .n { color: var(--rm-sub); margin-left: 3px; }
+        table.as-t { width: 100%; border-collapse: collapse; font-size: .86rem; }
+        table.as-t th { font-size: .7rem; text-transform: uppercase; letter-spacing: .04em; color: var(--rm-sub); font-weight: 600; background: #fafbfc; padding: 8px 10px; border-bottom: 1px solid var(--rm-line); white-space: nowrap; }
+        table.as-t td { padding: 10px; border-bottom: 1px solid var(--rm-line); vertical-align: middle; }
+        table.as-t tr.arow:hover td { background: #fafcff; cursor: pointer; }
+        table.as-t tr.sel td { background: #f3f7ff; }
+        .as-item { display: flex; gap: 10px; align-items: center; min-width: 230px; }
+        .as-ph { width: 40px; height: 40px; border-radius: 9px; background: var(--rm-soft, #f6f8fb); border: 1px solid var(--rm-line); flex: none; display: flex; align-items: center; justify-content: center; color: #9ca3af; overflow: hidden; }
+        .as-ph img { width: 100%; height: 100%; object-fit: cover; }
+        .as-name { font-weight: 600; color: var(--rm-ink, #1f2937); line-height: 1.25; }
+        .as-sub { font-size: .76rem; color: var(--rm-sub); }
+        .as-mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .76rem; }
+        .as-tag { display: inline-flex; align-items: center; gap: 4px; font-size: .74rem; border-radius: 6px; padding: 0 6px; background: #f1f3f7; color: #4b5563; }
+        .as-ic { border: 1px solid var(--rm-line); background: #fff; border-radius: 8px; width: 30px; height: 30px; display: inline-flex; align-items: center; justify-content: center; color: #4b5563; }
+        .as-ic:hover { color: var(--rm-brand); background: var(--rm-soft, #f6f8fb); }
+        .as-bulk { position: sticky; bottom: 12px; z-index: 30; display: none; gap: 10px; align-items: center; flex-wrap: wrap; background: #1f2937; color: #fff; border-radius: 12px; padding: 10px 14px; margin-top: 12px; box-shadow: 0 10px 30px rgba(15, 23, 42, .25); }
+        .as-bulk.on { display: flex; }
+        .as-bulk .form-select, .as-bulk .form-control { width: auto; }
+        .as-bulk .select2-container { min-width: 230px; }
+        .select2-container .select2-selection--single, .select2-container .select2-selection--multiple { min-height: 31px; border: 1px solid #dfe3ea; border-radius: 8px; }
+        .select2-container .select2-selection--single .select2-selection__rendered { line-height: 29px; font-size: .86rem; }
+        .select2-container--default .select2-selection--multiple .select2-selection__choice { background: var(--rm-brand-soft, #eef3fd); border: 0; border-radius: 6px; font-size: .8rem; }
 
-        /* Add this to your style section */
-        .table tbody tr {
-            cursor: pointer;
-        }
-
-        .select-checkbox {
-            width: 20px;
-            height: 20px;
-        }
-
-        .table td:first-child {
-            text-align: center;
-            vertical-align: middle;
-        }
-
-        /* Default state (row NOT selected) */
-        #table-id tbody tr .photo-indicator {
-            color: var(--bs-primary);
-        }
-
-        /* When row is selected */
-        #table-id tbody tr.selected .photo-indicator {
-            color: #fff;
-        }
+        .dm-head { display: flex; gap: 14px; align-items: flex-start; }
+        .dm-ph { width: 96px; height: 96px; border-radius: 14px; background: var(--rm-soft, #f6f8fb); border: 1px solid var(--rm-line); flex: none; display: flex; align-items: center; justify-content: center; color: #9ca3af; font-size: 2rem; overflow: hidden; cursor: zoom-in; }
+        .dm-ph img { width: 100%; height: 100%; object-fit: cover; }
+        .dm-tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--rm-line); margin: 14px 0 12px; }
+        .dm-tab { border: 0; background: none; padding: 7px 12px; font-weight: 600; font-size: .86rem; color: var(--rm-sub); border-bottom: 2px solid transparent; margin-bottom: -1px; }
+        .dm-tab.on { color: var(--rm-brand); border-bottom-color: var(--rm-brand); }
+        .dm-pane { display: none; }
+        .dm-pane.on { display: block; }
+        .kv { display: grid; grid-template-columns: 130px minmax(0, 1fr); gap: 6px 12px; font-size: .88rem; }
+        .kv .k { color: var(--rm-sub); }
+        .tl { list-style: none; padding: 0; margin: 0; }
+        .tl li { position: relative; padding: 0 0 12px 18px; border-left: 2px solid #e8ecf2; margin-left: 6px; font-size: .86rem; }
+        .tl li:last-child { border-left-color: transparent; }
+        .tl li::before { content: ''; position: absolute; left: -6px; top: 4px; width: 10px; height: 10px; border-radius: 50%; background: #fff; border: 2px solid var(--rm-brand); }
+        .tl .w { font-size: .76rem; color: var(--rm-sub); }
+        .dm-box { background: var(--rm-soft, #f6f8fb); border-radius: 10px; padding: 10px 12px; margin-top: 12px; }
+        .dm-box h6 { font-size: .74rem; text-transform: uppercase; letter-spacing: .05em; color: var(--rm-sub); font-weight: 700; margin-bottom: 6px; }
+        .ef .form-label { font-size: .78rem; font-weight: 600; margin-bottom: 3px; }
+        #qrBox canvas, #qrBox img { width: 130px; height: 130px; }
     </style>
-    <!-- CSS Library Files -->
-    <link rel="stylesheet" href="https://cdn.datatables.net/2.1.4/css/dataTables.bootstrap5.css">
-    <!-- JavaScript Library Files -->
-    <script src="https://code.jquery.com/jquery-3.7.1.min.js"></script>
-    <script src="https://cdn.datatables.net/2.1.4/js/dataTables.js"></script>
-    <script src="https://cdn.datatables.net/2.1.4/js/dataTables.bootstrap5.js"></script>
-    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/select2@4.1.0-rc.0/dist/css/select2.min.css" />
-    <!-- Include Select2 JS -->
-    <script src="https://cdn.jsdelivr.net/npm/select2@4.1.0-rc.0/dist/js/select2.min.js"></script>
 </head>
 
-<!-- =========================
-     NAVIGATION LINKS     
-============================== -->
-
-<body>
+<body class="rm">
     <?php include 'includes/header.php'; ?>
     <?php include 'inactive_session_expire_check.php'; ?>
 
     <main id="main" class="main">
-        <div class="pagetitle">
-            <h1><?php echo getPageTitle(); ?></h1>
-            <?php echo generateDynamicBreadcrumb(); ?>
-        </div><!-- End Page Title -->
-
-        <section class="section dashboard">
-            <div class="row">
-
-                <!-- Reports -->
-                <div class="col-12">
-                    <div class="card">
-
-                        <div class="card-body">
-                            <br>
-                            <?php if ($role == 'Admin') { ?>
-                                <?php if (isset($successCount) && $successCount == 0) { ?>
-                                    <div class="alert alert-danger alert-dismissible" role="alert" style="text-align: -webkit-center;">
-                                        <a href="#" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></a>
-                                        <span class="blink_me">
-                                            <i class="bi bi-exclamation-triangle"></i>
-                                        </span>
-                                        &nbsp;&nbsp;
-                                        <span>ERROR: Oops, something wasn’t right while adding the asset(s).</span>
-                                    </div>
-
-                                <?php } else if (isset($successCount) && $successCount > 0) { ?>
-                                    <div class="alert alert-success alert-dismissible" role="alert" style="text-align: -webkit-center;">
-                                        <a href="#" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></a>
-                                        <i class="bi bi-check2-circle" style="font-size: medium;"></i>
-                                        &nbsp;&nbsp;
-                                        <span>
-                                            <?php echo $successCount; ?> asset<?php echo ($successCount > 1) ? 's have' : ' has'; ?>
-                                            been added successfully.
-                                        </span>
-                                    </div>
-
-                                    <script>
-                                        if (window.history.replaceState) {
-                                            window.history.replaceState(null, null, window.location.href);
-                                        }
-                                    </script>
-                            <?php }
-                            } ?>
-
-
-                            <?php if ($role == 'Admin') { ?>
-                                <div class="row mb-4">
-                                    <div class="col-12">
-                                        <div class="card">
-                                            <div class="card-header">
-                                                <h5 class="mb-0">Add New Asset</h5>
-                                            </div>
-                                            <div class="card-body">
-                                                <form autocomplete="off" name="gps" id="gps" action="" method="POST" enctype="multipart/form-data" class="row g-3">
-                                                    <input type="hidden" name="form-type" value="addasset">
-
-                                                    <div class="col-md-4">
-                                                        <label for="itemtype" class="form-label">Asset Type</label>
-                                                        <select name="itemtype" class="form-select" required>
-                                                            <?php if ($itemtype == null) { ?>
-                                                                <option value="" disabled selected hidden>Select asset type</option>
-                                                            <?php } else { ?>
-                                                                <option hidden selected><?php echo htmlspecialchars($itemtype) ?></option>
-                                                            <?php } ?>
-                                                            <option value="Purchased">Purchased</option>
-                                                            <option value="Donation">Donation</option>
-                                                        </select>
-                                                    </div>
-
-                                                    <div class="col-md-4">
-                                                        <label for="asset_category" class="form-label">Asset Category</label>
-                                                        <select name="asset_category" class="form-select" required>
-                                                            <option value="" disabled selected hidden>Select category</option>
-                                                            <option value="fixed">Fixed Asset</option>
-                                                            <option value="consumable">Consumable</option>
-                                                        </select>
-                                                    </div>
-
-                                                    <div class="col-md-4">
-                                                        <label for="itemname" class="form-label">Asset Name</label>
-                                                        <input type="text" name="itemname" class="form-control" placeholder="Enter asset name" required>
-                                                    </div>
-
-                                                    <div class="col-md-3">
-                                                        <label for="quantity" class="form-label">Quantity</label>
-                                                        <input type="number" name="quantity" class="form-control" placeholder="Enter quantity" min="1" required>
-                                                    </div>
-
-                                                    <div class="col-md-3">
-                                                        <label for="unit_cost" class="form-label">Unit Cost (Optional)</label>
-                                                        <input type="number" name="unit_cost" class="form-control" placeholder="0.00" min="0" step="0.01" required>
-                                                    </div>
-
-                                                    <div class="col-md-3">
-                                                        <label for="asset_status" class="form-label">Asset Status</label>
-                                                        <select name="asset_status" class="form-select" required>
-                                                            <option value="" disabled selected hidden>Select status</option>
-                                                            <option value="Active">Active</option>
-                                                            <option value="Inactive">Inactive</option>
-                                                        </select>
-                                                    </div>
-
-                                                    <div class="col-md-3">
-                                                        <label for="asset_photo" class="form-label">Asset Photo</label>
-                                                        <input type="file" name="asset_photo" class="form-control" accept="image/*" onchange="compressImageBeforeUpload(this)">
-                                                        <div class="form-text">JPG/PNG format</div>
-                                                    </div>
-
-                                                    <div class="col-md-6">
-                                                        <label for="purchase_bill" class="form-label">Purchase Bill / Invoice</label>
-                                                        <input type="file" name="purchase_bill" class="form-control" accept=".pdf,image/*">
-                                                    </div>
-                                                    <div class="col-md-6">
-                                                        <label for="purchase_date" class="form-label">Purchase Date</label>
-                                                        <input type="date" name="purchase_date" class="form-control" required>
-                                                    </div>
-
-                                                    <div class="col-md-6">
-                                                        <label for="remarks" class="form-label">Remarks (Optional)</label>
-                                                        <textarea name="remarks" class="form-control" placeholder="Enter any remarks" rows="1"></textarea>
-                                                    </div>
-
-                                                    <div class="col-12">
-                                                        <button type="submit" name="search_by_id" class="btn btn-primary">
-                                                            <i class="bi bi-plus-circle"></i> Add Asset
-                                                        </button>
-                                                    </div>
-                                                </form>
-                                            </div>
-                                        </div>
-                                    </div>
-                                </div>
-                            <?php } ?>
-                            <div class="row">
-                                <div class="col-12">
-                                    <div class="card">
-                                        <div class="card-header">
-                                            <h5 class="mb-0">Search Assets</h5>
-                                        </div>
-                                        <div class="card-body">
-                                            <form name="gpsdetails" id="gpsdetails" action="" method="GET" class="row g-3">
-                                                <?php if ($role == 'Admin') { ?>
-                                                    <div class="col-md-3">
-                                                        <label for="item_type" class="form-label">Asset Type</label>
-                                                        <select name="item_type" class="form-select">
-                                                            <?php if ($item_type == null) { ?>
-                                                                <option disabled selected hidden>Select asset type</option>
-                                                            <?php } else { ?>
-                                                                <option hidden selected><?php echo htmlspecialchars($item_type) ?></option>
-                                                            <?php } ?>
-                                                            <option>Purchased</option>
-                                                            <option>Donation</option>
-                                                            <option>ALL</option>
-                                                        </select>
-                                                    </div>
-
-                                                    <div class="col-md-3">
-                                                        <label for="assetcategory" class="form-label">Asset Category</label>
-                                                        <select name="assetcategory" class="form-select">
-                                                            <?php if ($assetcategory == null) { ?>
-                                                                <option disabled selected hidden>Select asset category</option>
-                                                            <?php } else { ?>
-                                                                <option hidden selected><?php echo htmlspecialchars($assetcategory) ?></option>
-                                                            <?php } ?>
-                                                            <option value="fixed">Fixed Asset</option>
-                                                            <option value="consumable">Consumable</option>
-                                                            <option>ALL</option>
-                                                        </select>
-                                                    </div>
-                                                    <div class="col-md-3">
-                                                        <label for="taggedto" class="form-label">Tagged To</label>
-                                                        <input type="text" name="taggedto" class="form-control" placeholder="Enter person name" value="<?php echo htmlspecialchars($taggedto) ?>">
-                                                    </div>
-                                                <?php } ?>
-                                                <div class="col-md-3">
-                                                    <label for="assetstatus" class="form-label">Asset Status</label>
-                                                    <select name="assetstatus" class="form-select">
-                                                        <?php if ($assetstatus == null) { ?>
-                                                            <option disabled selected hidden>Select status</option>
-                                                        <?php } else { ?>
-                                                            <option hidden selected><?php echo htmlspecialchars($assetstatus) ?></option>
-                                                        <?php } ?>
-                                                        <option>Active</option>
-                                                        <option>Inactive</option>
-                                                    </select>
-                                                </div>
-
-                                                <div class="col-md-3">
-                                                    <label for="assetid" class="form-label">Asset ID or Name</label>
-                                                    <input type="text" name="assetid" id="assetid" class="form-control" placeholder="Enter asset ID or name" value="<?php echo htmlspecialchars($assetid) ?>">
-                                                </div>
-
-                                                <div class="col-12">
-                                                    <div class="form-check mb-3">
-                                                        <input class="form-check-input" type="checkbox" name="is_user" id="is_user" value="1" <?php if (isset($_GET['is_user'])) echo "checked"; ?>>
-                                                        <label class="form-check-label" for="is_user">
-                                                            Search by Asset ID or name only
-                                                        </label>
-                                                    </div>
-                                                </div>
-
-                                                <div class="col-12">
-                                                    <button type="submit" name="search_by_id2" onclick="document.getElementById('assetid').value = document.getElementById('assetid').value.trim();" class="btn btn-primary">
-                                                        <i class="bi bi-search"></i> Search
-                                                    </button>
-                                                    <button type="button" id="clear-selection" class="btn btn-secondary" style="display: none;">
-                                                        <i class="bi bi-x-circle"></i> Clear Selection
-                                                    </button>
-                                                </div>
-                                            </form>
-                                        </div>
-                                    </div>
-                                </div>
-                            </div>
-
-                            <div class="col" style="display: inline-block; width:100%; text-align:right">
-                                Record count:&nbsp;<?php echo sizeof($resultArr) ?><br><br>
-                                <form method="POST" action="export_function.php">
-                                    <input type="hidden" value="gps" name="export_type" />
-                                    <input type="hidden" value="<?php echo $item_type ?>" name="item_type" />
-                                    <input type="hidden" value="<?php echo $taggedto; ?>" name="taggedto" />
-                                    <input type="hidden" value="<?php echo $assetid ?>" name="assetid" />
-                                    <input type="hidden" value="<?php echo $assetstatus; ?>" name="asset_status" />
-                                    <input type="hidden" value="<?php echo $assetcategory ?>" name="asset_category" />
-
-                                    <button type="submit" id="export" name="export" style="display: -webkit-inline-box; width:fit-content; word-wrap:break-word;outline: none;background: none;
-                        padding: 0px;
-                        border: none;" title="Export CSV"><i class="bi bi-file-earmark-excel" style="font-size:large;"></i></button>
-                                </form>
-                            </div>
-                            <?php if ($role == 'Admin'): ?>
-                                <div class="bulk-update-section mb-3 p-3 border rounded" style="display: none;">
-                                    <h5>Bulk Update Selected Assets <span id="selected-count-badge" class="badge bg-primary ms-2">0 selected</span></h5>
-                                    <form id="bulk-update-form" method="POST" action="gps_bulk_update.php">
-                                        <div id="selected-assets-container"></div>
-
-                                        <div class="row">
-                                            <div class="col-md-2">
-                                                <div class="form-check mb-2">
-                                                    <input class="form-check-input" type="checkbox" id="update-tagged-to" name="update_tagged_to">
-                                                    <label class="form-check-label" for="update-tagged-to">
-                                                        Update Tagged To
-                                                    </label>
-                                                </div>
-                                                <select class="form-select select2" id="tagged-to-select" name="tagged_to" disabled>
-                                                    <option value="">Select Associate</option>
-                                                    <!-- Options will be loaded via AJAX -->
-                                                </select>
-                                            </div>
-
-                                            <div class="col-md-2">
-                                                <div class="form-check">
-                                                    <input class="form-check-input" type="checkbox" id="update-status" name="update_status">
-                                                    <label class="form-check-label" for="update-status">
-                                                        Update Status
-                                                    </label>
-                                                </div>
-                                                <select class="form-select mt-2" id="status-select" name="status" disabled>
-                                                    <option value="">Select Status</option>
-                                                    <option value="Active">Active</option>
-                                                    <option value="Inactive">Inactive</option>
-                                                </select>
-                                            </div>
-
-                                            <div class="col-md-4">
-                                                <div class="form-group">
-                                                    <label for="update-remarks">Remarks (Optional)</label>
-                                                    <textarea class="form-control" id="update-remarks" name="remarks" rows="2"></textarea>
-                                                </div>
-                                            </div>
-                                        </div>
-
-                                        <div class="mt-3">
-                                            <button type="submit" class="btn btn-primary btn-sm">Apply Updates</button>
-                                            <button type="button" class="btn btn-secondary btn-sm" id="cancel-bulk-update">Cancel</button>
-                                        </div>
-                                    </form>
-                                </div>
-                            <?php endif; ?>
-                            <div class="table-responsive">
-                                <table class="table" id="table-id">
-                                    <thead>
-                                        <tr>
-                                            <th width="50">
-                                                <input type="checkbox" id="select-all-checkbox" class="form-check-input">
-                                            </th>
-                                            <th>Asset Id</th>
-                                            <th>Asset name</th>
-                                            <th>Quantity</th>
-                                            <?php if ($role == 'Admin'): ?>
-                                                <th>Asset type</th>
-                                                <th>Asset category</th>
-                                                <th>Unit price</th>
-                                                <th>Purchase Date</th>
-                                                <th>Photo</th>
-                                                <th>Bill</th>
-                                                <th>Linked Assets</th>
-                                                <th>Remarks</th>
-                                                <th>Last Verified</th>
-                                                <th>Verified By</th>
-                                                <th>Verification Status</th>
-                                                <th>Review Status</th>
-                                            <?php endif; ?>
-                                            <th>Issued by</th>
-                                            <th>Tagged to</th>
-                                            <th>Status</th>
-                                            <!-- <th>Last updated on</th> -->
-                                            <th></th>
-                                        </tr>
-                                    </thead>
-                                    <tbody>
-                                        <?php if (sizeof($resultArr) > 0): ?>
-                                            <?php foreach ($resultArr as $array): ?>
-                                                <tr>
-                                                    <td>
-                                                        <input type="checkbox" class="form-check-input asset-checkbox" name="selected_assets[]" value="<?= $array['itemid'] ?>">
-                                                    </td>
-                                                    <td>
-                                                        <?= $array['itemid'] ?>
-                                                    </td>
-                                                    <td>
-                                                        <?php if (strlen($array['itemname']) <= 20): ?>
-                                                            <?= $array['itemname'] ?>
-                                                        <?php else: ?>
-                                                            <?= substr($array['itemname'], 0, 20) ?>&nbsp;...&nbsp;
-                                                            <button class="dropdown-item" type="button" onclick="showName('<?= $array['itemid'] ?>')">
-                                                                <i class="bi bi-box-arrow-up-right"></i>
-                                                            </button>
-                                                        <?php endif; ?>
-                                                    </td>
-                                                    <td><?= $array['quantity'] ?></td>
-                                                    <?php if ($role == 'Admin'): ?>
-                                                        <td><?= $array['itemtype'] ?></td>
-                                                        <td><?= $array['asset_category'] ?></td>
-                                                        <td>
-                                                            <?php if ($array['unit_cost'] != null): ?>
-                                                                ₹&nbsp;<?= number_format((float)$array['unit_cost'], 2, '.', ',') ?>
-                                                            <?php else: ?>
-                                                                <span>N/A</span>
-                                                            <?php endif; ?>
-                                                        </td>
-                                                        <td>
-                                                            <?php if ($array['purchase_date'] != null): ?>
-                                                                <?= date("d/m/Y", strtotime($array['purchase_date'])) ?>
-                                                            <?php else: ?>
-                                                                <span>N/A</span>
-                                                            <?php endif; ?>
-                                                        <td>
-                                                            <?php
-                                                            $photoUrl = !empty($array['asset_photo']) ? processImageUrl($array['asset_photo']) : null;
-                                                            $originalPhotoUrl = !empty($array['asset_photo']) ? $array['asset_photo'] : null;
-                                                            $isPhotoPdf = !empty($originalPhotoUrl) && strtolower(pathinfo($originalPhotoUrl, PATHINFO_EXTENSION)) === 'pdf';
-                                                            ?>
-                                                            <?php if (!empty($photoUrl)): ?>
-                                                                <button type="button"
-                                                                    class="btn btn-link p-0 border-0 view-photo-btn"
-                                                                    data-bs-toggle="modal"
-                                                                    data-bs-target="#imageModal"
-                                                                    data-proxy-url="<?= htmlspecialchars($photoUrl) ?>"
-                                                                    data-original-url="<?= htmlspecialchars($originalPhotoUrl) ?>"
-                                                                    data-is-pdf="<?= $isPhotoPdf ? 'true' : 'false' ?>"
-                                                                    data-title="<?= htmlspecialchars($array['itemname'] ?? 'Asset') ?> (ID: <?= htmlspecialchars($array['itemid'] ?? '') ?>)">
-                                                                    <span class="photo-indicator">Y</span>
-                                                                </button>
-                                                            <?php else: ?>
-                                                                <span class="text-muted">N/A</span>
-                                                            <?php endif; ?>
-                                                        </td>
-                                                        <td>
-                                                            <?php
-                                                            $billUrl = !empty($array['purchase_bill']) ? processImageUrl($array['purchase_bill']) : null;
-                                                            $originalBillUrl = !empty($array['purchase_bill']) ? $array['purchase_bill'] : null;
-                                                            $isBillPdf = !empty($originalBillUrl) && strtolower(pathinfo($originalBillUrl, PATHINFO_EXTENSION)) === 'pdf';
-                                                            ?>
-                                                            <?php if (!empty($billUrl)): ?>
-                                                                <button type="button"
-                                                                    class="btn btn-link p-0 border-0 view-photo-btn"
-                                                                    data-bs-toggle="modal"
-                                                                    data-bs-target="#imageModal"
-                                                                    data-proxy-url="<?= htmlspecialchars($billUrl) ?>"
-                                                                    data-original-url="<?= htmlspecialchars($originalBillUrl) ?>"
-                                                                    data-is-pdf="<?= $isBillPdf ? 'true' : 'false' ?>"
-                                                                    data-title="<?= htmlspecialchars($array['itemname'] ?? 'Asset') ?> (ID: <?= htmlspecialchars($array['itemid'] ?? '') ?>)">
-                                                                    <span class="photo-indicator">Y</span>
-                                                                </button>
-                                                            <?php else: ?>
-                                                                <span class="text-muted">N/A</span>
-                                                            <?php endif; ?>
-                                                        </td>
-                                                        <!-- In the table body for each row: -->
-                                                        <td>
-                                                            <?php
-                                                            // Check if asset has linked assets
-                                                            $linked_assets_query = "
-                                                            SELECT COUNT(*) as link_count 
-                                                            FROM asset_links 
-                                                            WHERE asset_itemid = '" . $array['itemid'] . "' 
-                                                            AND is_active = TRUE";
-                                                            $linked_result = pg_query($con, $linked_assets_query);
-                                                            $link_data = pg_fetch_assoc($linked_result);
-                                                            $link_count = $link_data['link_count'];
-
-                                                            if ($link_count > 0): ?>
-                                                                <button type="button"
-                                                                    class="btn btn-sm btn-outline-info view-linked-assets"
-                                                                    data-asset-id="<?= $array['itemid'] ?>"
-                                                                    data-bs-toggle="modal"
-                                                                    data-bs-target="#linkedAssetsModal">
-                                                                    <i class="bi bi-link-45deg"></i> View Links (<?= $link_count ?>)
-                                                                </button>
-                                                            <?php else: ?>
-                                                                <span class="text-muted">None</span>
-                                                            <?php endif; ?>
-                                                        </td>
-                                                        <td>
-                                                            <?php if (isset($array['remarks']) && strlen($array['remarks']) <= 5): ?>
-                                                                <?= htmlspecialchars($array['remarks']) ?>
-                                                            <?php elseif (isset($array['remarks'])): ?>
-                                                                <?= htmlspecialchars(substr($array['remarks'], 0, 5)) ?>&nbsp;...&nbsp;
-                                                                <button class="dropdown-item" type="button" onclick="showRemarks('<?= htmlspecialchars($array['itemid']) ?>')">
-                                                                    <i class="bi bi-box-arrow-up-right"></i>
-                                                                </button>
-                                                            <?php else: ?>
-                                                                <span>No remarks</span>
-                                                            <?php endif; ?>
-                                                        </td>
-                                                        <td>
-                                                            <?php if (!empty($array['verification_date'])): ?>
-                                                                <?= date('d/m/Y', strtotime($array['verification_date'])) ?>
-                                                            <?php else: ?>
-                                                                <span class="text-muted">Never verified</span>
-                                                            <?php endif; ?>
-                                                        </td>
-                                                        <td>
-                                                            <?php if (!empty($array['verified_by_name'])): ?>
-                                                                <?= htmlspecialchars($array['verified_by_name']) ?>
-                                                            <?php elseif (!empty($array['verified_by'])): ?>
-                                                                <?= htmlspecialchars($array['verified_by']) ?>
-                                                            <?php else: ?>
-                                                                <span class="text-muted">N/A</span>
-                                                            <?php endif; ?>
-                                                        </td>
-                                                        <td>
-                                                            <?php if (!empty($array['verification_status'])): ?>
-                                                                <?= $array['verification_status'] ?>
-                                                            <?php else: ?>
-                                                                <span class="badge bg-secondary">Not Verified</span>
-                                                            <?php endif; ?>
-                                                        </td>
-                                                        <td>
-                                                            <?php if (!empty($array['admin_review_status'])): ?>
-                                                                <?= $array['admin_review_status'] ?>
-                                                            <?php else: ?>
-                                                                <span class="text-muted">-</span>
-                                                            <?php endif; ?>
-                                                        </td>
-                                                    <?php endif; ?>
-                                                    <td><?= $array['ifullname'] ?></td>
-                                                    <td><?= $array['tfullname'] ?></td>
-                                                    <td><?= $array['asset_status'] ?></td>
-                                                    <!-- <td>
-                                                        <?php if ($array['lastupdatedon'] != null): ?>
-                                                            <?= date("d/m/Y g:i a", strtotime($array['lastupdatedon'])) ?>&nbsp;by&nbsp;<?= $array['lastupdatedby'] ?>
-                                                        <?php endif; ?>
-                                                    </td> -->
-                                                    <td>
-                                                        <div class="dropdown">
-                                                            <button class="btn btn-sm btn-link text-secondary dropdown-toggle" type="button" data-bs-toggle="dropdown" aria-expanded="false" style="padding: 0.15rem 0.5rem;">
-                                                                <i class="bi bi-three-dots-vertical"></i>
-                                                            </button>
-                                                            <ul class="dropdown-menu">
-                                                                <?php if ($role == 'Admin'): ?>
-                                                                    <?php if ($array['collectedby'] == $associatenumber): ?>
-                                                                        <li>
-                                                                            <a class="dropdown-item" href="javascript:void(0)" onclick="showDetails('<?= $array['itemid'] ?>')">
-                                                                                <i class="bi bi-box-arrow-up-right"></i> Show Details
-                                                                            </a>
-                                                                        </li>
-                                                                    <?php else: ?>
-                                                                        <li>
-                                                                            <span class="dropdown-item disabled">
-                                                                                <i class="bi bi-box-arrow-up-right text-muted"></i> Show Details
-                                                                            </span>
-                                                                        </li>
-                                                                    <?php endif; ?>
-
-                                                                    <li>
-                                                                        <?php if ($array['tphone'] != null && $array['collectedby'] == $associatenumber): ?>
-                                                                            <a class="dropdown-item" href="https://api.whatsapp.com/send?phone=91<?= $array['tphone'] ?>&text=Dear <?= urlencode($array['tfullname']) ?>,%0A%0AAsset Allocation has been done in Global Procurement System.%0A%0AItem Name – <?= urlencode($array['itemname']) ?>%0AQuantity – <?= urlencode($array['quantity']) ?>%0AAllocated to – <?= urlencode($array['tfullname']) ?> (<?= urlencode($array['taggedto']) ?>)%0AAsset ID – <?= urlencode($array['itemid']) ?>%0AAllocated by – <?= urlencode($array['ifullname']) ?> (<?= urlencode($array['collectedby']) ?>)%0A%0AIn case of any concerns kindly contact Asset officer.%0A%0A--RSSI%0A%0A**This is an automatically generated SMS" target="_blank">
-                                                                                <i class="bi bi-whatsapp"></i> Send WhatsApp
-                                                                            </a>
-                                                                        <?php else: ?>
-                                                                            <span class="dropdown-item disabled">
-                                                                                <i class="bi bi-whatsapp text-muted"></i> Send WhatsApp
-                                                                            </span>
-                                                                        <?php endif; ?>
-                                                                    </li>
-
-                                                                    <li>
-                                                                        <?php if ($array['temail'] != null && $array['collectedby'] == $associatenumber): ?>
-                                                                            <form action="#" name="email-form-<?= $array['itemid'] ?>" method="POST" class="dropdown-item p-0 m-0">
-                                                                                <input type="hidden" name="template" value="gps">
-                                                                                <input type="hidden" name="data[itemname]" value="<?= $array['itemname'] ?>">
-                                                                                <input type="hidden" name="data[itemid]" value="<?= $array['itemid'] ?>">
-                                                                                <input type="hidden" name="data[quantity]" value="<?= $array['quantity'] ?>">
-                                                                                <input type="hidden" name="data[taggedto]" value="<?= $array['taggedto'] ?>">
-                                                                                <input type="hidden" name="data[tfullname]" value="<?= $array['tfullname'] ?>">
-                                                                                <input type="hidden" name="data[collectedby]" value="<?= $array['collectedby'] ?>">
-                                                                                <input type="hidden" name="data[ifullname]" value="<?= $array['ifullname'] ?>">
-                                                                                <input type="hidden" name="email" value="<?= $array['temail'] ?>">
-                                                                                <button type="submit" class="btn btn-link dropdown-item text-start w-100" style="padding-left: 1rem;">
-                                                                                    <i class="bi bi-envelope-at"></i> Send Email
-                                                                                </button>
-                                                                            </form>
-                                                                        <?php else: ?>
-                                                                            <span class="dropdown-item disabled">
-                                                                                <i class="bi bi-envelope-at text-muted"></i> Send Email
-                                                                            </span>
-                                                                        <?php endif; ?>
-                                                                    </li>
-                                                                    <li>
-                                                                        <!-- Asset History link styled like a button -->
-                                                                        <a href="gps_history.php?assetid=<?= htmlspecialchars($array['itemid']) ?>" target="_blank" title="Asset History"
-                                                                            class="btn btn-link dropdown-item text-start w-100" style="padding-left: 1rem;">
-                                                                            <i class="bi bi-clock-history"></i> Asset History
-                                                                        </a>
-                                                                    </li>
-                                                                <?php endif; ?>
-                                                                <?php if ($role !== 'Admin'): ?>
-                                                                    <li>
-                                                                        <?php if (!empty($array['asset_photo'])): ?>
-                                                                            <a href="<?= htmlspecialchars($array['asset_photo']) ?>"
-                                                                                target="_blank"
-                                                                                title="View Asset Photo"
-                                                                                class="btn btn-link dropdown-item text-start w-100"
-                                                                                style="padding-left: 1rem;">
-                                                                                <i class="bi bi-image"></i> View Photo
-                                                                            </a>
-                                                                        <?php else: ?>
-                                                                            <span class="dropdown-item text-muted disabled" style="padding-left: 1rem;">
-                                                                                <i class="bi bi-image"></i> View Photo
-                                                                            </span>
-                                                                        <?php endif; ?>
-                                                                    </li>
-                                                                <?php endif; ?>
-                                                            </ul>
-                                                        </div>
-                                                    </td>
-                                                </tr>
-                                            <?php endforeach; ?>
-                                        <?php elseif (@$taggedto == null && @$item_type == null && @$assetid == null && @$assetstatus == null): ?>
-                                            <tr>
-                                                <td colspan="11">Please select Filter value.</td>
-                                            </tr>
-                                        <?php else: ?>
-                                            <tr>
-                                                <td colspan="11">No record was found for the selected filter value.</td>
-                                            </tr>
-                                        <?php endif; ?>
-                                    </tbody>
-                                </table>
-                            </div>
-
-                            <!-- GPS Details Modal -->
-                            <div class="modal fade" id="myModal" tabindex="-1" aria-labelledby="myModalLabel" aria-hidden="true">
-                                <div class="modal-dialog modal-dialog-scrollable modal-lg">
-                                    <div class="modal-content">
-                                        <div class="modal-header">
-                                            <h1 class="modal-title fs-5" id="myModalLabel">GPS Details</h1>
-                                            <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
-                                        </div>
-                                        <div class="modal-body">
-                                            <form id="gpsform" action="#" method="POST" enctype="multipart/form-data">
-
-                                                <div class="text-end mb-3">
-                                                    <p class="badge bg-info"><span class="itemid"></span></p>
-                                                </div>
-                                                <p><span class="itemname"></span></p>
-                                                <input type="hidden" name="itemid1" id="itemid1">
-                                                <input type="hidden" name="form-type" value="gpsedit">
-                                                <input type="hidden" name="updatedby" value="<?= $associatenumber ?>">
-
-                                                <div class="row g-3">
-                                                    <?php if ($role == "Admin"): ?>
-                                                        <!-- Item Type -->
-                                                        <div class="col-md-6">
-                                                            <select name="itemtype" id="itemtype" class="form-select" required>
-                                                                <option value="" disabled selected>Select item type</option>
-                                                                <option>Purchased</option>
-                                                                <option>Donation</option>
-                                                            </select>
-                                                            <small class="text-muted">Item type*</small>
-                                                        </div>
-
-                                                        <!-- Asset Category -->
-                                                        <div class="col-md-6">
-                                                            <select name="asset_category" id="asset_category" class="form-select" required>
-                                                                <option value="" disabled selected>Select asset category</option>
-                                                                <option value="fixed">Fixed Asset</option>
-                                                                <option value="consumable">Consumable</option>
-                                                            </select>
-                                                            <small class="text-muted">Asset category*</small>
-                                                        </div>
-
-                                                        <!-- Item Name -->
-                                                        <div class="col-md-6">
-                                                            <input type="text" name="itemname" id="itemname" class="form-control" placeholder="Item name" required>
-                                                            <small class="text-muted">Item name*</small>
-                                                        </div>
-
-                                                        <!-- Quantity -->
-                                                        <div class="col-md-6">
-                                                            <input type="number" name="quantity" id="quantity" class="form-control" placeholder="Quantity" min="1" required>
-                                                            <small class="text-muted">Quantity*</small>
-                                                        </div>
-
-                                                        <!-- Unit Cost -->
-                                                        <div class="col-md-6">
-                                                            <input type="number" name="unit_cost" id="unit_cost" class="form-control" placeholder="Unit cost" min="0" step="0.01" required>
-                                                            <small class="text-muted">Unit cost</small>
-                                                        </div>
-
-                                                        <!-- Asset Status -->
-                                                        <div class="col-md-6">
-                                                            <select name="asset_status" id="asset_status" class="form-select" required>
-                                                                <option value="" disabled selected>Select asset status</option>
-                                                                <option>Active</option>
-                                                                <option>Inactive</option>
-                                                            </select>
-                                                            <small class="text-muted">Asset status*</small>
-                                                        </div>
-
-                                                        <!-- Purchase Date -->
-                                                        <div class="col-md-6">
-                                                            <label for="purchase_date" class="form-label">Purchase Date</label>
-                                                            <input type="date" name="purchase_date" id="purchase_date" class="form-control" required>
-                                                            <small class="text-muted">Purchase date*</small>
-                                                        </div>
-
-                                                        <!-- Remarks -->
-                                                        <div class="col-md-6">
-                                                            <textarea name="remarks" id="remarks" class="form-control" placeholder="Remarks"></textarea>
-                                                            <small class="text-muted">Remarks (Optional)</small>
-                                                        </div>
-
-                                                        <!-- Issued By -->
-                                                        <div class="col-md-6">
-                                                            <select name="collectedby" id="collectedby" class="form-select select2" required>
-                                                                <option value="">Select associate</option>
-                                                            </select>
-                                                            <small class="text-muted">Issued by*</small>
-                                                        </div>
-
-                                                        <!-- Tagged To -->
-                                                        <div class="col-md-6">
-                                                            <select name="taggedto" id="taggedto" class="form-select select2">
-                                                                <option value="">Select associate</option>
-                                                            </select>
-                                                            <small class="text-muted">Tagged to</small>
-                                                        </div>
-
-                                                        <!-- Location Field -->
-                                                        <div class="col-md-6">
-                                                            <label for="location" class="form-label">Location</label>
-                                                            <select name="location" id="location" class="form-select select2">
-                                                                <option value="">Select location</option>
-                                                                <!-- Options will be loaded via AJAX -->
-                                                            </select>
-                                                            <small class="text-muted">Office location</small>
-                                                        </div>
-
-                                                        <!-- Asset Links Field -->
-                                                        <div class="col-md-12">
-                                                            <label for="linked_assets" class="form-label">Linked Assets</label>
-                                                            <select name="linked_assets[]" id="linked_assets" class="form-select select2" multiple="multiple" style="width: 100%;">
-                                                                <!-- Options will be loaded via AJAX -->
-                                                            </select>
-                                                            <small class="text-muted">Link other assets (use CTRL/CMD to select multiple)</small>
-                                                        </div>
-                                                    <?php endif; ?>
-                                                    <!-- Asset Photo (Replace) -->
-                                                    <div class="col-md-6">
-                                                        <input type="file" name="asset_photo" id="asset_photo" class="form-control" accept="image/*" onchange="compressImageBeforeUpload(this)">
-                                                        <small class="text-muted">Replace asset photo (optional)</small>
-                                                    </div>
-
-                                                    <!-- Purchase Bill (Replace) -->
-                                                    <div class="col-md-6">
-                                                        <input type="file" name="purchase_bill" id="purchase_bill" class="form-control" accept=".pdf,image/*">
-                                                        <small class="text-muted">Replace purchase bill (optional)</small>
-                                                    </div>
-                                                </div>
-                                        </div>
-
-                                        <div class="modal-footer">
-                                            <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Close</button>
-                                            <button type="submit" name="search_by_id3" class="btn btn-primary" id="update-button">
-                                                <span class="button-text">Save changes</span>
-                                                <span class="spinner-border spinner-border-sm d-none" role="status" aria-hidden="true"></span>
-                                            </button>
-                                        </div>
-                                        </form>
-                                    </div>
-                                </div>
-                            </div>
-
-                            <!-- Remarks Modal -->
-                            <div class="modal fade" id="myModal1" tabindex="-1" aria-labelledby="myModal1Label" aria-hidden="true">
-                                <div class="modal-dialog modal-lg">
-                                    <div class="modal-content">
-                                        <div class="modal-header">
-                                            <h1 class="modal-title fs-5" id="myModal1Label">Remarks</h1>
-                                            <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
-                                        </div>
-                                        <div class="modal-body">
-                                            <div class="text-end mb-3">
-                                                <p class="badge bg-info"><span class="itemid"></span></p>
-                                            </div>
-                                            <div class="remarks"></div>
-                                        </div>
-                                        <div class="modal-footer">
-                                            <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Close</button>
-                                        </div>
-                                    </div>
-                                </div>
-                            </div>
-
-                            <!-- Item Name Modal -->
-                            <div class="modal fade" id="myModal2" tabindex="-1" aria-labelledby="myModal2Label" aria-hidden="true">
-                                <div class="modal-dialog modal-lg">
-                                    <div class="modal-content">
-                                        <div class="modal-header">
-                                            <h1 class="modal-title fs-5" id="myModal2Label">Item Name</h1>
-                                            <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
-                                        </div>
-                                        <div class="modal-body">
-                                            <div class="text-end mb-3">
-                                                <p class="badge bg-info"><span class="itemid"></span></p>
-                                            </div>
-                                            <div class="itemname"></div>
-                                        </div>
-                                        <div class="modal-footer">
-                                            <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Close</button>
-                                        </div>
-                                    </div>
-                                </div>
-                            </div>
-                            <!-- Simple Image/File Modal with Spinner -->
-                            <div class="modal fade" id="imageModal" tabindex="-1" aria-labelledby="imageModalLabel" aria-hidden="true">
-                                <div class="modal-dialog modal-dialog-centered modal-xl">
-                                    <div class="modal-content">
-                                        <div class="modal-header">
-                                            <h5 class="modal-title" id="imageModalLabel">Loading...</h5>
-                                            <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
-                                        </div>
-                                        <div class="modal-body p-0 position-relative" style="min-height: 500px;">
-                                            <!-- Loading Spinner -->
-                                            <div id="modalSpinner" class="position-absolute top-50 start-50 translate-middle" style="display: none;">
-                                                <div class="spinner-border text-primary" role="status">
-                                                    <span class="visually-hidden">Loading...</span>
-                                                </div>
-                                            </div>
-
-                                            <!-- For PDFs (iframe) -->
-                                            <iframe id="modalIframe" style="width: 100%; height: 70vh; border: none; display: none;"></iframe>
-
-                                            <!-- For Images (img tag) -->
-                                            <div id="imageContainer" style="display: none; text-align: center; padding: 20px;">
-                                                <img id="modalImage" class="img-fluid rounded" alt="" style="max-height: 65vh;">
-                                                <div class="mt-2 text-muted">
-                                                    <small id="imageCaption"></small>
-                                                </div>
-                                            </div>
-                                        </div>
-                                        <div class="modal-footer">
-                                            <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Close</button>
-                                            <a href="#" id="downloadBtn" class="btn btn-primary" style="display: none;" download>
-                                                <i class="bi bi-download"></i> Download
-                                            </a>
-                                        </div>
-                                    </div>
-                                </div>
-                            </div>
-                        </div>
-                    </div>
-                </div><!-- End Reports -->
+        <div class="as-top">
+            <div class="pagetitle mb-0">
+                <h1><?php echo getPageTitle(); ?></h1>
+                <?php echo generateDynamicBreadcrumb(); ?>
             </div>
-        </section>
-    </main><!-- End #main -->
-
-    <a href="#" class="back-to-top d-flex align-items-center justify-content-center"><i class="bi bi-arrow-up-short"></i></a>
-
-    <!-- Vendor JS Files -->
-    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.2.3/dist/js/bootstrap.bundle.min.js" integrity="sha384-kenU1KFdBIe4zVF0s0G1M5b4hcpxyD9F7jL+jjXkk+Q2h455rYXK/7HAuoJl+0I4" crossorigin="anonymous"></script>
-    <!-- Template Main JS File -->
-    <script src="../assets_new/js/main.js"></script>
-
-    <script src="../assets_new/js/image-compressor-100kb.js"></script>
-    <!-- Bootstrap Modal -->
-    <div class="modal fade" id="submissionModal" tabindex="-1" aria-labelledby="exampleModalLabel" aria-hidden="true">
-        <div class="modal-dialog modal-dialog-centered">
-            <div class="modal-content">
-                <div class="modal-body">
-                    <div class="text-center">
-                        <div class="spinner-border" role="status">
-                            <span class="visually-hidden">Loading...</span>
-                        </div>
-                        <p id="loadingMessage">Submission in progress.
-                            Please do not close or reload this page.</p>
-                    </div>
-                </div>
+            <div class="as-actions">
+                <a href="scan-asset.php" class="btn btn-light btn-sm"><i class="bi bi-qr-code-scan"></i> Check an asset</a>
+                <?php if ($isAdmin): ?>
+                    <a href="asset_verification_report.php" class="btn btn-light btn-sm"><i class="bi bi-clipboard-check"></i> Checks report</a>
+                    <form method="post" action="<?= $h($keep(['assetid' => $assetid])) ?>" class="d-inline"><button class="btn btn-light btn-sm" name="export" value="1"><i class="bi bi-download"></i> CSV</button></form>
+                    <button class="btn btn-primary btn-sm" type="button" data-bs-toggle="modal" data-bs-target="#addModal"><i class="bi bi-plus-lg"></i> Add asset</button>
+                <?php endif; ?>
             </div>
         </div>
-    </div>
-    <!-- Linked Assets Modal -->
-    <div class="modal fade" id="linkedAssetsModal" tabindex="-1" aria-labelledby="linkedAssetsModalLabel" aria-hidden="true">
-        <div class="modal-dialog modal-lg">
+
+        <section class="section">
+            <?php if ($success_message): ?><div class="alert alert-success alert-dismissible fade show"><i class="bi bi-check2-circle"></i> <?= $h($success_message) ?><button type="button" class="btn-close" data-bs-dismiss="alert"></button></div><?php endif; ?>
+            <?php if ($error_message): ?><div class="alert alert-danger alert-dismissible fade show"><?= $h($error_message) ?><button type="button" class="btn-close" data-bs-dismiss="alert"></button></div><?php endif; ?>
+
+            <div class="rm-stats mb-3">
+                <div class="rm-stat hl"><i class="bi bi-box-seam"></i>
+                    <div class="k"><?= $isAdmin ? 'Active assets' : 'Assets with you' ?></div>
+                    <div class="v"><?= (int)($stats['active'] ?? 0) ?></div>
+                    <div class="n"><?= $isAdmin ? as_money($stats['value'] ?? 0) . ' purchase value' : ((int)($stats['total'] ?? 0) - (int)($stats['active'] ?? 0)) . ' inactive' ?></div>
+                </div>
+                <a class="rm-stat text-decoration-none" href="<?= $h($keep(['check' => 'due', 'assetstatus' => 'Active'])) ?>"><i class="bi bi-calendar2-check"></i>
+                    <div class="k">Check due</div>
+                    <div class="v" style="<?= !empty($stats['due']) ? 'color:#b45309' : '' ?>"><?= (int)($stats['due'] ?? 0) ?></div>
+                    <div class="n"><?= (int)($stats['never'] ?? 0) ?> never checked · every <?= AS_VERIFY_DAYS / 30 ?> months</div>
+                </a>
+                <a class="rm-stat text-decoration-none" href="<?= $h($keep(['check' => 'issue', 'assetstatus' => 'any'])) ?>"><i class="bi bi-exclamation-triangle"></i>
+                    <div class="k">Open reports</div>
+                    <div class="v" style="<?= !empty($stats['issues']) ? 'color:#b42318' : '' ?>"><?= (int)($stats['issues'] ?? 0) ?></div>
+                    <div class="n">issues or changes waiting for review</div>
+                </a>
+                <?php if ($isAdmin): ?>
+                    <a class="rm-stat text-decoration-none" href="<?= $h($keep(['check' => 'untagged', 'assetstatus' => 'Active'])) ?>"><i class="bi bi-person-x"></i>
+                        <div class="k">Not tagged</div>
+                        <div class="v"><?= (int)($stats['untagged'] ?? 0) ?></div>
+                        <div class="n">active assets without a person</div>
+                    </a>
+                <?php else: ?>
+                    <a class="rm-stat text-decoration-none" href="scan-asset.php"><i class="bi bi-qr-code-scan"></i>
+                        <div class="k">Check your assets</div>
+                        <div class="v" style="font-size:1rem;margin-top:6px">Open checker →</div>
+                        <div class="n">confirm, report an issue or add a photo</div>
+                    </a>
+                <?php endif; ?>
+            </div>
+
+            <div class="as-card">
+                <div class="as-bar">
+                    <form method="get" class="as-filters" id="filterForm">
+                        <input type="search" name="q" class="form-control form-control-sm q" placeholder="<?= $isAdmin ? 'Asset ID, name, person or remark' : 'Search your assets' ?>" value="<?= $h($assetid !== '' ? $assetid : $q) ?>" autocomplete="off">
+                        <?php if ($isAdmin): ?>
+                            <select name="taggedto" id="tagFilter" class="form-select form-select-sm" style="min-width:200px">
+                                <option value="">Anyone</option>
+                                <?php if ($taggedto !== ''): ?><option value="<?= $h($taggedto) ?>" selected><?= $h(($tagName ?: $taggedto) . ' - ' . $taggedto) ?></option><?php endif; ?>
+                            </select>
+                            <select name="location" class="form-select form-select-sm">
+                                <option value="">All locations</option>
+                                <?php foreach ($locations as $l): ?><option value="<?= (int)$l['id'] ?>" <?= $loc === (int)$l['id'] ? 'selected' : '' ?>><?= $h($l['name']) ?></option><?php endforeach; ?>
+                            </select>
+                            <select name="item_type" class="form-select form-select-sm">
+                                <option value="">Purchased & donated</option>
+                                <option <?= $item_type === 'Purchased' ? 'selected' : '' ?>>Purchased</option>
+                                <option <?= $item_type === 'Donation' ? 'selected' : '' ?>>Donation</option>
+                            </select>
+                            <select name="assetcategory" class="form-select form-select-sm">
+                                <option value="">Fixed & consumable</option>
+                                <option value="fixed" <?= $assetcategory === 'fixed' ? 'selected' : '' ?>>Fixed assets</option>
+                                <option value="consumable" <?= $assetcategory === 'consumable' ? 'selected' : '' ?>>Consumables</option>
+                            </select>
+                        <?php endif; ?>
+                        <select name="assetstatus" class="form-select form-select-sm">
+                            <option value="Active" <?= $assetstatus === 'Active' ? 'selected' : '' ?>>Active</option>
+                            <option value="Inactive" <?= $assetstatus === 'Inactive' ? 'selected' : '' ?>>Inactive</option>
+                            <option value="any" <?= $assetstatus === 'any' ? 'selected' : '' ?>>Any status</option>
+                        </select>
+                        <?php if ($check): ?><input type="hidden" name="check" value="<?= $h($check) ?>"><?php endif; ?>
+                        <button class="btn btn-primary btn-sm" type="submit"><i class="bi bi-search"></i> Search</button>
+                        <?php if ($filtered): ?><a href="gps.php" class="btn btn-light btn-sm">Reset</a><?php endif; ?>
+                    </form>
+                    <div class="as-chips">
+                        <?php foreach (['' => 'All', 'due' => 'Check due', 'never' => 'Never checked', 'issue' => 'Open reports'] + ($isAdmin ? ['untagged' => 'Not tagged'] : []) as $k => $v): ?>
+                            <a class="as-chip <?= $check === $k ? 'on' : '' ?>" href="<?= $h($keep(['check' => $k])) ?>"><?= $v ?></a>
+                        <?php endforeach; ?>
+                        <span class="as-sub ms-auto align-self-center"><?= count($rows) ?><?= $more ? '+' : '' ?> asset<?= count($rows) === 1 ? '' : 's' ?></span>
+                    </div>
+                </div>
+
+                <?php if (!$rows): ?>
+                    <div class="rm-empty py-5"><i class="bi bi-box"></i><?= $isAdmin ? 'No assets match.' : ($filtered ? 'None of your assets match.' : 'No assets are tagged to you.') ?></div>
+                <?php else: ?>
+                    <div class="table-responsive">
+                        <table class="as-t" id="assetTable">
+                            <thead>
+                                <tr>
+                                    <?php if ($isAdmin): ?><th style="width:30px"><input type="checkbox" class="form-check-input" id="selAll"></th><?php endif; ?>
+                                    <th>Asset</th>
+                                    <th>With</th>
+                                    <th>Where</th>
+                                    <?php if ($isAdmin): ?><th class="text-end">Value</th><?php endif; ?>
+                                    <th>Last check</th>
+                                    <th>Status</th>
+                                    <th></th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                <?php foreach ($rows as $a):
+                                    [$dk, $dt, $dtone] = as_due($a['last_ok']);
+                                    $thumb = as_thumb($a['asset_photo']); ?>
+                                    <tr class="arow" data-id="<?= $h($a['itemid']) ?>">
+                                        <?php if ($isAdmin): ?><td><input type="checkbox" class="form-check-input pick" value="<?= $h($a['itemid']) ?>"></td><?php endif; ?>
+                                        <td>
+                                            <div class="as-item">
+                                                <span class="as-ph"><?php if ($thumb): ?><img src="<?= $h($thumb) ?>" alt="" loading="lazy" onerror="this.remove()"><?php else: ?><i class="bi bi-box"></i><?php endif; ?></span>
+                                                <div>
+                                                    <div class="as-name"><?= $h($a['itemname']) ?><?= (int)$a['quantity'] > 1 ? ' <span class="as-sub">× ' . (int)$a['quantity'] . '</span>' : '' ?></div>
+                                                    <div class="as-sub"><span class="as-mono"><?= $h($a['itemid']) ?></span> · <?= $h(as_cat_label($a['asset_category'])) ?><?= $a['itemtype'] === 'Donation' ? ' · donated' : '' ?>
+                                                        <?php if ((int)$a['link_n']): ?><span class="as-tag ms-1"><i class="bi bi-link-45deg"></i><?= (int)$a['link_n'] ?></span><?php endif; ?>
+                                                        <?php if (!$a['asset_photo']): ?><span class="as-tag ms-1" title="No photo"><i class="bi bi-image"></i> no photo</span><?php endif; ?>
+                                                    </div>
+                                                </div>
+                                            </div>
+                                        </td>
+                                        <td><?php if ($a['taggedto']): ?><div><?= $h($a['tname'] ?: $a['taggedto']) ?></div><div class="as-sub"><?= $h($a['taggedto']) ?></div><?php else: ?><span class="as-sub">Not tagged</span><?php endif; ?></td>
+                                        <td><?= $a['location_name'] ? $h($a['location_name']) : '<span class="as-sub">—</span>' ?></td>
+                                        <?php if ($isAdmin): ?><td class="text-end"><?= $a['unit_cost'] !== null ? $h(as_money($a['unit_cost'])) : '<span class="as-sub">—</span>' ?><?= $a['purchase_date'] ? '<div class="as-sub">' . date('M Y', strtotime($a['purchase_date'])) . '</div>' : '' ?></td><?php endif; ?>
+                                        <td><span class="rm-pill <?= $dtone ?>"><?= $h($dt) ?></span><?= (int)$a['open_n'] ? '<div class="as-sub mt-1" style="color:#b42318"><i class="bi bi-exclamation-circle"></i> ' . (int)$a['open_n'] . ' open report' . ((int)$a['open_n'] === 1 ? '' : 's') . '</div>' : '' ?></td>
+                                        <td><span class="rm-pill <?= $a['asset_status'] === 'Active' ? 'ok' : 'muted' ?>"><?= $h($a['asset_status']) ?></span></td>
+                                        <td class="text-end" style="white-space:nowrap">
+                                            <a class="as-ic" href="scan-asset.php?asset_id=<?= rawurlencode($a['itemid']) ?>" title="Check this asset"><i class="bi bi-clipboard-check"></i></a>
+                                            <button type="button" class="as-ic js-open" title="Details"><i class="bi bi-chevron-right"></i></button>
+                                        </td>
+                                    </tr>
+                                <?php endforeach; ?>
+                            </tbody>
+                        </table>
+                    </div>
+                    <?php if ($more): ?><div class="as-sub p-2">Showing the first <?= $LIMIT ?>. Search or filter to narrow down.</div><?php endif; ?>
+                <?php endif; ?>
+            </div>
+
+            <?php if ($isAdmin): ?>
+                <form class="as-bulk" id="bulkBar" method="post" action="gps_bulk_update.php">
+                    <span><b id="bulkN">0</b> selected</span>
+                    <div id="bulkIds"></div>
+                    <label class="form-check m-0 d-flex align-items-center gap-1"><input type="checkbox" class="form-check-input" name="update_tagged_to" id="bTagOn"> Tag to</label>
+                    <select name="tagged_to" id="bTag" style="width:230px" disabled></select>
+                    <label class="form-check m-0 d-flex align-items-center gap-1"><input type="checkbox" class="form-check-input" name="update_status" id="bStOn"> Status</label>
+                    <select name="status" id="bSt" class="form-select form-select-sm" disabled><option>Active</option><option>Inactive</option></select>
+                    <input name="remarks" class="form-control form-control-sm" placeholder="Remark (optional)" style="min-width:180px">
+                    <button class="btn btn-primary btn-sm" type="submit" id="bulkApply">Apply</button>
+                    <button class="btn btn-light btn-sm" type="submit" formaction="gps_labels.php" formtarget="_blank" id="bulkLabels"><i class="bi bi-qr-code"></i> Print QR labels</button>
+                    <button class="btn btn-link btn-sm text-white" type="button" id="bulkClear">Clear</button>
+                </form>
+            <?php endif; ?>
+        </section>
+    </main>
+
+    <!-- Asset details -->
+    <div class="modal fade" id="assetModal" tabindex="-1" aria-hidden="true">
+        <div class="modal-dialog modal-lg modal-dialog-centered modal-dialog-scrollable">
             <div class="modal-content">
                 <div class="modal-header">
-                    <h5 class="modal-title" id="linkedAssetsModalLabel">Linked Assets</h5>
+                    <h5 class="modal-title" id="dmTitle">Asset</h5>
                     <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
                 </div>
-                <div class="modal-body">
-                    <div class="text-end mb-3">
-                        <p class="badge bg-info"><span id="current-asset-id"></span></p>
-                    </div>
-                    <div id="linked-assets-container">
-                        <!-- Linked assets will be loaded here -->
-                        <div class="text-center">
-                            <div class="spinner-border text-primary" role="status">
-                                <span class="visually-hidden">Loading...</span>
-                            </div>
-                            <p>Loading linked assets...</p>
-                        </div>
-                    </div>
-                </div>
-                <div class="modal-footer">
-                    <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Close</button>
-                </div>
+                <div class="modal-body" id="dmBody"></div>
             </div>
         </div>
     </div>
-</body>
-<script>
-    // ======================================================
-    // ASSET LINKING FUNCTIONS - GLOBAL SCOPE
-    // ======================================================
 
-    // Function to load asset options for linking (excluding current asset)
-    function loadAssetOptions(currentAssetId = null) {
-        $.ajax({
-            url: 'fetch_assets_for_linking.php',
-            type: 'GET',
-            data: {
-                exclude: currentAssetId
-            },
-            dataType: 'json',
-            success: function(data) {
-                const linkedAssetsSelect = $('#linked_assets');
-                linkedAssetsSelect.empty();
+    <!-- File viewer -->
+    <div class="modal fade" id="fileModal" tabindex="-1" aria-hidden="true">
+        <div class="modal-dialog modal-xl modal-dialog-centered">
+            <div class="modal-content">
+                <div class="modal-header"><h5 class="modal-title" id="fmTitle"></h5><button type="button" class="btn-close" data-bs-dismiss="modal"></button></div>
+                <div class="modal-body p-0 text-center" id="fmBody" style="min-height:300px"></div>
+                <div class="modal-footer"><a href="#" id="fmOpen" class="btn btn-light" target="_blank" rel="noopener"><i class="bi bi-box-arrow-up-right"></i> Open original</a></div>
+            </div>
+        </div>
+    </div>
 
-                if (data && data.length > 0) {
-                    data.forEach(function(asset) {
-                        const optionText = `${asset.itemid} - ${asset.itemname}`;
-                        linkedAssetsSelect.append(
-                            `<option value="${asset.itemid}">${optionText}</option>`
-                        );
-                    });
-                }
+    <?php if ($isAdmin): ?>
+        <!-- Add asset -->
+        <div class="modal fade" id="addModal" tabindex="-1" aria-hidden="true">
+            <div class="modal-dialog modal-lg modal-dialog-centered">
+                <div class="modal-content">
+                    <form method="post" enctype="multipart/form-data" autocomplete="off" id="addForm">
+                        <input type="hidden" name="form-type" value="addasset">
+                        <div class="modal-header"><h5 class="modal-title">Add asset</h5><button type="button" class="btn-close" data-bs-dismiss="modal"></button></div>
+                        <div class="modal-body ef">
+                            <div class="row g-2">
+                                <div class="col-md-8"><label class="form-label">Name *</label><input name="itemname" class="form-control" required placeholder="e.g. Dell Latitude 5420 laptop"></div>
+                                <div class="col-md-4"><label class="form-label">How many? *</label><input type="number" name="quantity" class="form-control" min="1" max="200" value="1" required><div class="as-sub">Each piece gets its own asset ID and QR</div></div>
+                                <div class="col-md-4"><label class="form-label">Type *</label>
+                                    <div class="d-flex gap-2"><input type="radio" class="btn-check" name="itemtype" id="atP" value="Purchased" checked><label class="btn btn-outline-primary btn-sm" for="atP">Purchased</label><input type="radio" class="btn-check" name="itemtype" id="atD" value="Donation"><label class="btn btn-outline-primary btn-sm" for="atD">Donation</label></div></div>
+                                <div class="col-md-4"><label class="form-label">Category *</label>
+                                    <div class="d-flex gap-2"><input type="radio" class="btn-check" name="asset_category" id="acF" value="fixed" checked><label class="btn btn-outline-primary btn-sm" for="acF">Fixed</label><input type="radio" class="btn-check" name="asset_category" id="acC" value="consumable"><label class="btn btn-outline-primary btn-sm" for="acC">Consumable</label></div></div>
+                                <div class="col-md-4"><label class="form-label">Status</label><select name="asset_status" class="form-select"><option>Active</option><option>Inactive</option></select></div>
+                                <div class="col-md-4"><label class="form-label">Unit cost</label><div class="input-group"><span class="input-group-text">₹</span><input type="number" name="unit_cost" class="form-control" min="0" step="0.01" placeholder="0"></div></div>
+                                <div class="col-md-4"><label class="form-label">Purchase / receipt date</label><input type="date" name="purchase_date" class="form-control" max="<?= date('Y-m-d') ?>" value="<?= date('Y-m-d') ?>"></div>
+                                <div class="col-md-4"><label class="form-label">Location</label><select name="location" class="form-select"><option value="">—</option><?php foreach ($locations as $l): ?><option value="<?= (int)$l['id'] ?>"><?= $h($l['name']) ?></option><?php endforeach; ?></select></div>
+                                <div class="col-md-6"><label class="form-label">Tag to (optional)</label><select name="taggedto" id="addTag" style="width:100%"></select></div>
+                                <div class="col-md-6"><label class="form-label">Remarks</label><input name="remarks" class="form-control"></div>
+                                <div class="col-md-6"><label class="form-label">Photo</label><input type="file" name="asset_photo" class="form-control" accept="image/*" onchange="if (typeof compressImageBeforeUpload === 'function') compressImageBeforeUpload(this)"></div>
+                                <div class="col-md-6"><label class="form-label">Bill / invoice</label><input type="file" name="purchase_bill" class="form-control" accept=".pdf,image/*"></div>
+                            </div>
+                        </div>
+                        <div class="modal-footer"><button type="button" class="btn btn-light" data-bs-dismiss="modal">Cancel</button><button class="btn btn-primary" type="submit" id="addGo"><i class="bi bi-plus-lg"></i> Add</button></div>
+                    </form>
+                </div>
+            </div>
+        </div>
+    <?php endif; ?>
 
-                // Re-initialize Select2 WITHOUT bootstrap theme
-                linkedAssetsSelect.select2({
-                    width: '100%',
-                    dropdownParent: $('#myModal'),
-                    placeholder: 'Select assets to link',
-                    allowClear: true
-                });
-            },
-            error: function() {
-                console.error('Failed to load assets for linking');
-                $('#linked_assets').select2({
-                    width: '100%',
-                    dropdownParent: $('#myModal'),
-                    placeholder: 'Select assets to link',
-                    allowClear: true
-                });
-            }
-        });
-    }
-
-    // Function to load already linked assets for the current asset
-    function loadLinkedAssets(assetId) {
-        if (!assetId) return;
-
-        $.ajax({
-            url: 'fetch_linked_assets.php',
-            type: 'GET',
-            data: {
-                asset_id: assetId
-            },
-            dataType: 'json',
-            success: function(data) {
-                const linkedAssetsSelect = $('#linked_assets');
-                if (data && data.length > 0) {
-                    const selectedValues = data.map(asset => asset.linked_asset_itemid);
-                    linkedAssetsSelect.val(selectedValues).trigger('change');
-                }
-            },
-            error: function() {
-                console.error('Failed to load linked assets');
-            }
-        });
-    }
-
-    // Function to load linked assets for modal view - UPDATED VERSION
-    function loadLinkedAssetsForModal(assetId) {
-        const container = document.getElementById('linked-assets-container');
-
-        $.ajax({
-            url: 'get_linked_assets_details.php',
-            type: 'GET',
-            data: {
-                asset_id: assetId
-            },
-            dataType: 'json',
-            success: function(data) {
-                if (data.length > 0) {
-                    let html = '<div class="table-responsive"><table class="table table-sm">';
-                    html += '<thead><tr><th>Asset ID</th><th>Asset Name</th><th>Status</th><th>Tagged To</th><th>Actions</th></tr></thead>';
-                    html += '<tbody>';
-
-                    data.forEach(function(asset) {
-                        html += `<tr>
-                        <td>${asset.itemid}</td>
-                        <td>${asset.itemname}</td>
-                        <td><span class="badge bg-${asset.asset_status === 'Active' ? 'success' : 'secondary'}">${asset.asset_status}</span></td>
-                        <td>${asset.taggedto_name || asset.taggedto}</td>
-                        <td>
-                            <button type="button" class="btn btn-sm btn-outline-primary view-linked-asset" 
-                                data-asset-id="${asset.itemid}">
-                                <i class="bi bi-eye"></i> View
-                            </button>
-                        </td>
-                    </tr>`;
-                    });
-
-                    html += '</tbody></table></div>';
-                    container.innerHTML = html;
-
-                    // Add event listener for the view buttons
-                    $('.view-linked-asset').on('click', function() {
-                        const assetId = $(this).data('asset-id');
-                        showDetails(assetId); // This will now work for all assets!
-                        $('#linkedAssetsModal').modal('hide');
-                    });
-                } else {
-                    container.innerHTML = '<div class="alert alert-info">No linked assets found.</div>';
-                }
-            },
-            error: function() {
-                container.innerHTML = '<div class="alert alert-danger">Failed to load linked assets.</div>';
-            }
-        });
-    }
-
-    // Function to initialize a Select2 on a given element ID
-    function initSelect2(elementId, modalId = null) {
-        const ajaxConfig = {
-            url: 'fetch_associates.php?isActive=true',
-            dataType: 'json',
-            delay: 250,
-            data: function(params) {
-                return {
-                    q: params.term
-                };
-            },
-            processResults: function(data) {
-                return {
-                    results: data.results
-                };
-            },
-            cache: true
-        };
-
-        const $element = $(`#${elementId}`);
-        if (!$element.hasClass("select2-hidden-accessible")) {
-            $element.select2({
-                ajax: ajaxConfig,
-                minimumInputLength: 2,
-                placeholder: 'Select associate(s)',
-                allowClear: true,
-                width: '100%',
-                dropdownParent: modalId ? $(`#${modalId}`) : undefined
+    <a href="#" class="back-to-top d-flex align-items-center justify-content-center"><i class="bi bi-arrow-up-short"></i></a>
+    <script src="https://code.jquery.com/jquery-3.7.1.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.2.3/dist/js/bootstrap.bundle.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/select2@4.1.0-rc.0/dist/js/select2.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.js"></script>
+    <script src="../assets_new/js/main.js"></script>
+    <script src="../assets_new/js/image-compressor-100kb.js"></script>
+    <script>
+        (function() {
+            const ADMIN = <?= $isAdmin ? 'true' : 'false' ?>;
+            const LOCS = <?= json_encode(array_map(fn($l) => ['id' => (string)$l['id'], 'name' => $l['name']], $locations)) ?>;
+            const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+            const pill = (t, c) => `<span class="rm-pill ${c}">${esc(t)}</span>`;
+            const person = (sel, parent, width) => $(sel).select2({
+                width: width || '100%', allowClear: true, placeholder: 'Search a person', dropdownParent: parent ? $(parent) : $(document.body), minimumInputLength: 2,
+                ajax: { url: 'fetch_associates.php?isActive=true', dataType: 'json', delay: 250, data: p => ({ q: p.term }), processResults: d => ({ results: d.results }), cache: true }
             });
-        }
-    }
-
-    // ======================================================
-    // MAIN FUNCTIONS
-    // ======================================================
-
-    // Assuming data is provided from PHP
-    var data = <?= json_encode($resultArr) ?>;
-
-    // Initialize modals
-    var modal = new bootstrap.Modal(document.getElementById('myModal'));
-    var modal1 = new bootstrap.Modal(document.getElementById('myModal1'));
-    var modal2 = new bootstrap.Modal(document.getElementById('myModal2'));
-
-    // Make currentMode a global variable
-    window.currentMode = 'details'; // 'details' or 'upload'
-
-    function findItem(id) {
-        return data.find(item => item.itemid == id);
-    }
-
-    function showDetails(id) {
-        // First, try to find the item in the current data (filtered results)
-        var item = findItem(id);
-
-        if (item) {
-            // Asset is in current filtered list - use existing logic
-            openDetailsModal(item);
-        } else {
-            // Asset is NOT in current filtered list - fetch it from server
-            fetchAssetDetails(id);
-        }
-    }
-
-    // Helper function to open modal with item data
-    function openDetailsModal(item) {
-        // Set global mode
-        window.currentMode = 'details';
-
-        // Reset to default state
-        resetModalToDefault();
-
-        // Set modal title
-        document.getElementById('myModalLabel').textContent = 'GPS Details';
-
-        // Populate form fields
-        document.querySelector('#myModal .itemid').textContent = item.itemid;
-        document.querySelector('#myModal .itemname').textContent = item.itemname;
-        document.getElementById('itemid1').value = item.itemid;
-
-        <?php if ($role == 'Admin'): ?>
-            // Existing fields...
-            document.getElementById('itemtype').value = item.itemtype || "";
-            document.getElementById('itemname').value = item.itemname || "";
-            document.getElementById('quantity').value = item.quantity || "";
-            document.getElementById('asset_status').value = item.asset_status || "";
-            document.getElementById('remarks').value = item.remarks || "";
-            document.getElementById('unit_cost').value = item.unit_cost || "";
-            document.getElementById('asset_category').value = item.asset_category || "";
-            document.getElementById('purchase_date').value = item.purchase_date || "";
-
-            // NEW: Initialize location field and load options
-            // First, initialize the Select2 (empty)
-            $('#location').select2({
-                width: '100%',
-                dropdownParent: $('#myModal'),
-                placeholder: 'Select location',
-                allowClear: true
-            });
-
-            // Then load options and set value
-            loadLocationOptionsAndSetValue(item.location ? item.location.toString() : null);
-
-            // Load asset options for linking
-            if (typeof loadAssetOptions === 'function') {
-                loadAssetOptions(item.itemid);
-            } else {
-                console.error('loadAssetOptions function not found');
+            if (ADMIN) {
+                person('#tagFilter', null, '220px').on('change', function() { this.form.submit(); });
+                person('#addTag', '#addModal');
+                person('#bTag', '#bulkBar', '230px');
+                document.getElementById('addForm').addEventListener('submit', () => { const b = document.getElementById('addGo'); b.disabled = true; b.innerHTML = '<span class="spinner-border spinner-border-sm"></span> Adding…'; });
             }
 
-            // Load already linked assets
-            if (typeof loadLinkedAssets === 'function') {
-                // Wait a bit for the select2 to be initialized
-                setTimeout(() => {
-                    loadLinkedAssets(item.itemid);
-                }, 200);
-            }
-
-            // Handle Select2 fields for collectedby and taggedto...
-            var collectedbyValue = item.collectedby || "";
-            if (collectedbyValue) {
-                var newOption = new Option(collectedbyValue, collectedbyValue, true, true);
-                $('#collectedby').append(newOption).trigger('change');
-            } else {
-                $('#collectedby').val(null).trigger('change');
-            }
-
-            var taggedtoValue = item.taggedto || "";
-            if (taggedtoValue) {
-                var newOption = new Option(taggedtoValue, taggedtoValue, true, true);
-                $('#taggedto').append(newOption).trigger('change');
-            } else {
-                $('#taggedto').val(null).trigger('change');
-            }
-        <?php endif; ?>
-
-        // Existing file handling...
-        var assetPhotoField = document.getElementById('asset_photo');
-        var purchaseBillField = document.getElementById('purchase_bill');
-
-        if (item.asset_photo && assetPhotoField) {
-            assetPhotoField.disabled = true;
-            assetPhotoField.placeholder = "Photo already uploaded";
-        }
-
-        if (item.purchase_bill && purchaseBillField) {
-            purchaseBillField.disabled = true;
-            purchaseBillField.placeholder = "Bill already uploaded";
-        }
-
-        modal.show();
-    }
-
-    // Function to fetch asset details from server
-    function fetchAssetDetails(assetId) {
-        // Show loading message in modal
-        document.querySelector('#myModal .itemid').textContent = assetId;
-        document.querySelector('#myModal .itemname').textContent = 'Loading...';
-        document.getElementById('itemid1').value = assetId;
-
-        // Show modal with loading state
-        modal.show();
-
-        // Fetch asset details
-        $.ajax({
-            url: 'fetch_asset.php',
-            type: 'GET',
-            data: {
-                asset_id: assetId
-            },
-            dataType: 'json',
-            success: function(asset) {
-                if (asset.error) {
-                    alert('Error: ' + asset.error);
-                    modal.hide();
-                    return;
-                }
-
-                // Now open the modal with the fetched data
-                openDetailsModal(asset);
-            },
-            error: function() {
-                alert('Failed to load asset details. Please try again.');
-                modal.hide();
-            }
-        });
-    }
-
-    // Function to load location options and set value
-    function loadLocationOptionsAndSetValue(selectedValue = null) {
-        $.ajax({
-            url: 'fetch_locations.php',
-            type: 'GET',
-            dataType: 'json',
-            success: function(data) {
-                const locationSelect = $('#location');
-
-                // Store current value before emptying
-                const currentValue = locationSelect.val();
-
-                locationSelect.empty();
-                locationSelect.append('<option value="">Select location</option>');
-
-                if (data && data.length > 0) {
-                    data.forEach(function(location) {
-                        if (location.is_active) {
-                            locationSelect.append(
-                                `<option value="${location.id.toString()}">${location.name}</option>`
-                            );
-                        }
-                    });
-                }
-
-                // Set the value - use provided selectedValue or keep current
-                const valueToSet = selectedValue !== null ? selectedValue : currentValue;
-                if (valueToSet) {
-                    locationSelect.val(valueToSet).trigger('change');
-                }
-            },
-            error: function() {
-                console.error('Failed to load locations');
-            }
-        });
-    }
-
-    function showRemarks(id) {
-        var item = findItem(id);
-        if (!item) return;
-
-        document.querySelector('#myModal1 .itemid').textContent = item.itemid;
-        document.querySelector('#myModal1 .remarks').textContent = item.remarks || "No remarks available.";
-
-        modal1.show();
-    }
-
-    function showName(id) {
-        var item = findItem(id);
-        if (!item) return;
-
-        document.querySelector('#myModal2 .itemid').textContent = item.itemid;
-        document.querySelector('#myModal2 .itemname').textContent = item.itemname || "No item name available.";
-
-        modal2.show();
-    }
-
-    // Helper function to hide non-file fields - FIXED VERSION
-    function hideNonFileFields() {
-        // Hide ALL form groups except file uploads
-        var allFormGroups = document.querySelectorAll('#gpsform .col-md-6');
-
-        allFormGroups.forEach(function(formGroup) {
-            // Check if this form group contains file inputs
-            var fileInput = formGroup.querySelector('input[type="file"]');
-
-            if (fileInput) {
-                // This is a file upload field - show it
-                formGroup.style.display = 'block';
-                fileInput.disabled = false;
-                // Ensure file inputs are NOT required when in upload mode
-                fileInput.required = window.currentMode === 'upload' ? false : true;
-            } else {
-                // This is NOT a file upload field - hide it
-                formGroup.style.display = 'none';
-
-                // Remove required attribute from all inputs in hidden groups
-                var formElements = formGroup.querySelectorAll('input, select, textarea');
-                formElements.forEach(function(element) {
-                    element.disabled = false; // Keep enabled
-                    element.removeAttribute('required'); // Remove required attribute
-                    element.setAttribute('data-hidden', 'true');
-                    element.setAttribute('data-was-required', element.hasAttribute('required')); // Store if it was required
-                });
-            }
-        });
-
-        // Also handle form elements not in .col-md-6
-        var allFormElements = document.querySelectorAll('#gpsform input, #gpsform select, #gpsform textarea');
-        allFormElements.forEach(function(element) {
-            if (element.type !== 'file') {
-                // For non-file fields, remove required if they're in upload mode
-                if (window.currentMode === 'upload') {
-                    element.removeAttribute('required');
-                }
-            }
-        });
-    }
-
-    // Helper function to reset modal to default state
-    function resetModalToDefault() {
-        // Show all form groups
-        var allFormGroups = document.querySelectorAll('#gpsform .col-md-6');
-        allFormGroups.forEach(function(formGroup) {
-            formGroup.style.display = 'block';
-        });
-
-        // Enable all fields and restore required attributes
-        var allFields = document.querySelectorAll('#gpsform input, #gpsform select, #gpsform textarea');
-        allFields.forEach(function(field) {
-            field.disabled = false;
-
-            // Restore required attribute if it was originally required
-            if (field.getAttribute('data-was-required') === 'true') {
-                field.setAttribute('required', 'required');
-            }
-            // Remove the data attributes
-            field.removeAttribute('data-hidden');
-            field.removeAttribute('data-was-required');
-        });
-
-        // Reset button text
-        document.querySelector('.button-text').textContent = 'Save changes';
-    }
-
-    // Reset modal when it's closed
-    document.getElementById('myModal').addEventListener('hidden.bs.modal', function() {
-        resetModalToDefault();
-        // Reset modal title
-        document.getElementById('myModalLabel').textContent = 'GPS Details';
-        // Reset mode
-        window.currentMode = 'details';
-
-        // Clear any Select2 appended options
-        <?php if ($role == 'Admin'): ?>
-            $('#collectedby').val(null).trigger('change');
-            $('#taggedto').val(null).trigger('change');
-            $('#location').val(null).trigger('change');
-            $('#linked_assets').val(null).trigger('change');
-        <?php endif; ?>
-    });
-
-    // ======================================================
-    // FORM SUBMISSION HANDLER
-    // ======================================================
-
-    const scriptURL = 'payment-api.php';
-    const form = document.getElementById('gpsform');
-
-    // In your form submission handler, update it to send linked assets properly
-    if (form) {
-        const updateButton = document.getElementById('update-button');
-        const buttonText = updateButton.querySelector('.button-text');
-        const spinner = updateButton.querySelector('.spinner-border');
-
-        form.addEventListener('submit', e => {
-            e.preventDefault();
-
-            // Add novalidate to form in upload mode to bypass HTML5 validation
-            if (window.currentMode === 'upload') {
-                form.setAttribute('novalidate', 'novalidate');
-            }
-
-            // Show spinner and disable button - use window.currentMode
-            buttonText.textContent = window.currentMode === 'upload' ? 'Uploading...' : 'Updating...';
-            spinner.classList.remove('d-none');
-            updateButton.disabled = true;
-
-            const formData = new FormData(form);
-            formData.append('form-type', 'gpsedit');
-
-            // Add the current mode to the form data
-            formData.append('mode', window.currentMode);
-
-            // Get selected linked assets and add to form data
-            const linkedAssets = $('#linked_assets').val() || [];
-            formData.append('linked_assets', JSON.stringify(linkedAssets));
-
-            // Get location value (CHANGED: use locationValue instead of location)
-            const locationValue = $('#location').val() || '';
-            formData.append('location', locationValue);
-
-            fetch(scriptURL, {
-                    method: 'POST',
-                    body: formData
-                })
-                .then(response => response.text())
-                .then(result => {
-                    // Reset button state
-                    resetButton();
-
-                    if (result === 'success') {
-                        let message = window.currentMode === 'upload' ?
-                            "Files have been uploaded successfully." :
-                            "Record has been successfully updated.";
-                        alert(message);
-                        window.location.reload(); // CHANGED: Use window.location.reload()
-                    } else if (result === 'nochange') {
-                        alert("No changes detected.");
-                    } else if (result === 'invalid') {
-                        alert("Invalid asset ID.");
-                    } else if (result === 'unauthorized') {
-                        alert("You are not authorized to perform this action.");
-                    } else if (result === 'nofiles') {
-                        alert("No files selected for upload.");
-                    } else {
-                        let errorMsg = window.currentMode === 'upload' ?
-                            "Error uploading files. Please try again." :
-                            "Error updating record. Please try again or contact support.";
-                        alert(errorMsg);
-                    }
-                })
-                .catch(error => {
-                    // Reset button state
-                    resetButton();
-
-                    console.error('Error!', error.message);
-                    alert("Network error or server issue occurred.");
-                });
-        });
-
-        // Function to reset button to original state
-        function resetButton() {
-            if (buttonText && spinner && updateButton) {
-                buttonText.textContent = window.currentMode === 'upload' ? 'Upload Files' : 'Save changes';
-                spinner.classList.add('d-none');
-                updateButton.disabled = false;
-            }
-        }
-
-        // Reset button state and mode when modal is closed
-        $('#myModal').on('hidden.bs.modal', function() {
-            window.currentMode = 'details'; // Reset to default mode
-            resetButton();
-        });
-    }
-
-    // Email form event listeners - check if data exists
-    if (typeof data !== 'undefined') {
-        data.forEach(item => {
-            const formId = 'email-form-' + item.itemid;
-            const form = document.forms[formId];
-
-            // Check if form exists before adding event listener
-            if (form) {
-                form.addEventListener('submit', function(e) {
-                    e.preventDefault();
-                    fetch('mailer.php', {
-                            method: 'POST',
-                            body: new FormData(form)
-                        })
-                        .then(response => {
-                            alert("Email has been sent.");
-                        })
-                        .catch(error => console.error('Error!', error.message));
-                });
-            }
-        });
-    }
-
-    // ======================================================
-    // COMMON SAFE HELPERS
-    // ======================================================
-
-    function setFieldState(field, enabled) {
-        if (!field) return;
-
-        field.disabled = !enabled;
-
-        const wrapper = field.closest('.col-md-3');
-        if (wrapper) {
-            wrapper.classList.toggle('text-muted', !enabled);
-        }
-    }
-
-    // ======================================================
-    // FORM STATE HANDLING
-    // ======================================================
-
-    function updateFormState() {
-        const checkbox = document.getElementById('is_user');
-        if (!checkbox) return;
-
-        const assetIdInput = document.getElementsByName('assetid')[0] || null;
-        const itemTypeInput = document.getElementsByName('item_type')[0] || null;
-        const taggedToInput = document.getElementsByName('taggedto')[0] || null;
-        const itemStatusInput = document.getElementsByName('assetstatus')[0] || null;
-        const assetCategoryInput = document.getElementsByName('assetcategory')[0] || null;
-
-        if (checkbox.checked) {
-            setFieldState(assetIdInput, true);
-            setFieldState(itemTypeInput, false);
-            setFieldState(itemStatusInput, false);
-            setFieldState(taggedToInput, false);
-            setFieldState(assetCategoryInput, false);
-        } else {
-            setFieldState(assetIdInput, false);
-            setFieldState(itemTypeInput, true);
-            setFieldState(itemStatusInput, true);
-            setFieldState(taggedToInput, true);
-            setFieldState(assetCategoryInput, true);
-        }
-    }
-
-    // ======================================================
-    // DOM READY - INITIALIZATION
-    // ======================================================
-
-    $(document).ready(function() {
-
-        /* -------- Clear button visibility -------- */
-        function updateClearButtonVisibility() {
-            const val = $('input[name="assetid"]').val()?.trim();
-            $('#clear-selection').toggle(!!val);
-        }
-
-        updateClearButtonVisibility();
-        updateFormState();
-
-        $('#is_user').on('change', updateFormState);
-
-        /* -------- Select all -------- */
-        $('#select-all-checkbox').change(function() {
-            $('.asset-checkbox').prop('checked', this.checked);
-            toggleBulkUpdateSection();
-            updateRowSelection();
-            updateAssetIdSearchField();
-        });
-
-        /* -------- Individual checkbox -------- */
-        $(document).on('change', '.asset-checkbox', function() {
-            toggleBulkUpdateSection();
-            updateRowSelection();
-
-            const total = $('.asset-checkbox').length;
-            const checked = $('.asset-checkbox:checked').length;
-            $('#select-all-checkbox').prop('checked', total === checked);
-
-            updateAssetIdSearchField();
-        });
-
-        /* -------- Row click selection -------- */
-        $(document).on('click', '#table-id tbody tr', function(e) {
-            if (
-                e.target.type === 'checkbox' ||
-                e.target.tagName === 'A' ||
-                $(e.target).hasClass('dropdown-toggle') ||
-                $(e.target).closest('.dropdown').length
-            ) return;
-
-            const checkbox = $(this).find('.asset-checkbox');
-            checkbox.prop('checked', !checkbox.prop('checked')).trigger('change');
-        });
-
-        /* -------- Populate Asset ID field -------- */
-        function updateAssetIdSearchField() {
-            const assetIds = [];
-
-            $('.asset-checkbox:checked').each(function() {
-                const itemid = $(this).closest('tr').find('td:nth-child(2)').text().trim();
-                if (itemid) assetIds.push(itemid);
-            });
-
-            if (assetIds.length) {
-                $('#is_user').prop('checked', true);
-                updateFormState();
-                $('input[name="assetid"]').val(assetIds.join(', '));
-            } else {
-                $('input[name="assetid"]').val('');
-                $('#is_user').prop('checked', false);
-                updateFormState();
-            }
-
-            updateClearButtonVisibility();
-        }
-
-        /* -------- Row highlight -------- */
-        function updateRowSelection() {
-            $('#table-id tbody tr').removeClass('selected');
-            $('.asset-checkbox:checked').closest('tr').addClass('selected');
-        }
-
-        /* -------- Bulk update section -------- */
-        function toggleBulkUpdateSection() {
-            const count = $('.asset-checkbox:checked').length;
-            $('#selected-count-badge').text(count + ' selected');
-
-            if (count > 0 && '<?= $role ?>' === 'Admin') {
-                $('.bulk-update-section').show();
-                $('#selected-assets-container').empty();
-
-                $('.asset-checkbox:checked').each(function() {
-                    $('#selected-assets-container')
-                        .append('<input type="hidden" name="selected_assets[]" value="' + $(this).val() + '">');
-                });
-            } else {
-                $('.bulk-update-section').hide();
-            }
-        }
-
-        /* -------- Clear selection -------- */
-        $('#clear-selection').click(function(e) {
-            e.preventDefault();
-
-            $('input[name="assetid"]').val('');
-            $('#is_user').prop('checked', false);
-            $('.asset-checkbox, #select-all-checkbox').prop('checked', false);
-
-            updateFormState();
-            updateRowSelection();
-            updateClearButtonVisibility();
-        });
-
-        /* -------- Manual typing in assetid -------- */
-        $('input[name="assetid"]').on('input', function() {
-            $('#is_user').prop('checked', !!$(this).val().trim());
-            updateFormState();
-            updateClearButtonVisibility();
-        });
-
-        /* -------- DataTable -------- */
-        <?php if (!empty($resultArr)) : ?>
-            $('#table-id').DataTable({
-                order: [],
-                columnDefs: [{
-                    orderable: false,
-                    targets: 0
-                }],
-                drawCallback: function() {
-                    $('.asset-checkbox, #select-all-checkbox').prop('checked', false);
-                    $('.bulk-update-section').hide();
-                    $('#selected-count-badge').text('0 selected');
-                    updateClearButtonVisibility();
-                }
-            });
-        <?php endif; ?>
-
-        $('div.dataTables_filter input')
-            .attr('placeholder', 'Search by Asset ID or Name...');
-
-        // Initialize bulk update select2
-        function initBulkUpdateSelect2() {
-            $('#tagged-to-select').select2({
-                ajax: {
-                    url: 'fetch_associates.php?isActive=true',
-                    dataType: 'json',
-                    delay: 250,
-                    data: function(params) {
-                        return {
-                            q: params.term
-                        };
-                    },
-                    processResults: function(data) {
-                        return {
-                            results: data.results
-                        };
-                    },
-                    cache: true
-                },
-                minimumInputLength: 2,
-                placeholder: 'Select associate',
-                allowClear: true,
-                width: '100%'
-            });
-        }
-
-        // Initialize when bulk section is shown
-        $(document).on('change', '.asset-checkbox', function() {
-            if ($('.bulk-update-section').is(':visible')) {
-                initBulkUpdateSelect2();
-            }
-        });
-
-        // Also initialize when page loads if bulk section is visible
-        if ($('.bulk-update-section').is(':visible')) {
-            initBulkUpdateSelect2();
-        }
-
-        // Also initialize the select2 for linked_assets when modal is shown
-        $('#myModal').on('shown.bs.modal', function() {
-            // Existing initializations...
-            initSelect2('taggedto', 'myModal');
-            initSelect2('collectedby', 'myModal');
-
-            // Initialize new fields WITHOUT bootstrap theme
-            $('#linked_assets').select2({
-                width: '100%',
-                dropdownParent: $('#myModal'),
-                placeholder: 'Select assets to link',
-                allowClear: true
-            });
-
-            // Initialize location field WITHOUT bootstrap theme
-            $('#location').select2({
-                width: '100%',
-                dropdownParent: $('#myModal'),
-                placeholder: 'Select location',
-                allowClear: true
-            });
-        });
-    });
-
-    // ======================================================
-    // BULK UPDATE FORM HANDLING
-    // ======================================================
-
-    $(document).ready(function() {
-
-        function toggleBulkFields() {
-            const updateTaggedTo = $('#update-tagged-to').is(':checked');
-            const updateStatus = $('#update-status').is(':checked');
-
-            // Enable / disable Tagged To
-            $('#tagged-to-select')
-                .prop('disabled', !updateTaggedTo)
-                .toggleClass('bg-light', !updateTaggedTo);
-
-            // Enable / disable Status
-            $('#status-select')
-                .prop('disabled', !updateStatus)
-                .toggleClass('bg-light', !updateStatus);
-        }
-
-        // Run on checkbox change
-        $('#update-tagged-to, #update-status').on('change', function() {
-            toggleBulkFields();
-        });
-
-        // Run once when bulk section becomes visible
-        toggleBulkFields();
-    });
-
-    $(document).ready(function() {
-        // Function to validate the form
-        function validateBulkUpdateForm() {
-            const updateTaggedTo = $('#update-tagged-to').is(':checked');
-            const updateStatus = $('#update-status').is(':checked');
-            const taggedToValue = $('#tagged-to-select').val();
-            const statusValue = $('#status-select').val();
-            const remarksValue = $('#update-remarks').val().trim();
-
-            let isValid = true;
-            let errorMessage = '';
-
-            // Validation logic
-            if (updateTaggedTo && updateStatus) {
-                // Both fields enabled - both are required
-                if (!taggedToValue) {
-                    isValid = false;
-                    errorMessage = 'Please select a Tagged To value';
-                }
-                if (!statusValue) {
-                    isValid = false;
-                    errorMessage = errorMessage ? errorMessage + ' and Status' : 'Please select a Status';
-                }
-            } else if (updateTaggedTo) {
-                // Only Tagged To enabled - required
-                if (!taggedToValue) {
-                    isValid = false;
-                    errorMessage = 'Please select a Tagged To value';
-                }
-            } else if (updateStatus) {
-                // Only Status enabled - required
-                if (!statusValue) {
-                    isValid = false;
-                    errorMessage = 'Please select a Status';
-                }
-            } else {
-                // Both fields disabled - Remarks becomes required
-                if (!remarksValue) {
-                    isValid = false;
-                    errorMessage = 'Remarks are required when no other fields are selected';
-                }
-            }
-
-            return {
-                isValid,
-                errorMessage
+            // ---------- Selection / bulk ----------
+            const table = document.getElementById('assetTable');
+            const bar = document.getElementById('bulkBar');
+            const picks = () => table ? [...table.querySelectorAll('.pick')] : [];
+            const sync = () => {
+                const on = picks().filter(b => b.checked);
+                if (!bar) return;
+                document.getElementById('bulkN').textContent = on.length;
+                bar.classList.toggle('on', on.length > 0);
+                document.getElementById('bulkIds').innerHTML = on.map(b => `<input type="hidden" name="selected_assets[]" value="${esc(b.value)}">`).join('');
+                picks().forEach(b => b.closest('tr').classList.toggle('sel', b.checked));
+                const all = document.getElementById('selAll');
+                if (all) { all.checked = on.length && on.length === picks().length; all.indeterminate = on.length > 0 && on.length < picks().length; }
             };
-        }
-
-        // Add change event listeners to checkboxes
-        $('#update-tagged-to, #update-status').change(function() {
-            // Re-validate when checkboxes change
-            validateBulkUpdateForm();
-        });
-
-        // Handle form submission
-        $('#bulk-update-form').on('submit', function(e) {
-            e.preventDefault();
-
-            const validation = validateBulkUpdateForm();
-
-            if (!validation.isValid) {
-                // Show error message
-                alert('Error: ' + validation.errorMessage);
-                return false;
+            if (bar) {
+                document.getElementById('selAll')?.addEventListener('change', e => { picks().forEach(b => b.checked = e.target.checked); sync(); });
+                document.getElementById('bulkClear').addEventListener('click', () => { picks().forEach(b => b.checked = false); sync(); });
+                document.getElementById('bTagOn').addEventListener('change', e => $('#bTag').prop('disabled', !e.target.checked));
+                document.getElementById('bStOn').addEventListener('change', e => document.getElementById('bSt').disabled = !e.target.checked);
+                bar.addEventListener('submit', e => {
+                    if (e.submitter && e.submitter.id === 'bulkLabels') return;      // labels open in a new tab, nothing is changed
+                    if (!document.getElementById('bTagOn').checked && !document.getElementById('bStOn').checked && !bar.remarks.value.trim()) { e.preventDefault(); alert('Choose what to change: tag to, status or a remark.'); return; }
+                    if (!confirm('Update the selected assets? The people they are tagged to get an email.')) e.preventDefault();
+                });
             }
-
-            // If validation passes, submit the form
-            this.submit();
-        });
-
-        // Also add validation when the bulk update section is shown
-        $(document).on('change', '.asset-checkbox', function() {
-            // Re-validate when assets are selected/deselected
-            if ($('.bulk-update-section').is(':visible')) {
-                validateBulkUpdateForm();
-            }
-        });
-
-        $('#cancel-bulk-update').on('click', function() {
-
-            // Uncheck all asset checkboxes
-            $('.asset-checkbox, #select-all-checkbox').prop('checked', false);
-
-            // Hide bulk update section
-            $('.bulk-update-section').hide();
-
-            // Reset bulk update form
-            $('#bulk-update-form')[0].reset();
-
-            // Disable fields again
-            $('#tagged-to-select').prop('disabled', true).val(null).trigger('change');
-            $('#status-select').prop('disabled', true).val('');
-
-            // Reset selected count badge
-            $('#selected-count-badge').text('0 selected');
-
-            // Remove row highlights
-            $('#table-id tbody tr').removeClass('selected');
-
-        });
-    });
-
-    // ======================================================
-    // LOADING MODAL HANDLING
-    // ======================================================
-
-    // Create a new Bootstrap modal instance with backdrop: 'static' and keyboard: false options
-    const myModal = new bootstrap.Modal(document.getElementById("submissionModal"), {
-        backdrop: 'static',
-        keyboard: false
-    });
-    // Add event listener to intercept Escape key press
-    document.body.addEventListener('keydown', function(event) {
-        if (event.key === 'Escape') {
-            // Prevent default behavior of Escape key
-            event.preventDefault();
-        }
-    });
-
-    // Function to show loading modal
-    function showLoadingModal() {
-        $('#submissionModal').modal('show');
-    }
-
-    // Function to hide loading modal
-    function hideLoadingModal() {
-        $('#submissionModal').modal('hide');
-    }
-
-    const gpsForm = document.getElementById('gps');
-    if (gpsForm) {
-        gpsForm.addEventListener('submit', function(event) {
-            // Show loading modal when form is submitted
-            showLoadingModal();
-        });
-    }
-
-    // Optional: Close loading modal when the page is fully loaded
-    window.addEventListener('load', function() {
-        // Hide loading modal
-        hideLoadingModal();
-    });
-
-    // ======================================================
-    // IMAGE MODAL HANDLING
-    // ======================================================
-
-    // Simple Modal Handler with Spinner - Fixed Version
-    document.addEventListener('DOMContentLoaded', function() {
-        const imageModal = document.getElementById('imageModal');
-
-        if (imageModal) {
-            // Use Bootstrap's modal events properly
-            imageModal.addEventListener('show.bs.modal', function(event) {
-                const button = event.relatedTarget;
-                const proxyUrl = button.getAttribute('data-proxy-url');
-                const originalUrl = button.getAttribute('data-original-url');
-                const isPdf = button.getAttribute('data-is-pdf') === 'true';
-                const title = button.getAttribute('data-title') || 'View File';
-
-                // Determine which URL to use for viewing
-                const viewUrl = isPdf ? originalUrl : proxyUrl;
-                // For download: ALWAYS use original URL
-                const downloadUrl = originalUrl;
-
-                // Set modal title immediately
-                const modalTitle = imageModal.querySelector('#imageModalLabel');
-                if (modalTitle) {
-                    modalTitle.textContent = title;
-                }
-
-                // Show spinner, hide other content
-                const modalSpinner = imageModal.querySelector('#modalSpinner');
-                const modalIframe = imageModal.querySelector('#modalIframe');
-                const imageContainer = imageModal.querySelector('#imageContainer');
-                const downloadBtn = imageModal.querySelector('#downloadBtn');
-
-                if (modalSpinner) modalSpinner.style.display = 'block';
-                if (modalIframe) modalIframe.style.display = 'none';
-                if (imageContainer) imageContainer.style.display = 'none';
-                if (downloadBtn) {
-                    downloadBtn.style.display = 'none';
-                    downloadBtn.href = downloadUrl; // Always original URL
-                    downloadBtn.download = title.replace(/[^a-z0-9]/gi, '_') + (isPdf ? '.pdf' : '.jpg');
-                }
-
-                // Use setTimeout to ensure modal is visible
-                setTimeout(function() {
-                    if (isPdf) {
-                        // Handle PDF
-                        if (modalIframe) {
-                            modalIframe.style.display = 'block';
-                            modalIframe.onload = function() {
-                                if (modalSpinner) modalSpinner.style.display = 'none';
-                                if (downloadBtn) downloadBtn.style.display = 'inline-block';
-                            };
-                            modalIframe.onerror = function() {
-                                if (modalSpinner) modalSpinner.style.display = 'none';
-                                showError(imageModal, 'Failed to load PDF');
-                            };
-                            modalIframe.src = viewUrl;
-                        }
-                    } else {
-                        // Handle Image
-                        const modalImage = imageModal.querySelector('#modalImage');
-                        const imageCaption = imageModal.querySelector('#imageCaption');
-
-                        if (modalImage && imageCaption) {
-                            imageCaption.textContent = title;
-                            modalImage.onload = function() {
-                                if (modalSpinner) modalSpinner.style.display = 'none';
-                                if (imageContainer) imageContainer.style.display = 'block';
-                                if (downloadBtn) downloadBtn.style.display = 'inline-block';
-                            };
-                            modalImage.onerror = function() {
-                                if (modalSpinner) modalSpinner.style.display = 'none';
-                                showError(imageModal, 'Failed to load image');
-                            };
-                            modalImage.src = viewUrl;
-                            modalImage.alt = title;
-                        }
-                    }
-                }, 100); // Small delay to ensure modal is rendered
+            if (table) table.addEventListener('click', e => {
+                const tr = e.target.closest('tr.arow'); if (!tr) return;
+                if (e.target.classList.contains('pick')) { sync(); return; }
+                if (e.target.closest('a')) return;
+                open(tr.dataset.id);
             });
 
-            // Clear on hide
-            imageModal.addEventListener('hidden.bs.modal', function() {
-                const modalIframe = imageModal.querySelector('#modalIframe');
-                const modalImage = imageModal.querySelector('#modalImage');
-                const modalSpinner = imageModal.querySelector('#modalSpinner');
-                const downloadBtn = imageModal.querySelector('#downloadBtn');
+            // ---------- Files ----------
+            const fileModal = new bootstrap.Modal(document.getElementById('fileModal'));
+            window.showFile = (url, thumb, title, pdf) => {
+                document.getElementById('fmTitle').textContent = title;
+                document.getElementById('fmOpen').href = url;
+                document.getElementById('fmBody').innerHTML = pdf ? `<iframe src="${esc(url.replace('/view', '/preview'))}" style="width:100%;height:75vh;border:0"></iframe>`
+                    : `<img src="${esc(thumb || url)}" class="img-fluid" style="max-height:75vh" alt="" onerror="this.outerHTML='<div class=&quot;p-5 text-muted&quot;>Could not show the file here – use Open original.</div>'">`;
+                fileModal.show();
+            };
 
-                if (modalIframe) {
-                    modalIframe.src = '';
-                    modalIframe.onload = null;
-                    modalIframe.onerror = null;
-                }
-
-                if (modalImage) {
-                    modalImage.src = '';
-                    modalImage.onload = null;
-                    modalImage.onerror = null;
-                }
-
-                if (modalSpinner) modalSpinner.style.display = 'none';
-                if (downloadBtn) downloadBtn.style.display = 'none';
-            });
-        }
-
-        function showError(modal, message) {
-            const imageContainer = modal.querySelector('#imageContainer');
-            if (imageContainer) {
-                imageContainer.innerHTML = '<div class="alert alert-danger mt-5">' + message + '</div>';
-                imageContainer.style.display = 'block';
+            // ---------- Asset details ----------
+            const modal = new bootstrap.Modal(document.getElementById('assetModal'));
+            let cur = null;
+            function open(id) {
+                document.getElementById('dmTitle').textContent = id;
+                document.getElementById('dmBody').innerHTML = '<div class="text-center py-5"><span class="spinner-border text-primary"></span></div>';
+                modal.show();
+                fetch('gps.php?ajax=detail&id=' + encodeURIComponent(id)).then(r => r.json()).then(d => {
+                    if (!d.ok) { document.getElementById('dmBody').innerHTML = '<div class="alert alert-warning mb-0">This asset could not be opened.</div>'; return; }
+                    cur = d; render(d);
+                }).catch(() => document.getElementById('dmBody').innerHTML = '<div class="alert alert-danger mb-0">Could not load the asset.</div>');
             }
-        }
-    });
-
-    // ======================================================
-    // LINKED ASSETS MODAL HANDLER
-    // ======================================================
-
-    document.addEventListener('DOMContentLoaded', function() {
-        const linkedAssetsModal = document.getElementById('linkedAssetsModal');
-
-        if (linkedAssetsModal) {
-            linkedAssetsModal.addEventListener('show.bs.modal', function(event) {
-                const button = event.relatedTarget;
-                const assetId = button.getAttribute('data-asset-id');
-
-                // Set current asset ID
-                document.getElementById('current-asset-id').textContent = assetId;
-
-                // Load linked assets
-                loadLinkedAssetsForModal(assetId);
-            });
-        }
-    });
-</script>
+            function render(d, tab) {
+                const a = d.a;
+                document.getElementById('dmTitle').innerHTML = esc(a.name) + ' ' + pill(a.status, a.status === 'Active' ? 'ok' : 'muted');
+                const ph = a.photo ? `<div class="dm-ph" onclick="showFile('${esc(a.photo)}','${esc(a.photo_thumb)}','${esc(a.name)}',false)"><img src="${esc(a.photo_thumb)}" alt="" onerror="this.remove()"></div>` : '<div class="dm-ph" style="cursor:default"><i class="bi bi-image"></i></div>';
+                const wa = ADMIN && a.tphone ? `https://api.whatsapp.com/send?phone=91${encodeURIComponent(a.tphone)}&text=${encodeURIComponent(`Dear ${a.tname},\n\nAsset ${a.name} (${a.id}) is tagged to you. Please keep it safe and check it at ${location.origin}/rssi-member/scan-asset.php?asset_id=${a.id}\n\n– RSSI`)}` : null;
+                let html = `<div class="dm-head">${ph}<div class="flex-grow-1">
+                    <div class="as-mono">${esc(a.id)}</div>
+                    <div class="as-sub mb-1">${esc(a.cat_label)} · ${esc(a.type || '')}${a.qty > 1 ? ' · quantity ' + a.qty : ''}</div>
+                    <div class="d-flex flex-wrap gap-2 align-items-center">${pill(a.due, a.due_tone)}</div>
+                    <div class="d-flex flex-wrap gap-2 mt-2">
+                        <a class="btn btn-light btn-sm" href="scan-asset.php?asset_id=${encodeURIComponent(a.id)}"><i class="bi bi-clipboard-check"></i> Check now</a>
+                        ${a.bill ? `<button class="btn btn-light btn-sm" onclick="showFile('${esc(a.bill)}','${esc(a.bill_thumb)}','Bill – ${esc(a.name)}',${a.bill_pdf})"><i class="bi bi-receipt"></i> Bill</button>` : ''}
+                        <button class="btn btn-light btn-sm" id="qrBtn"><i class="bi bi-qr-code"></i> QR label</button>
+                        ${wa ? `<a class="btn btn-light btn-sm" target="_blank" rel="noopener" href="${wa}"><i class="bi bi-whatsapp"></i></a>` : ''}
+                        ${ADMIN && a.temail ? `<button class="btn btn-light btn-sm" id="mailBtn" title="Email ${esc(a.tname)}"><i class="bi bi-envelope"></i></button>` : ''}
+                        <a class="btn btn-light btn-sm" href="gps_history.php?assetid=${encodeURIComponent(a.id)}"><i class="bi bi-clock-history"></i> Full history</a>
+                    </div></div></div>
+                    <div id="qrBox" class="dm-box text-center" style="display:none"></div>
+                    <div class="dm-tabs"><button class="dm-tab on" data-t="ov">Overview</button><button class="dm-tab" data-t="ck">Checks (${d.vers.length})</button><button class="dm-tab" data-t="hi">Changes</button>${ADMIN ? '<button class="dm-tab" data-t="ed"><i class="bi bi-pencil"></i> Edit</button>' : ''}</div>`;
+                const kv = rows => '<div class="kv">' + rows.filter(r => r[1]).map(r => `<span class="k">${r[0]}</span><span>${r[1]}</span>`).join('') + '</div>';
+                html += `<div class="dm-pane on" data-p="ov">` + kv([
+                    ['Tagged to', a.tag ? `${esc(a.tname || a.tag)} <span class="as-sub">${esc(a.tag)}</span>` : '<span class="as-sub">Not tagged</span>'], ['Location', esc(a.loc_name || '—')],
+                    ['Issued by', esc(a.iname || a.by || '')], ['Unit cost', ADMIN ? esc(a.cost_label) : ''], ['Purchase date', esc(a.pdate_label)], ['Remarks', esc(a.remarks).replace(/\n/g, '<br>')],
+                    ['Added', esc(a.added)], ['Last change', esc(a.updated || '')]]) +
+                    (d.links.length ? '<div class="dm-box"><h6>Linked assets</h6>' + d.links.map(l => `<div class="d-flex justify-content-between py-1"><a href="#" data-go="${esc(l.id)}">${esc(l.name)} <span class="as-mono as-sub">${esc(l.id)}</span></a><span class="as-sub">${esc(l.tname || '')} ${pill(l.status, l.status === 'Active' ? 'ok' : 'muted')}</span></div>`).join('') + '</div>' : '') + '</div>';
+                html += `<div class="dm-pane" data-p="ck">` + (d.vers.length ? '<ul class="tl">' + d.vers.map(v => `<li><div>${pill(v.label, v.tone)} <span class="w">${esc(v.on)} · ${esc(v.by)}</span></div>${v.note ? `<div class="mt-1">${esc(v.note)}</div>` : ''}<div class="w mt-1">${esc(v.review)}</div></li>`).join('') + '</ul>' : '<div class="rm-empty py-4"><i class="bi bi-clipboard"></i>Never checked.</div>') + '</div>';
+                html += `<div class="dm-pane" data-p="hi">` + (d.hist.length ? '<ul class="tl">' + d.hist.map(x => `<li><div><b>${esc(x.label)}</b> <span class="w">${esc(x.on)} · ${esc(x.by)}</span></div>${x.lines.map(l => `<div class="w" style="color:#374151">${esc(l)}</div>`).join('')}</li>`).join('') + '</ul>' : '<div class="as-sub">No changes recorded.</div>') + '</div>';
+                if (ADMIN) {
+                    const o = (v, opts) => opts.map(x => `<option value="${esc(x[0])}" ${String(v) === String(x[0]) ? 'selected' : ''}>${esc(x[1])}</option>`).join('');
+                    html += `<div class="dm-pane ef" data-p="ed"><form id="editForm" enctype="multipart/form-data"><input type="hidden" name="action" value="edit"><input type="hidden" name="itemid" value="${esc(a.id)}">
+                        <div class="row g-2">
+                        <div class="col-md-8"><label class="form-label">Name</label><input name="itemname" class="form-control form-control-sm" value="${esc(a.name)}" required></div>
+                        <div class="col-md-4"><label class="form-label">Quantity</label><input type="number" min="1" name="quantity" class="form-control form-control-sm" value="${a.qty}"></div>
+                        <div class="col-md-4"><label class="form-label">Type</label><select name="itemtype" class="form-select form-select-sm">${o(a.type, [['Purchased', 'Purchased'], ['Donation', 'Donation']])}</select></div>
+                        <div class="col-md-4"><label class="form-label">Category</label><select name="asset_category" class="form-select form-select-sm">${o(a.cat, [['fixed', 'Fixed asset'], ['consumable', 'Consumable']])}</select></div>
+                        <div class="col-md-4"><label class="form-label">Status</label><select name="asset_status" class="form-select form-select-sm">${o(a.status, [['Active', 'Active'], ['Inactive', 'Inactive']])}</select></div>
+                        <div class="col-md-4"><label class="form-label">Unit cost</label><input type="number" step="0.01" min="0" name="unit_cost" class="form-control form-control-sm" value="${esc(a.cost ?? '')}"></div>
+                        <div class="col-md-4"><label class="form-label">Purchase date</label><input type="date" name="purchase_date" class="form-control form-control-sm" value="${esc(a.pdate || '')}"></div>
+                        <div class="col-md-4"><label class="form-label">Location</label><select name="location" class="form-select form-select-sm"><option value="">—</option>${o(a.loc, LOCS.map(l => [l.id, l.name]))}</select></div>
+                        <div class="col-md-6"><label class="form-label">Tagged to</label><select name="taggedto" id="eTag">${a.tag ? `<option value="${esc(a.tag)}" selected>${esc((a.tname || a.tag) + ' - ' + a.tag)}</option>` : ''}</select></div>
+                        <div class="col-md-6"><label class="form-label">Issued by</label><select name="collectedby" id="eBy">${a.by ? `<option value="${esc(a.by)}" selected>${esc((a.iname || a.by) + ' - ' + a.by)}</option>` : ''}</select></div>
+                        <div class="col-12"><label class="form-label">Linked assets</label><select id="eLinks" multiple>${d.links.map(l => `<option value="${esc(l.id)}" selected>${esc(l.name + ' (' + l.id + ')')}</option>`).join('')}</select></div>
+                        <div class="col-12"><label class="form-label">Remarks</label><textarea name="remarks" rows="2" class="form-control form-control-sm">${esc(a.remarks)}</textarea></div>
+                        <div class="col-md-6"><label class="form-label">${a.photo ? 'Replace photo' : 'Add photo'}</label><input type="file" name="asset_photo" class="form-control form-control-sm" accept="image/*" onchange="if (typeof compressImageBeforeUpload === 'function') compressImageBeforeUpload(this)"></div>
+                        <div class="col-md-6"><label class="form-label">${a.bill ? 'Replace bill' : 'Add bill'}</label><input type="file" name="purchase_bill" class="form-control form-control-sm" accept=".pdf,image/*"></div>
+                        </div><div class="d-flex justify-content-end gap-2 mt-3"><span class="as-sub align-self-center" id="eMsg"></span><button class="btn btn-primary btn-sm" type="submit" id="eGo">Save changes</button></div></form></div>`;
+                }
+                document.getElementById('dmBody').innerHTML = html;
+                const body = document.getElementById('dmBody');
+                body.querySelectorAll('.dm-tab').forEach(t => t.onclick = () => { body.querySelectorAll('.dm-tab').forEach(x => x.classList.toggle('on', x === t)); body.querySelectorAll('.dm-pane').forEach(p => p.classList.toggle('on', p.dataset.p === t.dataset.t)); });
+                body.querySelectorAll('[data-go]').forEach(x => x.onclick = e => { e.preventDefault(); open(x.dataset.go); });
+                document.getElementById('qrBtn').onclick = () => {
+                    const box = document.getElementById('qrBox');
+                    if (box.style.display === 'block') { box.style.display = 'none'; return; }
+                    box.style.display = 'block';
+                    box.innerHTML = `<div id="printLabel" style="display:inline-block;padding:8px 14px;border:1px dashed #cbd5e1;border-radius:10px;background:#fff"><div id="qrCode" style="display:inline-block"></div><div style="font-weight:700;font-size:13px;margin-top:4px">${esc(a.name)}</div><div class="as-mono">${esc(a.id)}</div><div style="font-size:11px;color:#64748b">RSSI · scan to check</div></div><div class="mt-2"><a class="btn btn-light btn-sm" target="_blank" href="gps_labels.php?ids=${encodeURIComponent(a.id)}"><i class="bi bi-printer"></i> Print label</a></div>`;
+                    if (window.qrcode) { const q = qrcode(0, 'M'); q.addData(location.origin + '/rssi-member/scan-asset.php?asset_id=' + encodeURIComponent(a.id)); q.make(); document.getElementById('qrCode').innerHTML = q.createSvgTag({ cellSize: 4, margin: 2 }); }
+                };
+                const mb = document.getElementById('mailBtn');
+                if (mb) mb.onclick = () => {
+                    const f = new FormData();
+                    f.append('template', 'gps');
+                    Object.entries({ itemname: a.name, itemid: a.id, quantity: a.qty, taggedto: a.tag, tfullname: a.tname, collectedby: a.by, ifullname: a.iname }).forEach(([k, v]) => f.append(`data[${k}]`, v ?? ''));
+                    f.append('email', a.temail);
+                    mb.disabled = true;
+                    fetch('mailer.php', { method: 'POST', body: f }).then(() => { mb.innerHTML = '<i class="bi bi-check2"></i> Sent'; }).catch(() => { mb.disabled = false; alert('Could not send the email.'); });
+                };
+                if (ADMIN) {
+                    person('#eTag', '#assetModal'); person('#eBy', '#assetModal');
+                    $('#eLinks').select2({ width: '100%', dropdownParent: $('#assetModal'), placeholder: 'Search assets to link', minimumInputLength: 1,
+                        ajax: { url: 'gps.php', dataType: 'json', delay: 250, data: p => ({ ajax: 'assets', q: p.term, exclude: a.id }), processResults: d => ({ results: d }) } });
+                    document.getElementById('editForm').addEventListener('submit', e => {
+                        e.preventDefault();
+                        const f = new FormData(e.target);
+                        f.append('linked_assets', JSON.stringify($('#eLinks').val() || []));
+                        const b = document.getElementById('eGo'); b.disabled = true; b.textContent = 'Saving…';
+                        fetch('gps.php', { method: 'POST', body: f }).then(r => r.json()).then(x => {
+                            b.disabled = false; b.textContent = 'Save changes';
+                            document.getElementById('eMsg').textContent = x.msg || '';
+                            if (x.ok) { fetch('gps.php?ajax=detail&id=' + encodeURIComponent(a.id)).then(r => r.json()).then(d2 => { cur = d2; render(d2); }); needReload = true; }
+                        }).catch(() => { b.disabled = false; b.textContent = 'Save changes'; alert('Could not save.'); });
+                    });
+                }
+            }
+            let needReload = false;
+            document.getElementById('assetModal').addEventListener('hidden.bs.modal', () => { if (needReload) location.reload(); });
+            const want = new URLSearchParams(location.search).get('open');
+            if (want) open(want);
+        })();
+    </script>
+</body>
 
 </html>

@@ -385,7 +385,7 @@ class MenuConfig
                 'section' => 'Claims and Advances',
                 'sidebar_id' => 'third_party_submission',
                 'pages' => [
-                    'third_party_submission.php' => ['title' => 'Third Party Payment Submission', 'show_in_menu' => true]
+                    'third_party_submission.php' => ['title' => 'Third Party Payments', 'show_in_menu' => true]
                 ]
             ],
 
@@ -393,7 +393,7 @@ class MenuConfig
                 'section' => 'Claims and Advances',
                 'sidebar_id' => 'third_party_processing',
                 'pages' => [
-                    'third_party_processing.php' => ['title' => 'Third Party Payment Processing', 'show_in_menu' => true]
+                    'third_party_processing.php' => ['title' => 'Third Party Payment Processing', 'show_in_menu' => false]
                 ]
             ],
 
