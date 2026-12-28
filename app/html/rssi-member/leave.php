@@ -81,7 +81,7 @@ if (($_POST['form-type'] ?? '') === 'leaveapply') {
         // Half days: Sick and Casual Leave cannot be mixed on the same date (Leave Without Pay is fine)
         if (!$formErrors && $halfday) {
             $r = pg_query_params($con, "SELECT typeofleave FROM leavedb_leavedb WHERE applicantid = $1 AND fromdate = $2 AND halfday = 1 AND (status IS NULL OR status <> 'Rejected') LIMIT 1", [$associatenumber, $fromdate]);
-            $existing = $r ? pg_fetch_result($r, 0, 0) : null;
+            $existing = ($r && pg_num_rows($r) > 0) ? pg_fetch_result($r, 0, 0) : null;   // no half day on that date yet: no row (reading row 0 would print a warning and stop the redirect)
             if ($existing && in_array($existing, ['Sick Leave', 'Casual Leave'], true) && in_array($typeofleave, ['Sick Leave', 'Casual Leave'], true) && $existing !== $typeofleave) {
                 $formErrors[] = "You already have a half-day $existing on this date. Sick and Casual Leave cannot be mixed on one day; apply for the same type or use Leave Without Pay.";
             }
