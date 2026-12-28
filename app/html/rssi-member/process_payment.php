@@ -128,6 +128,8 @@ if ($paymentDate > date('Y-m-d')) {
 }
 
 // The month must be open for collection (no record = locked)
+include_once __DIR__ . "/../../util/fee_lock_util.php";
+fl_auto_sync($con);   // a new month opens by itself, finished months lock (once a month)
 $lockRow = pg_fetch_assoc(pg_query_params($con, "SELECT is_locked FROM fee_collection_lock WHERE month = $1 AND year = $2", [$month, $year]));
 if (!$lockRow || $lockRow['is_locked'] === 't') {
     http_response_code(403);

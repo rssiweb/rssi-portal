@@ -1,6 +1,7 @@
 <?php
 require_once __DIR__ . "/../../bootstrap.php";
 include("../../util/login_util.php");
+include("../../util/ui_util.php");
 
 if (!isLoggedIn("aid")) {
     $_SESSION["login_redirect"] = $_SERVER["PHP_SELF"];
@@ -215,6 +216,8 @@ $stats['inactive_schedules'] = $inactive_count;
     <link href="https://cdn.jsdelivr.net/npm/select2@4.0.13/dist/css/select2.min.css" rel="stylesheet" />
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/select2-bootstrap-5-theme@1.3.0/dist/select2-bootstrap-5-theme.min.css" />
     <link href="../assets_new/css/style.css?v=1.1.0" rel="stylesheet">
+    <link href="../assets_new/css/rssi-modern.css?v=1.0.0" rel="stylesheet">
+    <?= ui_css() ?>
 
     <style>
         body {
@@ -315,7 +318,7 @@ $stats['inactive_schedules'] = $inactive_count;
     <script src="https://cdn.datatables.net/2.1.4/js/dataTables.bootstrap5.js"></script>
 </head>
 
-<body>
+<body class="rm">
     <?php include 'includes/header.php'; ?>
     <?php include 'inactive_session_expire_check.php'; ?>
 
@@ -326,6 +329,7 @@ $stats['inactive_schedules'] = $inactive_count;
         </div><!-- End Page Title -->
 
         <section class="section">
+            <?= ui_nav('schedule', 'view_shift.php') ?>
             <div class="row">
                 <div class="col-12">
                     <!-- Statistics Cards -->
@@ -799,4 +803,4 @@ $stats['inactive_schedules'] = $inactive_count;
     </script>
 </body>
 
-</html>
+</html>

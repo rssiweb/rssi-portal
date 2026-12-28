@@ -2,6 +2,7 @@
 require_once __DIR__ . "/../../bootstrap.php";
 
 include("../../util/login_util.php");
+include("../../util/ui_util.php");
 
 if (!isLoggedIn("aid")) {
     $_SESSION["login_redirect"] = $_SERVER["PHP_SELF"];
@@ -228,6 +229,8 @@ $csrf = $_SESSION['apps_csrf'];
 
     <!-- Template Main CSS File -->
     <link href="../assets_new/css/style.css?v=1.1.0" rel="stylesheet">
+    <link href="../assets_new/css/rssi-modern.css?v=1.0.0" rel="stylesheet">
+    <?= ui_css() ?>
 
     <script src="https://cdn.jsdelivr.net/gh/manucaralmo/GlowCookies@3.0.1/src/glowCookies.min.js"></script>
     <!-- Glow Cookies v3.0.1 -->
@@ -273,7 +276,7 @@ $csrf = $_SESSION['apps_csrf'];
      NAVIGATION LINKS     
 ============================== -->
 
-<body>
+<body class="rm">
     <?php include 'includes/header.php'; ?>
     <?php include 'inactive_session_expire_check.php'; ?>
 
@@ -285,6 +288,7 @@ $csrf = $_SESSION['apps_csrf'];
         </div><!-- End Page Title -->
 
         <section class="section dashboard">
+            <?= ui_nav('apps', 'app_management.php') ?>
             <div class="row">
 
                 <div class="col-12">
@@ -561,4 +565,4 @@ $csrf = $_SESSION['apps_csrf'];
 
 </body>
 
-</html>
+</html>

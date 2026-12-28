@@ -1,6 +1,8 @@
 <?php
 require_once __DIR__ . "/../../bootstrap.php";
 include("../../util/login_util.php");
+include("../../util/ui_util.php");
+include("../../util/ui_calendar.php");
 
 if (!isLoggedIn("aid")) {
     $_SESSION["login_redirect"] = $_SERVER["PHP_SELF"];
@@ -19,6 +21,23 @@ $can_create = ($is_admin || $is_centreIncharge);
    action = list (default) | detail | new
    ========================================================= */
 $action = $_GET['action'] ?? 'list';
+// Calendar feed: exceptions between two dates (for the calendar view)
+if ($action === 'events') {
+    header('Content-Type: application/json');
+    $okd = fn($d) => (bool)preg_match('/^\d{4}-\d{2}-\d{2}$/', (string)$d);
+    $from = $okd($_GET['from'] ?? '') ? $_GET['from'] : date('Y-m-01');
+    $to = $okd($_GET['to'] ?? '') ? $_GET['to'] : date('Y-m-t');
+    $r = pg_query_params($con, "SELECT e.exception_id, e.exception_date, e.reason, e.scope_type,
+            (SELECT COUNT(*) FROM student_exception_mapping m WHERE m.exception_id = e.exception_id) AS students
+        FROM student_class_days_exceptions e WHERE e.exception_date BETWEEN $1 AND $2 ORDER BY e.exception_date", [$from, $to]);
+    $out = [];
+    while ($r && ($x = pg_fetch_assoc($r))) {
+        $out[] = ['id' => (int)$x['exception_id'], 'date' => $x['exception_date'], 'time' => '', 'title' => $x['reason'] ?: 'No class',
+            'sub' => ($x['scope_type'] === 'class' ? 'By class' : ((int)$x['students'] . ' student' . ((int)$x['students'] === 1 ? '' : 's'))), 'kind' => $x['scope_type'] === 'class' ? 'info' : 'wait'];
+    }
+    echo json_encode($out);
+    exit;
+}
 $exception_id = isset($_GET['exception_id']) ? (int)$_GET['exception_id'] : null;
 
 /* =========================================================
@@ -407,6 +426,9 @@ function scope_label($row)
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css">
     <link href="https://cdn.jsdelivr.net/npm/select2@4.0.13/dist/css/select2.min.css" rel="stylesheet" />
     <link href="../assets_new/css/style.css?v=1.1.0" rel="stylesheet">
+    <link href="../assets_new/css/rssi-modern.css?v=1.0.0" rel="stylesheet">
+    <?= ui_css() ?>
+    <?= ui_cal_css() ?>
     <style>
         .asterisk {
             color: red;
@@ -451,7 +473,7 @@ function scope_label($row)
     </style>
 </head>
 
-<body>
+<body class="rm">
     <?php include 'includes/header.php'; ?>
     <?php include 'inactive_session_expire_check.php'; ?>
 
@@ -462,6 +484,7 @@ function scope_label($row)
         </div>
 
         <section class="section dashboard">
+            <?= ui_nav('schedule', 'class_days_exception.php') ?>
             <div class="row">
                 <div class="col-12">
                     <div class="card">
@@ -484,9 +507,14 @@ function scope_label($row)
                             <div class="container mt-3">
 
                                 <!-- ========================= LIST VIEW ========================= -->
-                                <?php if ($action === 'list'): ?>
+                                <?php if ($action === 'calendar'): ?>
+                                    <div class="d-flex justify-content-between align-items-center mb-2">
+                                        <div class="ap-chips d-flex gap-2"><a class="btn btn-sm btn-light" href="class_days_exception.php"><i class="bi bi-list-ul"></i> List</a><a class="btn btn-sm btn-primary text-white" href="class_days_exception.php?action=calendar"><i class="bi bi-calendar3"></i> Calendar</a></div>
+                                    </div>
+                                    <div class="ui-card"><?= ui_cal_html(['add' => $can_create ? 'Create exception' : '', 'legend' => [['wait', 'For chosen students'], ['info', 'For whole classes']], 'hint' => $can_create ? 'Click an exception to open it. Click an empty day to create one for that day.' : 'Click an exception to open it.']) ?></div>
+                                <?php elseif ($action === 'list'): ?>
                                     <div class="d-flex justify-content-between align-items-center mb-4">
-                                        <h4 class="mb-0">Class Days Exceptions</h4>
+                                        <div class="d-flex align-items-center gap-3"><h4 class="mb-0">Class Days Exceptions</h4><a class="btn btn-sm btn-light" href="class_days_exception.php?action=calendar"><i class="bi bi-calendar3"></i> Calendar view</a></div>
                                         <?php if ($can_create): ?>
                                             <a href="class_days_exception.php?action=new" class="btn btn-primary">
                                                 <i class="bi bi-plus-circle"></i> Create New
@@ -1015,7 +1043,7 @@ function scope_label($row)
                 });
             }
             if ($('#exception_date').length) {
-                $('#exception_date').val(new Date().toISOString().substr(0, 10));
+                $('#exception_date').val(<?= json_encode(preg_match('/^\d{4}-\d{2}-\d{2}$/', $_GET['date'] ?? '') ? $_GET['date'] : '') ?> || new Date().toISOString().substr(0, 10));
             }
 
             /* ------- Scope card toggle ------- */
@@ -1116,6 +1144,18 @@ function scope_label($row)
             }
         }
     </script>
+    <?php if ($action === 'calendar'): ?>
+    <?= ui_cal_js() ?>
+    <script>
+        UICal.init({
+            load: (from, to) => fetch('class_days_exception.php?action=events&from=' + from + '&to=' + to).then(r => r.json()),
+            onEvent: e => location.href = 'class_days_exception.php?action=detail&exception_id=' + e.id,
+            onDay: d => { <?php if ($can_create): ?>location.href = 'class_days_exception.php?action=new&date=' + d;<?php endif; ?> },
+            onAdd: () => location.href = 'class_days_exception.php?action=new',
+            summary: ev => `<div class="stat"><span>Exceptions</span><b>${ev.length}</b></div><div class="stat"><span>Days</span><b>${new Set(ev.map(e => e.date)).size}</b></div>`
+        });
+    </script>
+    <?php endif; ?>
 </body>
 
-</html>
+</html>

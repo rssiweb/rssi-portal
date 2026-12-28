@@ -1,6 +1,7 @@
 <?php
 require_once __DIR__ . "/../../bootstrap.php";
 include("../../util/login_util.php");
+include("../../util/ui_util.php");
 
 if (!isLoggedIn("aid")) {
     $_SESSION["login_redirect"] = $_SERVER["PHP_SELF"];
@@ -414,6 +415,13 @@ if (!empty($statusCondition)) {
     $result = pg_query($con, $studentFeesQuery);
     $studentFees = $result ? pg_fetch_all($result) : [];
 }
+$fsStats = ['std' => 0, 'plans' => 0, 'stu' => 0, 'classes' => 0];
+$fsR = @pg_query($con, "SELECT
+    (SELECT COUNT(*) FROM fee_structure WHERE effective_until IS NULL OR effective_until >= CURRENT_DATE) AS std,
+    (SELECT COUNT(DISTINCT student_type) FROM fee_structure WHERE effective_until IS NULL OR effective_until >= CURRENT_DATE) AS plans,
+    (SELECT COUNT(DISTINCT class) FROM fee_structure WHERE effective_until IS NULL OR effective_until >= CURRENT_DATE) AS classes,
+    (SELECT COUNT(*) FROM student_specific_fees WHERE effective_until IS NULL OR effective_until >= CURRENT_DATE) AS stu");
+if ($fsR && ($fsRow = pg_fetch_assoc($fsR))) $fsStats = array_map('intval', $fsRow);
 ?>
 
 <!DOCTYPE html>
@@ -431,6 +439,8 @@ if (!empty($statusCondition)) {
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/select2-bootstrap-5-theme@1.3.0/dist/select2-bootstrap-5-theme.min.css" />
     <!-- Template Main CSS File -->
     <link href="../assets_new/css/style.css?v=1.1.0" rel="stylesheet">
+    <link href="../assets_new/css/rssi-modern.css?v=1.0.0" rel="stylesheet">
+    <?= ui_css() ?>
     <style>
         .fee-type-badge {
             font-size: 0.75rem;
@@ -623,6 +633,22 @@ if (!empty($statusCondition)) {
             border-color: #199d76;
             color: white;
         }
+
+        /* redesign */
+        .rm #feeTab { border-bottom: 1px solid var(--rm-line); gap: 4px; }
+        .rm #feeTab .nav-link { border: 0; border-bottom: 2px solid transparent; color: var(--rm-sub); font-weight: 600; padding: 10px 12px; background: none; }
+        .rm #feeTab .nav-link.active { color: var(--rm-brand); border-bottom-color: var(--rm-brand); }
+        .fs-addbtn { width: 100%; display: flex; align-items: center; gap: 10px; background: #fff; border: 1px solid var(--rm-line); border-radius: 12px; padding: 10px 14px; text-align: left; margin-bottom: 10px; }
+        .fs-addbtn .bi-chevron-down { transition: transform .2s; } .fs-addbtn:not(.collapsed) .bi-chevron-down { transform: rotate(180deg); }
+        .fs-plus { width: 28px; height: 28px; border-radius: 50%; background: var(--rm-brand); color: #fff; display: inline-flex; align-items: center; justify-content: center; }
+        .fs-addbox { border: 1px solid var(--rm-line); border-radius: 12px; padding: 14px; margin-bottom: 16px; background: #fbfcfe; }
+        .rm .form-section, .rm .filter-section { background: #f6f8fb; border-radius: 12px; }
+        .rm .fee-row { border-color: var(--rm-line); border-radius: 10px; }
+        .rm .form-label { font-size: .78rem; font-weight: 600; color: var(--rm-sub); }
+        .fs-csv { border: 1px dashed #b9c8ee; border-radius: 12px; overflow: hidden; }
+        .fs-csvh { padding: 10px 14px; font-weight: 700; background: var(--rm-brand-soft); color: var(--rm-brand); }
+        .rm .table thead th { font-size: .7rem; text-transform: uppercase; letter-spacing: .04em; color: var(--rm-sub); background: #fafbfc; }
+        .rm .filter-btn, .rm .reset-btn { margin-top: 0; }
     </style>
     <!-- CSS Library Files -->
     <link rel="stylesheet" href="https://cdn.datatables.net/2.1.4/css/dataTables.bootstrap5.css">
@@ -634,7 +660,7 @@ if (!empty($statusCondition)) {
     <script src="https://cdn.jsdelivr.net/npm/select2@4.1.0-rc.0/dist/js/select2.min.js"></script>
 </head>
 
-<body>
+<body class="rm">
     <?php include 'includes/header.php'; ?>
     <?php include 'inactive_session_expire_check.php'; ?>
 
@@ -645,28 +671,26 @@ if (!empty($statusCondition)) {
             <?php echo generateDynamicBreadcrumb(); ?>
         </div><!-- End Page Title -->
 
-        <section class="section dashboard">
+        <section class="section">
+            <?= ui_nav('fees', 'fee_structure_management.php') ?>
+            <div class="rm-stats mb-3">
+                <div class="rm-stat hl"><div class="k">Class fees in use</div><div class="v"><?= $fsStats['std'] ?></div><div class="n">across <?= $fsStats['classes'] ?> classes</div></div>
+                <div class="rm-stat"><div class="k">Plans with fees</div><div class="v"><?= $fsStats['plans'] ?></div><div class="n">active today</div></div>
+                <div class="rm-stat"><div class="k">Student-specific fees</div><div class="v"><?= $fsStats['stu'] ?></div><div class="n">active today</div></div>
+            </div>
             <div class="row">
-
-                <!-- Reports -->
                 <div class="col-12">
-                    <div class="card">
-
-                        <div class="card-body">
-                            <br>
-                            <div class="container mt-4">
-                                <!-- Add Fee Structure Form -->
-                                <div class="card mb-4 shadow-sm">
-                                    <div class="card-header bg-primary text-white">
-                                        <i class="fas fa-plus-circle me-2"></i>Configure Fee Structure
-                                    </div>
-                                    <div class="card-body">
+                    <div>
+                        <div>
+                            <div>
+                                <div class="ui-card">
+                                    <div class="ui-pad pt-2">
                                         <ul class="nav nav-tabs mb-4" id="feeTab" role="tablist">
                                             <li class="nav-item" role="presentation">
-                                                <button class="nav-link active" id="multiple-tab" data-bs-toggle="tab" data-bs-target="#multiple" type="button" role="tab">Multiple Fees</button>
+                                                <button class="nav-link active" id="multiple-tab" data-bs-toggle="tab" data-bs-target="#multiple" type="button" role="tab"><i class="bi bi-people"></i> Class fees</button>
                                             </li>
                                             <li class="nav-item" role="presentation">
-                                                <button class="nav-link" id="student-specific-tab" data-bs-toggle="tab" data-bs-target="#student-specific" type="button" role="tab">Student Specific</button>
+                                                <button class="nav-link" id="student-specific-tab" data-bs-toggle="tab" data-bs-target="#student-specific" type="button" role="tab"><i class="bi bi-person"></i> Student-specific fees</button>
                                             </li>
                                         </ul>
 
@@ -674,6 +698,8 @@ if (!empty($statusCondition)) {
 
                                             <!-- Multiple Fees Tab -->
                                             <div class="tab-pane fade show active" id="multiple" role="tabpanel">
+                                                <button type="button" class="fs-addbtn<?= isset($_GET['filter_class']) || isset($_GET['filter_status']) ? ' collapsed' : '' ?>" data-bs-toggle="collapse" data-bs-target="#addClassFees"><span class="fs-plus"><i class="bi bi-plus-lg"></i></span><b>Add fees for classes</b><span class="ui-sub ms-auto">one plan and location, many classes at once</span><i class="bi bi-chevron-down"></i></button>
+                                                <div class="collapse<?= isset($_GET['filter_class']) || isset($_GET['filter_status']) ? '' : ' show' ?>" id="addClassFees"><div class="fs-addbox">
                                                 <form method="post">
                                                     <input type="hidden" name="multiple_fees" value="1">
                                                     <div class="row mb-3">
@@ -751,6 +777,7 @@ if (!empty($statusCondition)) {
                                                         </button>
                                                     </div>
                                                 </form>
+                                                </div></div>
                                                 <!-- Filter Section -->
                                                 <div class="filter-section mb-4">
                                                     <h5><i class="fas fa-filter me-2"></i>Filter Standard Fee Structure</h5>
@@ -859,7 +886,7 @@ if (!empty($statusCondition)) {
                                                         </div>
                                                     </div>
                                                     <div class="table-responsive">
-                                                        <table class="table table-hover" id="feeTable">
+                                                        <table class="table table-hover ui-t" id="feeTable">
                                                             <thead class="table-light">
                                                                 <tr>
                                                                     <th>
@@ -912,9 +939,9 @@ if (!empty($statusCondition)) {
                                                                             </td>
                                                                             <td>
                                                                                 <?php if ($isActive): ?>
-                                                                                    <span class="badge bg-success">Active</span>
+                                                                                    <span class="rm-pill ok">Active</span>
                                                                                 <?php else: ?>
-                                                                                    <span class="badge bg-secondary">Inactive</span>
+                                                                                    <span class="rm-pill muted">Inactive</span>
                                                                                 <?php endif; ?>
                                                                             </td>
                                                                             <td>
@@ -948,6 +975,8 @@ if (!empty($statusCondition)) {
 
                                             <!-- Student Specific Fees Tab -->
                                             <div class="tab-pane fade" id="student-specific" role="tabpanel">
+                                                <button type="button" class="fs-addbtn" data-bs-toggle="collapse" data-bs-target="#addStudentFees"><span class="fs-plus"><i class="bi bi-plus-lg"></i></span><b>Add fees for students</b><span class="ui-sub ms-auto">pick students, or import a CSV</span><i class="bi bi-chevron-down"></i></button>
+                                                <div class="collapse<?= ($_GET['filter_status_sp'] ?? '') !== '' ? '' : ' show' ?>" id="addStudentFees"><div class="fs-addbox">
                                                 <form method="post" action="assign_student_fees.php">
                                                     <div class="row mb-3">
                                                         <div class="col-md-6">
@@ -1003,8 +1032,8 @@ if (!empty($statusCondition)) {
                                                     </div>
                                                 </form>
                                                 <!-- Add this after the Assign Fee form in the Student Specific tab -->
-                                                <div class="card mb-4 shadow-sm">
-                                                    <div class="card-header bg-info text-white">
+                                                <div class="fs-csv mt-3">
+                                                    <div class="fs-csvh">
                                                         <i class="fas fa-file-import me-2"></i> Bulk Import via CSV
                                                     </div>
                                                     <div class="card-body">
@@ -1014,7 +1043,7 @@ if (!empty($statusCondition)) {
                                                             1. Download the template CSV file.<br>
                                                             2. Fill in the data (remove sample rows).<br>
                                                             3. Upload the CSV file here.
-                                                            <a href="download_csv_template.php" class="btn btn-outline-info btn-sm ms-2">
+                                                            <a href="download_csv_template.php" class="btn btn-light btn-sm ms-2">
                                                                 <i class="fas fa-download me-1"></i> Download Template
                                                             </a>
                                                         </div>
@@ -1050,7 +1079,7 @@ if (!empty($statusCondition)) {
                                                                         value="<?= date('Y-m-01') ?>" required>
                                                                 </div>
                                                                 <div class="col-md-6 d-flex align-items-end">
-                                                                    <button type="submit" class="btn btn-info" name="import_csv">
+                                                                    <button type="submit" class="btn btn-primary" name="import_csv">
                                                                         <i class="fas fa-upload me-1"></i> Upload & Process CSV
                                                                     </button>
                                                                 </div>
@@ -1089,6 +1118,7 @@ if (!empty($statusCondition)) {
                                                         </div>
                                                     </div>
                                                 </div>
+                                                </div></div>
                                                 <!-- Student Specific Fees Table -->
                                                 <div>
                                                     <h5 class="mb-3"><i class="fas fa-user-graduate me-2"></i>Student Specific Fees</h5>
@@ -1180,9 +1210,9 @@ if (!empty($statusCondition)) {
                                                                                 </td>
                                                                                 <td>
                                                                                     <?php if ($isActive): ?>
-                                                                                        <span class="badge bg-success">Active</span>
+                                                                                        <span class="rm-pill ok">Active</span>
                                                                                     <?php else: ?>
-                                                                                        <span class="badge bg-secondary">Inactive</span>
+                                                                                        <span class="rm-pill muted">Inactive</span>
                                                                                     <?php endif; ?>
                                                                                 </td>
                                                                                 <td>
@@ -2051,4 +2081,4 @@ if (!empty($statusCondition)) {
     </script>
 </body>
 
-</html>
+</html>

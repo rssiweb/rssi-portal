@@ -1,898 +1,398 @@
 <?php
+/*
+ * Payroll – create a payslip for one associate and month.
+ *   1. Pick the associate (and leave year for the balance shown).
+ *   2. Choose month / year; days paid fills in from the month; "Fetch from salary structure" loads the components.
+ *   3. Add, change or remove earnings and deductions; totals and net pay update as you type.
+ *   4. Preview, then save. Saved to payslip_entry + payslip_component (as before) and the "payslip" email is sent.
+ */
 require_once __DIR__ . "/../../bootstrap.php";
-
 include("../../util/login_util.php");
 include("../../util/email.php");
 
-
 if (!isLoggedIn("aid")) {
-  $_SESSION["login_redirect"] = $_SERVER["PHP_SELF"];
-  header("Location: index.php");
-  exit;
-}
-
-validation();
-?>
-<?php
-// Initialize variables
-$associate_number = $_GET['lookupEmployeeId'] ?? $_POST['employeeId'] ?? null;
-$lyear = $_GET['academicYear'] ?? $_POST['academicYear'] ?? null;
-$error_message = null;
-$show_inactive_confirmation = false;
-$resultArr = []; // Initialize result array
-
-// Only query if associate number is provided
-if ($associate_number) {
-  $associate_number = strtoupper($associate_number);
-  $query = "
-        SELECT *, rssimyaccount_members.email AS employee_email, 
-               rssimyaccount_members.fullname AS employee_fullname, 
-               rssimyaccount_members.associatenumber AS employee_associatenumber, 
-               rssimyaccount_members.phone AS employee_phone,
-               rssimyaccount_members.filterstatus,
-               loc_base.name AS basebranch_name,
-               loc_dep.name  AS depb_name
-        FROM rssimyaccount_members
-        LEFT JOIN office_locations loc_base ON loc_base.id = rssimyaccount_members.basebranch
-        LEFT JOIN office_locations loc_dep  ON loc_dep.id  = rssimyaccount_members.depb
-        LEFT JOIN (
-            SELECT applicantid, COALESCE(SUM(CASE WHEN typeofleave='Sick Leave' THEN days ELSE 0 END), 0) AS sltd,
-                   COALESCE(SUM(CASE WHEN typeofleave='Casual Leave' THEN days ELSE 0 END), 0) AS cltd,
-                   COALESCE(SUM(CASE WHEN typeofleave='Leave Without Pay' THEN days ELSE 0 END), 0) AS lwptd
-            FROM leavedb_leavedb
-            WHERE lyear='$lyear' AND status='Approved'
-            GROUP BY applicantid
-        ) AS leave_stats ON rssimyaccount_members.associatenumber = leave_stats.applicantid
-        LEFT JOIN (
-            SELECT applicantid, 1 AS onleave
-            FROM leavedb_leavedb
-            WHERE CURRENT_DATE BETWEEN fromdate AND todate AND lyear='$lyear' AND status='Approved'
-        ) AS on_leave ON rssimyaccount_members.associatenumber = on_leave.applicantid
-        LEFT JOIN (
-            SELECT allo_applicantid, COALESCE(SUM(CASE WHEN allo_leavetype='Sick Leave' THEN allo_daycount ELSE 0 END), 0) AS slad,
-                   COALESCE(SUM(CASE WHEN allo_leavetype='Casual Leave' THEN allo_daycount ELSE 0 END), 0) AS clad
-            FROM leaveallocation
-            WHERE allo_academicyear='$lyear'
-            GROUP BY allo_applicantid
-        ) AS leave_allocation ON rssimyaccount_members.associatenumber = leave_allocation.allo_applicantid
-        LEFT JOIN (
-            SELECT adj_applicantid, COALESCE(SUM(CASE WHEN adj_leavetype='Sick Leave' THEN adj_day ELSE 0 END), 0) AS sladd,
-                   COALESCE(SUM(CASE WHEN adj_leavetype='Casual Leave' THEN adj_day ELSE 0 END), 0) AS cladd,
-                   COALESCE(SUM(CASE WHEN adj_leavetype='Leave Without Pay' THEN adj_day ELSE 0 END), 0) AS lwpadd
-            FROM leaveadjustment
-            WHERE adj_academicyear='$lyear'
-            GROUP BY adj_applicantid
-        ) AS leave_adjustment ON rssimyaccount_members.associatenumber = leave_adjustment.adj_applicantid
-        WHERE rssimyaccount_members.associatenumber = '$associate_number'
-    ";
-
-  $result = pg_query($con, $query);
-
-  if (!$result) {
-    $error_message = "Database query error: " . pg_last_error($con);
-  } elseif (pg_num_rows($result) == 0) {
-    $error_message = "No record found for the entered Associate Number";
-  } else {
-    $resultArr = pg_fetch_all($result) ?: [];
-    $row = $resultArr[0] ?? [];
-
-    if ($row && $row['filterstatus'] === 'Inactive') {
-      $error_message = "Payslip creation for inactive associate is not possible. Please make them active before proceeding.";
-    }
-
-    // Set other variables if needed
-    if ($row) {
-      $employee_email = $row['employee_email'];
-      $employee_fullname = $row['employee_fullname'];
-      $employee_phone = $row['employee_phone'];
-      $employee_associatenumber = $row['employee_associatenumber'];
-    }
-  }
-}
-// echo "Debug: associate_number = $associate_number";
-// echo "Debug: error_message = $error_message";
-?>
-<?php
-// Suppress error reporting for specific lines
-
-if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['form-type']) && $_POST['form-type'] === 'salaryForm') {
-  // Retrieve form data
-  $employeeId = $_POST['employeeId'];
-  $paymonth = $_POST['payMonth'];
-  $payyear = $_POST['payYear'];
-  $dayspaid = $_POST['dayspaid'];
-  $comment = $_POST['comment'];
-  $uniqueId = uniqid();
-  $now = date('Y-m-d H:i:s');
-  $ip_address = $_SERVER['REMOTE_ADDR']; // Get the IP address of the user
-
-  // Ensure that the form fields are arrays
-  $salaryComponents = is_array($_POST['componentName']) ? $_POST['componentName'] : [$_POST['componentName']];
-  $subCategories = is_array($_POST['subCategory']) ? $_POST['subCategory'] : [$_POST['subCategory']];
-  $amounts = is_array($_POST['amount']) ? $_POST['amount'] : [$_POST['amount']];
-
-  // Insert form data into the database
-  try {
-    // Insert into payslip_entry table first
-    $query = "INSERT INTO payslip_entry (payslip_entry_id, employeeid, paymonth, payyear, dayspaid, comment, payslip_issued_by, payslip_issued_on, payslip_issued_ip) 
-              VALUES ('$uniqueId', '$employeeId', '$paymonth', $payyear, $dayspaid, '$comment','$associatenumber','$now','$ip_address')";
-    $result = pg_query($con, $query);
-
-    if (!$result) {
-      echo "Error: " . pg_last_error($con);
-      exit;
-    }
-
-    // Insert into payslip_component table for each component
-    foreach ($salaryComponents as $index => $component) {
-      $subCategory = $subCategories[$index];
-      $amount = $amounts[$index];
-
-      $query = "INSERT INTO payslip_component (payslip_entry_id, components, subcategory, amount) 
-                VALUES ('$uniqueId', '$component', '$subCategory', $amount)";
-      $result = pg_query($con, $query);
-      $cmdtuples = pg_affected_rows($result);
-
-      if (!$result) {
-        echo "Error: " . pg_last_error($con);
-        exit;
-      }
-    }
-  } catch (Exception $e) {
-    echo "Error: " . $e->getMessage();
+    $_SESSION["login_redirect"] = $_SERVER["PHP_SELF"];
+    $_SESSION["login_redirect_params"] = $_GET;
+    header("Location: index.php");
     exit;
-  }
-
-  if (@$cmdtuples == 1 && $employee_email != "") {
-    sendEmail("payslip", array(
-      "month" => date('F', mktime(0, 0, 0, $paymonth, 1)),
-      "year" => @$payyear,
-      "fullname" => @$employee_fullname,
-      "associatenumber" => @$employee_associatenumber,
-      "payslipid" => @$uniqueId,
-    ), $employee_email, False);
-  }
 }
-?>
+validation();
+date_default_timezone_set('Asia/Kolkata');
 
-<!DOCTYPE html>
+$h = fn($v) => htmlspecialchars((string)($v ?? ''), ENT_QUOTES, 'UTF-8');
+$startY = (int)date('n') <= 3 ? (int)date('Y') - 1 : (int)date('Y');
+$years = [$startY . '-' . ($startY + 1), ($startY - 1) . '-' . $startY];
+$MONTHS = [1 => 'January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+
+$who = strtoupper(trim((string)($_GET['lookupEmployeeId'] ?? $_POST['employeeId'] ?? '')));
+$lyear = in_array($_GET['academicYear'] ?? $_POST['lyear'] ?? '', $years, true) ? ($_GET['academicYear'] ?? $_POST['lyear']) : $years[0];
+
+$person = null;
+if ($who !== '') {
+    $r = pg_query_params($con, "
+        SELECT m.*, lb.name AS basebranch_name, ld.name AS depb_name,
+            COALESCE(lv.sltd, 0) AS sltd, COALESCE(lv.cltd, 0) AS cltd, COALESCE(lv.lwptd, 0) AS lwptd,
+            COALESCE(la.slad, 0) AS slad, COALESCE(la.clad, 0) AS clad,
+            COALESCE(ad.sladd, 0) AS sladd, COALESCE(ad.cladd, 0) AS cladd, COALESCE(ad.lwpadd, 0) AS lwpadd
+        FROM rssimyaccount_members m
+        LEFT JOIN office_locations lb ON lb.id::text = m.basebranch::text
+        LEFT JOIN office_locations ld ON ld.id::text = m.depb::text
+        LEFT JOIN (SELECT applicantid, SUM(CASE WHEN typeofleave = 'Sick Leave' THEN days ELSE 0 END) AS sltd, SUM(CASE WHEN typeofleave = 'Casual Leave' THEN days ELSE 0 END) AS cltd,
+                          SUM(CASE WHEN typeofleave = 'Leave Without Pay' THEN days ELSE 0 END) AS lwptd
+                   FROM leavedb_leavedb WHERE lyear = $2 AND status = 'Approved' GROUP BY applicantid) lv ON lv.applicantid = m.associatenumber
+        LEFT JOIN (SELECT allo_applicantid, SUM(CASE WHEN allo_leavetype = 'Sick Leave' THEN allo_daycount ELSE 0 END) AS slad, SUM(CASE WHEN allo_leavetype = 'Casual Leave' THEN allo_daycount ELSE 0 END) AS clad
+                   FROM leaveallocation WHERE allo_academicyear = $2 GROUP BY allo_applicantid) la ON la.allo_applicantid = m.associatenumber
+        LEFT JOIN (SELECT adj_applicantid, SUM(CASE WHEN adj_leavetype = 'Sick Leave' THEN adj_day ELSE 0 END) AS sladd, SUM(CASE WHEN adj_leavetype = 'Casual Leave' THEN adj_day ELSE 0 END) AS cladd,
+                          SUM(CASE WHEN adj_leavetype = 'Leave Without Pay' THEN adj_day ELSE 0 END) AS lwpadd
+                   FROM leaveadjustment WHERE adj_academicyear = $2 GROUP BY adj_applicantid) ad ON ad.adj_applicantid = m.associatenumber
+        WHERE m.associatenumber = $1", [$who, $lyear]);
+    $person = $r && pg_num_rows($r) ? pg_fetch_assoc($r) : null;
+}
+$active = $person && $person['filterstatus'] === 'Active';
+
+// ---------- Save ----------
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['form-type'] ?? '') === 'salaryForm') {
+    $back = 'payroll_processing.php?' . http_build_query(['lookupEmployeeId' => $who, 'academicYear' => $lyear]);
+    $month = (int)($_POST['payMonth'] ?? 0);
+    $year = (int)($_POST['payYear'] ?? 0);
+    $days = (float)($_POST['dayspaid'] ?? 0);
+    $comment = trim((string)($_POST['comment'] ?? ''));
+    $types = (array)($_POST['componentName'] ?? []);
+    $subs = (array)($_POST['subCategory'] ?? []);
+    $amts = (array)($_POST['amount'] ?? []);
+    $lines = [];
+    foreach ($types as $i => $t) {
+        $t = (string)$t; $s = trim((string)($subs[$i] ?? '')); $a = $amts[$i] ?? '';
+        if ($t === '' && $s === '' && $a === '') continue;
+        if (!in_array($t, ['Earning', 'Deduction'], true) || $s === '' || !is_numeric($a) || (float)$a < 0) { $err = 'Each row needs a type, a component and an amount of 0 or more.'; break; }
+        $lines[] = [$t, $s, round((float)$a, 2)];
+    }
+    $daysInMonth = $month >= 1 && $month <= 12 && $year ? cal_days_in_month(CAL_GREGORIAN, $month, $year) : 31;
+    $err = $err ?? (!$person ? 'Associate not found.' : (!$active ? 'Payslip creation for inactive associate is not possible. Please make them active before proceeding.'
+        : ($month < 1 || $month > 12 || $year < 2000 ? 'Choose the pay month and year.' : ($days <= 0 || $days > $daysInMonth ? "Days paid must be between 1 and $daysInMonth." : (!$lines ? 'Add at least one earning.' : '')))));
+    if (!$err) {
+        $dup = (int)pg_fetch_result(pg_query_params($con, "SELECT COUNT(*) FROM payslip_entry WHERE employeeid = $1 AND paymonth::text = $2 AND payyear::text = $3", [$who, (string)$month, (string)$year]), 0, 0);
+        if ($dup && empty($_POST['confirm_duplicate'])) $err = 'A payslip for ' . $MONTHS[$month] . " $year already exists for this associate. Tick \"Create another payslip for this month\" if you really want a second one.";
+    }
+    if ($err) {
+        $_SESSION['pp_msg'] = ['bad', $err];
+        $_SESSION['pp_form'] = $_POST;
+        header("Location: $back");
+        exit;
+    }
+    $id = uniqid();
+    pg_query($con, 'BEGIN');
+    $ok = pg_query_params($con, "INSERT INTO payslip_entry (payslip_entry_id, employeeid, paymonth, payyear, dayspaid, comment, payslip_issued_by, payslip_issued_on, payslip_issued_ip)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)", [$id, $who, (string)$month, $year, $days, $comment, $associatenumber, date('Y-m-d H:i:s'), $_SERVER['REMOTE_ADDR'] ?? '']);
+    foreach ($lines as [$t, $s, $a]) {
+        $ok = $ok && pg_query_params($con, "INSERT INTO payslip_component (payslip_entry_id, components, subcategory, amount) VALUES ($1, $2, $3, $4)", [$id, $t, $s, $a]);
+    }
+    if (!$ok) {
+        pg_query($con, 'ROLLBACK');
+        $_SESSION['pp_msg'] = ['bad', 'Could not save the payslip. Nothing was saved, please try again.'];
+        $_SESSION['pp_form'] = $_POST;
+        header("Location: $back");
+        exit;
+    }
+    pg_query($con, 'COMMIT');
+    if (!empty($person['email'])) {
+        @sendEmail("payslip", ["month" => $MONTHS[$month], "year" => $year, "fullname" => $person['fullname'], "associatenumber" => $who, "payslipid" => $id], $person['email'], false);
+    }
+    $_SESSION['pp_msg'] = ['ok', "Payslip created for {$person['fullname']}, {$MONTHS[$month]} $year. Payslip ID: $id" . (!empty($person['email']) ? '. Email sent to ' . $person['email'] . '.' : '.')];
+    header("Location: $back");
+    exit;
+}
+
+$msg = $_SESSION['pp_msg'] ?? null;
+$old = $_SESSION['pp_form'] ?? null;
+unset($_SESSION['pp_msg'], $_SESSION['pp_form']);
+
+// Recent payslips of this associate
+$recent = [];
+if ($person) {
+    $recent = pg_fetch_all(pg_query_params($con, "SELECT e.payslip_entry_id, e.paymonth, e.payyear, e.dayspaid, e.payslip_issued_on, ib.fullname AS issued_by,
+            COALESCE(SUM(CASE WHEN c.components = 'Earning' THEN c.amount END), 0) AS earn, COALESCE(SUM(CASE WHEN c.components = 'Deduction' THEN c.amount END), 0) AS ded
+        FROM payslip_entry e LEFT JOIN payslip_component c ON c.payslip_entry_id = e.payslip_entry_id
+        LEFT JOIN rssimyaccount_members ib ON ib.associatenumber = e.payslip_issued_by
+        WHERE e.employeeid = $1 GROUP BY 1, 2, 3, 4, 5, 6 ORDER BY e.payyear::int DESC, e.paymonth::int DESC, e.payslip_issued_on DESC LIMIT 6", [$who])) ?: [];
+}
+$done = array_map(fn($r) => (int)$r['paymonth'] . '-' . (int)$r['payyear'], $recent);
+$num = fn($n) => rtrim(rtrim(number_format((float)$n, 2), '0'), '.');
+$money = fn($n) => '₹' . number_format((float)$n, 2);
+// Default month: last month
+$defM = (int)($old['payMonth'] ?? date('n', strtotime('first day of last month')));
+$defY = (int)($old['payYear'] ?? date('Y', strtotime('first day of last month')));
+?>
+<!doctype html>
 <html lang="en">
 
 <head>
-  <!-- Google tag (gtag.js) -->
-  <script async src="https://www.googletagmanager.com/gtag/js?id=AW-11316670180"></script>
-  <script>
-    window.dataLayer = window.dataLayer || [];
-
-    function gtag() {
-      dataLayer.push(arguments);
-    }
-    gtag('js', new Date());
-
-    gtag('config', 'AW-11316670180');
-  </script>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <?php include 'includes/meta.php' ?>
-
-  <!-- Favicons -->
-  <link href="../img/favicon.ico" rel="icon">
-
-  <!-- Bootstrap CSS -->
-  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap@5.2.3/dist/css/bootstrap.min.css">
-  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.10.0/font/bootstrap-icons.css">
-  <link href="https://cdn.jsdelivr.net/npm/select2@4.0.13/dist/css/select2.min.css" rel="stylesheet" />
-  <!-- Template Main CSS File -->
-  <link href="../assets_new/css/style.css?v=1.1.0" rel="stylesheet">
-  <!-- JavaScript Library Files -->
-  <script src="https://code.jquery.com/jquery-3.7.1.min.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/select2@4.0.13/dist/js/select2.min.js"></script>
-  <!-- AJAX for Associatenumber and Course Dropdowns -->
-  <script>
-    $(document).ready(function() {
-      // Fetch Associates
-      // Initialize Select2 for associatenumber dropdown
-      $('#lookupEmployeeId').select2({
-        ajax: {
-          url: 'fetch_associates.php', // Path to the PHP script
-          dataType: 'json',
-          delay: 250, // Delay in milliseconds before sending the request
-          data: function(params) {
-            return {
-              q: params.term // Search term
-            };
-          },
-          processResults: function(data) {
-            // Map the results to the format expected by Select2
-            return {
-              results: data.results
-            };
-          },
-          cache: true // Cache results for better performance
-        },
-        minimumInputLength: 1 // Require at least 1 character to start searching
-      });
-    });
-  </script>
+    <!-- Google tag (gtag.js) -->
+    <script async src="https://www.googletagmanager.com/gtag/js?id=AW-11316670180"></script>
+    <script>
+        window.dataLayer = window.dataLayer || [];
+        function gtag() { dataLayer.push(arguments); }
+        gtag('js', new Date());
+        gtag('config', 'AW-11316670180');
+    </script>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <?php include 'includes/meta.php' ?>
+    <link href="../img/favicon.ico" rel="icon">
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.2.3/dist/css/bootstrap.min.css" rel="stylesheet">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css">
+    <link href="https://cdn.jsdelivr.net/npm/select2@4.0.13/dist/css/select2.min.css" rel="stylesheet">
+    <link href="https://cdn.jsdelivr.net/npm/select2-bootstrap-5-theme@1.3.0/dist/select2-bootstrap-5-theme.min.css" rel="stylesheet">
+    <link href="../assets_new/css/style.css?v=1.1.0" rel="stylesheet">
+    <link href="../assets_new/css/rssi-modern.css?v=1.0.0" rel="stylesheet">
+    <script src="https://cdn.jsdelivr.net/gh/manucaralmo/GlowCookies@3.0.1/src/glowCookies.min.js"></script>
+    <script>
+        glowCookies.start('en', { analytics: 'G-S25QWTFJ2S', policyLink: 'https://www.rssi.in/disclaimer' });
+    </script>
+    <style>
+        .pp-card { background: #fff; border: 1px solid var(--rm-line); border-radius: var(--rm-radius); padding: 16px; }
+        .pp-card .form-label { font-size: .76rem; font-weight: 600; color: var(--rm-sub); margin-bottom: 3px; }
+        .pp-grid { display: grid; grid-template-columns: 340px minmax(0, 1fr); gap: 16px; align-items: start; }
+        @media (max-width: 1100px) { .pp-grid { grid-template-columns: 1fr; } }
+        .pp-sub { font-size: .78rem; color: var(--rm-sub); }
+        .pp-who { display: flex; gap: 12px; align-items: center; }
+        .pp-av { width: 52px; height: 52px; border-radius: 50%; background: var(--rm-brand-soft); color: var(--rm-brand); display: inline-flex; align-items: center; justify-content: center; font-weight: 700; font-size: 1.2rem; overflow: hidden; position: relative; flex: none; }
+        .pp-av img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+        .pp-dl { display: grid; grid-template-columns: 120px 1fr; gap: 5px 10px; font-size: .86rem; margin: 12px 0 0; }
+        .pp-dl dt { color: var(--rm-sub); font-weight: 600; font-size: .76rem; padding-top: 2px; }
+        .pp-dl dd { margin: 0; }
+        .pp-lv { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 12px; }
+        .pp-lv div { border: 1px solid var(--rm-line); border-radius: 10px; padding: 8px; text-align: center; }
+        .pp-lv b { display: block; font-size: 1.15rem; }
+        .pp-lv span { font-size: .7rem; color: var(--rm-sub); text-transform: uppercase; letter-spacing: .04em; }
+        .pp-sec { display: flex; justify-content: space-between; align-items: center; margin: 14px 0 6px; }
+        .pp-sec h6 { margin: 0; font-weight: 700; }
+        .pp-row { display: grid; grid-template-columns: minmax(0, 1fr) 150px 36px; gap: 8px; align-items: center; margin-bottom: 6px; }
+        .pp-tot { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-top: 14px; }
+        .pp-tot div { border-radius: 12px; padding: 12px; background: #f6f8fb; }
+        .pp-tot .k { font-size: .72rem; text-transform: uppercase; letter-spacing: .04em; color: var(--rm-sub); font-weight: 600; }
+        .pp-tot .v { font-size: 1.35rem; font-weight: 700; font-variant-numeric: tabular-nums; }
+        .pp-tot .pp-net { background: var(--rm-brand-soft); }
+        .pp-tot .pp-net .v { color: var(--rm-brand); }
+        .pp-months { display: flex; flex-wrap: wrap; gap: 4px; }
+        .pp-months .m { font-size: .72rem; padding: 2px 7px; border-radius: 999px; background: #eef1f5; color: #64748b; }
+        .pp-months .m.done { background: #e7f6ec; color: #146c2e; }
+        table.pp-t { width: 100%; font-size: .84rem; border-collapse: collapse; }
+        table.pp-t td, table.pp-t th { padding: 6px 4px; border-bottom: 1px solid #eef1f5; }
+        table.pp-t th { font-size: .68rem; text-transform: uppercase; color: var(--rm-sub); letter-spacing: .04em; }
+        .pp-pick { display: flex; flex-wrap: wrap; gap: 10px; align-items: end; }
+        #pvBody table { width: 100%; }
+    </style>
 </head>
 
-<body>
+<body class="rm">
+    <?php include 'includes/header.php'; ?>
+    <?php include 'inactive_session_expire_check.php'; ?>
 
-  <?php include 'inactive_session_expire_check.php'; ?>
-  <?php include 'includes/header.php'; ?>
+    <main id="main" class="main">
+        <div class="pagetitle">
+            <h1><?php echo getPageTitle(); ?></h1>
+            <?php echo generateDynamicBreadcrumb(); ?>
+        </div>
 
-  <main id="main" class="main">
+        <section class="section">
+            <?php if ($msg): ?><div class="alert alert-<?= $msg[0] === 'ok' ? 'success' : 'danger' ?> alert-dismissible fade show"><?= $h($msg[1]) ?><button type="button" class="btn-close" data-bs-dismiss="alert"></button></div><?php endif; ?>
 
-    <div class="pagetitle">
-      <h1><?php echo getPageTitle(); ?></h1>
-      <?php echo generateDynamicBreadcrumb(); ?>
-    </div><!-- End Page Title -->
+            <form method="get" class="pp-card pp-pick mb-3">
+                <div style="flex:1;min-width:280px;max-width:480px"><label class="form-label" for="lookupEmployeeId">Associate</label>
+                    <select class="form-select" id="lookupEmployeeId" name="lookupEmployeeId" required><?php if ($person): ?><option value="<?= $h($who) ?>" selected><?= $h($person['fullname'] . ' - ' . $who) ?></option><?php endif; ?></select></div>
+                <div><label class="form-label" for="academicYear">Leave year (for the balance)</label>
+                    <select class="form-select" id="academicYear" name="academicYear"><?php foreach ($years as $y): ?><option <?= $y === $lyear ? 'selected' : '' ?>><?= $y ?></option><?php endforeach; ?></select></div>
+                <button class="btn btn-primary"><i class="bi bi-search"></i> Show</button>
+                <?php if ($who !== ''): ?><a href="payroll_processing.php" class="btn btn-light">Clear</a><?php endif; ?>
+            </form>
 
-    <section class="section dashboard">
-      <div class="row">
-
-        <!-- Reports -->
-        <div class="col-12">
-          <div class="card">
-
-            <div class="card-body">
-              <br>
-              <div class="container">
-                <?php if (@$employeeId != null && @$cmdtuples == 0) { ?>
-                  <div class="alert alert-danger alert-dismissible fade show" role="alert" style="text-align: center;">
-                    <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button>
-                    <span class="blink_me"><i class="bi bi-x-lg"></i></span>&nbsp;&nbsp;<span>Error: Failed to create payslip. Please try again.</span>
-                  </div>
-                <?php } else if (@$cmdtuples == 1) { ?>
-                  <div class="alert alert-success alert-dismissible fade show" role="alert" style="text-align: center;">
-                    <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button>
-                    <span class="blink_me"><i class="bi bi-check-lg"></i></span>&nbsp;&nbsp;<span>Payslip created successfully! Payslip ID: <?= $uniqueId ?></span>
-                  </div>
-                  <script>
-                    if (window.history.replaceState) {
-                      window.history.replaceState(null, null, window.location.href);
-                    }
-                  </script>
-                <?php } ?>
-                <form id="employeeLookupForm" method="get">
-                  <h3>Associate Information Lookup</h3>
-                  <hr>
-                  <div class="row">
-                    <div class="col-md-6">
-                      <label for="lookupEmployeeId" class="form-label">Associate</label>
-                      <select class="form-control select2" id="lookupEmployeeId" name="lookupEmployeeId" required>
-                        <option value="">Select Associate</option>
-                        <?php if ($associate_number): ?>
-                          <option value="<?= htmlspecialchars($associate_number) ?>" selected>
-                            <?= htmlspecialchars($associate_number) ?>
-                          </option>
-                        <?php endif; ?>
-                      </select>
-                    </div>
-                    <div class="col-md-6">
-                      <div class="mb-3">
-                        <label for="academicYear" class="form-label">Academic Year:</label>
-                        <select class="form-select" id="academicYear" name="academicYear" required>
-                          <?php if ($lyear != null) { ?>
-                            <option hidden selected><?php echo $lyear ?></option>
-                          <?php } ?>
-                          <?php
-                          if (date('m') == 1 || date('m') == 2 || date('m') == 3) {
-                            $currentYear = date('Y') - 1;
-                          } else {
-                            $currentYear = date('Y');
-                          }
-
-                          for ($i = 0; $i < 2; $i++) {
-                            $nextYear = $currentYear + 1;
-                            $yearRange = $currentYear . '-' . $nextYear;
-                            echo '<option value="' . $yearRange . '">' . $yearRange . '</option>';
-                            $currentYear--;
-                          }
-                          ?>
-                        </select>
-                      </div>
-                    </div>
-                  </div>
-                  <button type="submit" class="btn btn-primary mb-3">Search</button>
-                </form>
-                <?php if (sizeof($resultArr) > 0 && !isset($error_message)) { ?>
-                  <?php foreach ($resultArr as $array) { ?>
-                    <div class="accordion" id="employeeAccordion">
-                      <div class="accordion-item">
-                        <h2 class="accordion-header" id="employeeDetailsHeading">
-                          <button class="accordion-button" type="button" data-bs-toggle="collapse" data-bs-target="#employeeDetailsCollapse" aria-expanded="true" aria-controls="employeeDetailsCollapse">
-                            Associate Details
-                          </button>
-                        </h2>
-                        <div id="employeeDetailsCollapse" class="accordion-collapse collapse show" aria-labelledby="employeeDetailsHeading" data-bs-parent="#employeeAccordion">
-                          <div class="accordion-body">
-                            <div class="row">
-                              <div class="col-md-12 d-flex justify-content-end mb-3">
-                                <?php if ($array['filterstatus'] === 'Active') : ?>
-                                  <span class="badge bg-success"><?php echo $array['filterstatus'] ?></span>
-                                <?php else : ?>
-                                  <span class="badge bg-danger"><?php echo $array['filterstatus'] ?></span>
-                                <?php endif; ?>
-                              </div>
-                              <div class="col-md-4">
-                                <p><strong>Associate number:</strong> <?php echo $array['associatenumber'] ?></p>
-                                <p><strong>Name:</strong> <?php echo $array['fullname'] ?></p>
-                                <p><strong>Association type:</strong> <?php echo $array['engagement'] ?></p>
-                              </div>
-                              <div class="col-md-4">
-                                <p><strong>Base Branch:</strong> <?php echo $array['basebranch_name'] ?? $array['basebranch'] ?></p>
-                                <p><strong>Deputed Branch:</strong> <?php echo $array['depb_name'] ?? $array['depb'] ?></p>
-                                <p><strong>Base salary/month:</strong> <?php echo 'INR&nbsp;' . $array['salary'] ?></p>
-                                <p><strong>Leave Balance:</strong> <?php echo 'LWP&nbsp;(' . ($array['lwptd'] - $array['lwpadd']) . ')&nbsp;s&nbsp;(' . ($array['slad'] + $array['sladd']) - $array['sltd'] . '),&nbsp;c&nbsp;(' . ($array['clad'] + $array['cladd']) - $array['cltd'] . ')' ?></p>
-                              </div>
-                              <div class="col-md-4">
-                                <p><strong>Category:</strong> <?php echo $array['job_type'] ?></p>
-                                <p><strong>Responsibility:</strong> <?php echo substr($array['position'], 0, strrpos($array['position'], "-")) ?></p>
-                                <p><strong>Date of Joining:</strong> <?php echo date('M d, Y', strtotime($array['doj'])) ?></p>
-                              </div>
+            <?php if ($who === ''): ?>
+                <div class="pp-card"><div class="rm-empty py-5"><i class="bi bi-wallet2"></i>Choose an associate above to create their payslip.</div></div>
+            <?php elseif (!$person): ?>
+                <div class="pp-card"><div class="rm-empty py-5"><i class="bi bi-person-x"></i>No associate found for <?= $h($who) ?>.</div></div>
+            <?php else: ?>
+                <div class="pp-grid">
+                    <div>
+                        <div class="pp-card mb-3">
+                            <div class="pp-who"><span class="pp-av"><?= $h(mb_strtoupper(mb_substr(trim((string)$person['fullname']), 0, 1))) ?><?php if (!empty($person['photo']) && preg_match('~^https?://~', $person['photo'])): ?><img src="<?= $h($person['photo']) ?>" alt="" onerror="this.remove()"><?php endif; ?></span>
+                                <div><div class="fw-bold"><?= $h($person['fullname']) ?></div><div class="pp-sub"><?= $h($who) ?></div>
+                                    <span class="rm-pill <?= $active ? 'ok' : 'bad' ?>"><?= $h($person['filterstatus']) ?></span></div></div>
+                            <dl class="pp-dl">
+                                <dt>Engagement</dt><dd><?= $h($person['engagement']) ?></dd>
+                                <dt>Position</dt><dd><?= $h(strpos((string)$person['position'], '-') !== false ? substr($person['position'], 0, strrpos($person['position'], '-')) : $person['position']) ?></dd>
+                                <dt>Category</dt><dd><?= $h($person['job_type']) ?></dd>
+                                <dt>Base / deputed</dt><dd><?= $h($person['basebranch_name'] ?? $person['basebranch']) ?> / <?= $h($person['depb_name'] ?? $person['depb']) ?></dd>
+                                <dt>Joined</dt><dd><?= $person['doj'] ? $h(date('d M Y', strtotime($person['doj']))) : '–' ?></dd>
+                                <dt>Base salary</dt><dd><b><?= $person['salary'] !== null && $person['salary'] !== '' ? $h($money($person['salary'])) : '–' ?></b> / month</dd>
+                            </dl>
+                            <div class="pp-lv">
+                                <div><b><?= $h($num($person['slad'] + $person['sladd'] - $person['sltd'])) ?></b><span>Sick left</span></div>
+                                <div><b><?= $h($num($person['clad'] + $person['cladd'] - $person['cltd'])) ?></b><span>Casual left</span></div>
+                                <div><b><?= $h($num($person['lwptd'] - $person['lwpadd'])) ?></b><span>LWP taken</span></div>
                             </div>
-                          </div>
+                            <div class="pp-sub mt-1">Approved leave in <?= $h($lyear) ?>.</div>
                         </div>
-                      </div>
+
+                        <div class="pp-card">
+                            <h6 class="fw-bold mb-2">Recent payslips</h6>
+                            <?php if (!$recent): ?><div class="pp-sub">None yet.</div><?php else: ?>
+                                <table class="pp-t"><thead><tr><th>Month</th><th class="text-end">Net pay</th><th></th></tr></thead><tbody>
+                                    <?php foreach ($recent as $r): ?>
+                                        <tr><td><?= $h(($MONTHS[(int)$r['paymonth']] ?? $r['paymonth']) . ' ' . $r['payyear']) ?><div class="pp-sub"><?= $h($num($r['dayspaid'])) ?> days · <?= $r['payslip_issued_on'] ? $h(date('d M Y', strtotime($r['payslip_issued_on']))) : '' ?></div></td>
+                                            <td class="text-end fw-semibold"><?= $h($money($r['earn'] - $r['ded'])) ?></td>
+                                            <td class="text-end"><a href="payslip.php?ref=<?= urlencode($r['payslip_entry_id']) ?>" target="_blank" class="btn btn-sm btn-light" title="Open payslip"><i class="bi bi-box-arrow-up-right"></i></a></td></tr>
+                                    <?php endforeach; ?>
+                                </tbody></table>
+                            <?php endif; ?>
+                        </div>
                     </div>
-                    <hr>
-                    <form id="salaryForm" method="POST" action="payroll_processing.php" onsubmit="return validateForm();">
-                      <fieldset <?php echo ($array['filterstatus'] != "Active") ? "disabled" : ""; ?>>
-                        <input type="hidden" name="form-type" value="salaryForm">
-                        <input type="hidden" class="form-control" id="employeeId" name="employeeId" Value="<?php echo $array['associatenumber'] ?>" required>
-                        <input type="hidden" class="form-control" name="lyear" Value="<?php echo $lyear ?>">
-                        <div class="row">
-                          <div class="col-md-4 mb-3">
-                            <label for="payMonth" class="form-label">Pay Month:</label>
-                            <select id="payMonth" name="payMonth" class="form-select" required onchange="updateDaysPaid()">
-                              <option value="">Select Month</option>
-                              <option value="1">January</option>
-                              <option value="2">February</option>
-                              <option value="3">March</option>
-                              <option value="4">April</option>
-                              <option value="5">May</option>
-                              <option value="6">June</option>
-                              <option value="7">July</option>
-                              <option value="8">August</option>
-                              <option value="9">September</option>
-                              <option value="10">October</option>
-                              <option value="11">November</option>
-                              <option value="12">December</option>
-                            </select>
-                          </div>
 
-                          <div class="col-md-4 mb-3">
-                            <label for="payYear" class="form-label">Pay Year:</label>
-                            <select id="payYear" name="payYear" class="form-select" required>
-                              <option value="">Select Year</option>
-                              <!-- Dynamically generate options for current and previous year using JavaScript -->
-                            </select>
-                          </div>
-
-                          <div class="col-md-4 mb-3">
-                            <label for="dayspaid" class="form-label">Days paid:</label>
-                            <div class="input-group">
-                              <input type="number" class="form-control" id="dayspaid" name="dayspaid" required>
-                              <button type="button" class="btn btn-info" id="fetchComponentsBtn">
-                                <span id="fetchBtnText">Fetch Components</span>
-                                <span id="fetchSpinner" class="spinner-border spinner-border-sm d-none" role="status" aria-hidden="true"></span>
-                              </button>
+                    <form method="post" class="pp-card" id="salaryForm" autocomplete="off">
+                        <fieldset <?= $active ? '' : 'disabled' ?>>
+                            <input type="hidden" name="form-type" value="salaryForm">
+                            <input type="hidden" name="employeeId" id="employeeId" value="<?= $h($who) ?>">
+                            <input type="hidden" name="lyear" value="<?= $h($lyear) ?>">
+                            <?php if (!$active): ?><div class="alert alert-warning py-2">Payslip creation for inactive associate is not possible. Please make them active before proceeding.</div><?php endif; ?>
+                            <div class="row g-2">
+                                <div class="col-sm-4"><label class="form-label" for="payMonth">Pay month *</label>
+                                    <select id="payMonth" name="payMonth" class="form-select" required><?php foreach ($MONTHS as $n => $m): ?><option value="<?= $n ?>" <?= $n === $defM ? 'selected' : '' ?>><?= $m ?><?= in_array("$n-$defY", $done, true) ? ' ✓' : '' ?></option><?php endforeach; ?></select></div>
+                                <div class="col-sm-3"><label class="form-label" for="payYear">Year *</label>
+                                    <select id="payYear" name="payYear" class="form-select" required><?php foreach ([(int)date('Y'), (int)date('Y') - 1] as $y): ?><option <?= $y === $defY ? 'selected' : '' ?>><?= $y ?></option><?php endforeach; ?></select></div>
+                                <div class="col-sm-2"><label class="form-label" for="dayspaid">Days paid *</label>
+                                    <input type="number" class="form-control" id="dayspaid" name="dayspaid" min="0.5" step="0.5" required value="<?= $h($old['dayspaid'] ?? '') ?>"></div>
+                                <div class="col-sm-3 d-flex align-items-end"><button type="button" class="btn btn-outline-primary w-100" id="fetchBtn"><i class="bi bi-download"></i> Fetch from structure</button></div>
                             </div>
-                          </div>
-                        </div>
-                        <div id="salaryComponents">
-                          <!-- Salary components will be dynamically added here -->
-                        </div>
-                        <div class="mb-3">
-                          <label for="comment" class="form-label">Comment:</label>
-                          <textarea id="comment" name="comment" class="form-control"></textarea>
-                        </div>
-                        <button type="button" class="btn btn-primary" onclick="addSalaryComponent()">Add Salary Component</button>
-                        <button type="button" class="btn btn-warning" onclick="previewPayslip()">Preview Payslip</button>
-                        <button type="submit" class="btn btn-success">Submit</button>
-                      </fieldset>
+                            <div class="pp-sub mt-1" id="monthNote"></div>
+
+                            <div class="pp-sec"><h6><i class="bi bi-plus-circle text-success"></i> Earnings</h6><button type="button" class="btn btn-sm btn-light" data-add="Earning"><i class="bi bi-plus-lg"></i> Add earning</button></div>
+                            <div id="rows-Earning"></div>
+                            <div class="pp-sec"><h6><i class="bi bi-dash-circle text-danger"></i> Deductions</h6><button type="button" class="btn btn-sm btn-light" data-add="Deduction"><i class="bi bi-plus-lg"></i> Add deduction</button></div>
+                            <div id="rows-Deduction"></div>
+
+                            <div class="pp-tot">
+                                <div><div class="k">Earnings</div><div class="v" id="tE">₹0.00</div></div>
+                                <div><div class="k">Deductions</div><div class="v" id="tD">₹0.00</div></div>
+                                <div class="pp-net"><div class="k">Net pay</div><div class="v" id="tN">₹0.00</div></div>
+                            </div>
+
+                            <div class="mt-3"><label class="form-label" for="comment">Comment (shown on the payslip)</label><textarea id="comment" name="comment" class="form-control" rows="2"><?= $h($old['comment'] ?? '') ?></textarea></div>
+                            <label class="form-check mt-2" id="dupBox" hidden><input type="checkbox" class="form-check-input" name="confirm_duplicate" value="1"> <span class="small">Create another payslip for this month</span></label>
+                            <div class="d-flex gap-2 mt-3">
+                                <button type="button" class="btn btn-light" id="pvBtn"><i class="bi bi-eye"></i> Preview</button>
+                                <button class="btn btn-primary ms-auto" id="saveBtn"><i class="bi bi-check2"></i> Create payslip</button>
+                            </div>
+                        </fieldset>
                     </form>
-                    <br>
+                </div>
+            <?php endif; ?>
+        </section>
+    </main>
 
+    <div class="modal fade" id="pvModal" tabindex="-1">
+        <div class="modal-dialog modal-lg modal-dialog-scrollable"><div class="modal-content">
+            <div class="modal-header"><h5 class="modal-title">Payslip preview</h5><button type="button" class="btn-close" data-bs-dismiss="modal"></button></div>
+            <div class="modal-body" id="pvBody"></div>
+            <div class="modal-footer"><button type="button" class="btn btn-light" data-bs-dismiss="modal">Close</button><button type="button" class="btn btn-primary" id="pvSave">Create payslip</button></div>
+        </div></div>
+    </div>
 
-                    <!-- Payslip Preview Modal -->
-                    <div class="modal fade" id="payslipModal" tabindex="-1" aria-labelledby="payslipModalLabel" aria-hidden="true">
-                      <div class="modal-dialog modal-lg">
-                        <div class="modal-content">
-                          <div class="modal-header">
-                            <h5 class="modal-title" id="payslipModalLabel">Payslip Preview</h5>
-                            <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
-                          </div>
-                          <div class="modal-body" id="payslipPreview">
-                            <!-- Placeholder for payslip preview -->
-                          </div>
-                          <div class="modal-footer">
-                            <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Close</button>
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-                  <?php } ?>
-                <?php } else { ?>
-                  <!-- Modal Structure -->
-                  <div class="modal fade" id="myModal" tabindex="-1" aria-labelledby="exampleModalLabel" aria-hidden="true">
-                    <div class="modal-dialog modal-dialog-centered">
-                      <div class="modal-content">
-                        <div class="modal-header">
-                          <h5 class="modal-title" id="exampleModalLabel">
-                            <?php echo isset($error_message) ? 'Error' : 'Alert'; ?>
-                          </h5>
-                          <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
-                        </div>
-                        <div class="modal-body">
-                          <?php
-                          if (isset($error_message)) {
-                            echo htmlspecialchars($error_message);
-                          } elseif (!isset($associate_number)) {
-                            echo 'Please select an associate to create payslip for.';
-                          }
-                          ?>
-                        </div>
-                        <div class="modal-footer">
-                          <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Close</button>
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                  <?php if (isset($error_message) || !isset($associate_number)): ?>
-                    <script>
-                      // This will execute immediately after the page elements are loaded
-                      document.addEventListener('DOMContentLoaded', function() {
-                        var modal = new bootstrap.Modal(document.getElementById('myModal'));
-                        modal.show();
-                      });
-                    </script>
-                  <?php endif; ?>
-                <?php } ?>
-              </div>
-            </div>
-          </div>
-        </div><!-- End Reports -->
-      </div>
-    </section>
+    <a href="#" class="back-to-top d-flex align-items-center justify-content-center"><i class="bi bi-arrow-up-short"></i></a>
+    <script src="https://code.jquery.com/jquery-3.7.1.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.2.3/dist/js/bootstrap.bundle.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/select2@4.0.13/dist/js/select2.min.js"></script>
+    <script src="../assets_new/js/main.js"></script>
+    <script>
+        $('#lookupEmployeeId').select2({
+            theme: 'bootstrap-5', width: '100%', placeholder: 'Type a name or ID', minimumInputLength: 1,
+            ajax: { url: 'fetch_associates.php', dataType: 'json', delay: 250, data: p => ({ q: p.term }), processResults: d => ({ results: d.results || [] }), cache: true }
+        }).on('select2:select', function () { this.form.submit(); });
 
-  </main><!-- End #main -->
+        (function () {
+            const form = document.getElementById('salaryForm');
+            if (!form) return;
+            const MONTHS = <?= json_encode(array_values($MONTHS)) ?>, DONE = <?= json_encode($done) ?>, OLD = <?= json_encode($old) ?>;
+            const PERSON = <?= json_encode(['id' => $who, 'name' => $person['fullname'] ?? '', 'engagement' => $person['engagement'] ?? '', 'position' => $person['position'] ?? '']) ?>;
+            let OPTIONS = { Earning: [], Deduction: [] };
+            const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+            const rupee = n => '₹' + (Math.round(n * 100) / 100).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+            const m = form.payMonth, y = form.payYear, days = form.dayspaid;
 
-  <a href="#" class="back-to-top d-flex align-items-center justify-content-center"><i class="bi bi-arrow-up-short"></i></a>
-  <script>
-    function updateDaysPaid() {
-      var payMonth = document.getElementById("payMonth").value;
-      var daysPaidInput = document.getElementById("dayspaid");
-
-      if (payMonth) {
-        var daysInMonth = new Date(new Date().getFullYear(), payMonth, 0).getDate();
-        daysPaidInput.value = daysInMonth;
-      } else {
-        daysPaidInput.value = "";
-      }
-    }
-  </script>
-
-  <script>
-    // Dynamically generate options for the Pay Year dropdown
-    var payYearSelect = document.getElementById('payYear');
-    var currentYear = new Date().getFullYear();
-    var previousYear = currentYear - 1;
-    var yearOptions = '';
-    yearOptions += '<option value="' + currentYear + '">' + currentYear + '</option>';
-    yearOptions += '<option value="' + previousYear + '">' + previousYear + '</option>';
-    payYearSelect.innerHTML = yearOptions;
-  </script>
-
-  <!-- Bootstrap JavaScript -->
-  <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.2.0/dist/js/bootstrap.bundle.min.js"></script>
-  <!-- Template Main JS File -->
-  <script src="../assets_new/js/main.js"></script>
-
-
-  <script>
-    // Global variable to store component options
-    let componentOptions = {
-      Earning: [],
-      Deduction: [],
-    };
-
-    // Fetch component options when page loads
-    $(document).ready(function() {
-      fetchComponentOptions();
-
-      // Handle fetch components button click
-      $("#fetchComponentsBtn").click(function() {
-        const associateNumber = $("#employeeId").val();
-        const payMonth = $("#payMonth").val();
-        const payYear = $("#payYear").val();
-
-        if (!associateNumber || !payMonth || !payYear) {
-          alert("Please select associate, pay month and pay year first");
-          return;
-        }
-
-        // Show spinner
-        $("#fetchBtnText").text("Fetching...");
-        $("#fetchSpinner").removeClass("d-none");
-        $(this).prop("disabled", true);
-
-        // Find the effective salary structure for this month/year
-        $.ajax({
-          url: "fetch_salary_components.php",
-          method: "POST",
-          data: {
-            associate_number: associateNumber,
-            pay_month: payMonth,
-            pay_year: payYear,
-          },
-          dataType: "json",
-          success: function(response) {
-            // Hide spinner
-            $("#fetchBtnText").text("Fetch Components");
-            $("#fetchSpinner").addClass("d-none");
-            $("#fetchComponentsBtn").prop("disabled", false);
-
-            if (response.success) {
-              // Populate the salary components dynamically
-              fetchSalaryComponents(response.components);
-            } else {
-              alert(response.message || "Failed to fetch components");
+            function addRow(type, name = '', amount = '') {
+                const box = document.getElementById('rows-' + type), d = document.createElement('div');
+                d.className = 'pp-row';
+                const opts = OPTIONS[type].includes(name) || !name ? OPTIONS[type] : [name].concat(OPTIONS[type]);
+                d.innerHTML = `<input type="hidden" name="componentName[]" value="${type}">
+                    <select name="subCategory[]" class="form-select form-select-sm" required><option value="">Choose ${type.toLowerCase()}</option>${opts.map(o => `<option ${o === name ? 'selected' : ''}>${esc(o)}</option>`).join('')}</select>
+                    <div class="input-group input-group-sm"><span class="input-group-text">₹</span><input type="number" name="amount[]" class="form-control text-end" min="0" step="0.01" required value="${esc(amount)}"></div>
+                    <button type="button" class="btn btn-sm btn-light text-danger" title="Remove"><i class="bi bi-x-lg"></i></button>`;
+                d.querySelector('button').onclick = () => { d.remove(); total(); };
+                d.querySelector('input[type=number]').addEventListener('input', total);
+                box.appendChild(d); total();
+                return d;
             }
-          },
-          error: function() {
-            // Hide spinner
-            $("#fetchBtnText").text("Fetch Components");
-            $("#fetchSpinner").addClass("d-none");
-            $("#fetchComponentsBtn").prop("disabled", false);
-            alert("Error fetching components");
-          },
-        });
-      });
-    });
-
-    // Function to fetch component options from database
-    function fetchComponentOptions() {
-      $.ajax({
-        url: "fetch_component_options.php",
-        method: "GET",
-        dataType: "json",
-        success: function(response) {
-          if (response.success) {
-            componentOptions = response.options;
-          } else {
-            alert("Failed to load component options");
-          }
-        },
-        error: function() {
-          alert("Error loading component options");
-        },
-      });
-    }
-
-    function addSalaryComponent() {
-      const salaryComponentsDiv = document.getElementById("salaryComponents");
-
-      // Create a new row for the salary component
-      const row = document.createElement("div");
-      row.className = "row mb-3";
-
-      const componentTypeSelect = createSelectField(
-        "componentName[]",
-        "Component Type",
-        ["Earning", "Deduction"]
-      );
-      const subCategorySelect = createSelectField(
-        "subCategory[]",
-        "Sub-Category",
-        [],
-        true
-      ); // Initially disabled
-      const amountInput = createInputField("amount[]", "Amount");
-
-      const buttonsContainer = document.createElement("div");
-      buttonsContainer.className = "col";
-
-      const minusButton = createMinusButton();
-      buttonsContainer.appendChild(minusButton);
-
-      // Append the elements to the row
-      row.appendChild(componentTypeSelect);
-      row.appendChild(subCategorySelect);
-      row.appendChild(amountInput);
-      row.appendChild(buttonsContainer);
-
-      salaryComponentsDiv.appendChild(row);
-
-      // Remove Add button from all rows except the last one
-      updateAddButton();
-
-      // Add event listener for componentTypeSelect dropdown
-      componentTypeSelect.querySelector("select").addEventListener("change", function() {
-        updateSubCategoryOptions(this, subCategorySelect);
-      });
-    }
-
-    function createSelectField(name, label, options, disabled = false) {
-      const div = document.createElement("div");
-      div.className = "col";
-
-      const select = document.createElement("select");
-      select.className = "form-select";
-      select.name = name;
-      select.required = true;
-      select.disabled = disabled;
-
-      const defaultOption = document.createElement("option");
-      defaultOption.value = "";
-      defaultOption.innerHTML = label;
-      defaultOption.selected = true;
-      defaultOption.disabled = true;
-
-      select.appendChild(defaultOption);
-
-      options.forEach(function(option) {
-        const optionElement = document.createElement("option");
-        optionElement.value = option;
-        optionElement.text = option;
-        select.appendChild(optionElement);
-      });
-
-      div.appendChild(select);
-      return div;
-    }
-
-    function createInputField(name, placeholder) {
-      const div = document.createElement("div");
-      div.className = "col";
-
-      const input = document.createElement("input");
-      input.type = "number";
-      input.className = "form-control";
-      input.name = name;
-      input.placeholder = placeholder;
-      input.step = "0.01";
-
-      div.appendChild(input);
-      return div;
-    }
-
-    function createPlusButton() {
-      const button = document.createElement("button");
-      button.type = "button";
-      button.className = "btn btn-primary btn-sm me-2";
-      button.innerHTML = "+ Add";
-      button.onclick = addSalaryComponent;
-
-      return button;
-    }
-
-    function createMinusButton() {
-      const button = document.createElement("button");
-      button.type = "button";
-      button.className = "btn btn-danger btn-sm";
-      button.innerHTML = "- Remove";
-      button.onclick = deleteSalaryComponent;
-
-      return button;
-    }
-
-    function deleteSalaryComponent() {
-      const row = this.parentNode.parentNode;
-      const salaryComponentsDiv = document.getElementById("salaryComponents");
-      salaryComponentsDiv.removeChild(row);
-
-      // Update Add button
-      updateAddButton();
-    }
-
-    function updateAddButton() {
-      const rows = document.querySelectorAll("#salaryComponents .row");
-      rows.forEach((row, index) => {
-        const buttonsContainer = row.querySelector(".col");
-        const addButton = buttonsContainer.querySelector(".btn-primary");
-
-        // Remove existing Add button
-        if (addButton) {
-          buttonsContainer.removeChild(addButton);
-        }
-
-        // Add Add button to the last row
-        if (index === rows.length - 1) {
-          const plusButton = createPlusButton();
-          buttonsContainer.appendChild(plusButton);
-        }
-      });
-    }
-
-    function updateSubCategoryOptions(componentSelect, subCategorySelect) {
-      const selectedComponent = componentSelect.value;
-      const subCategorySelectElement = subCategorySelect.querySelector("select");
-
-      // Clear existing options
-      subCategorySelectElement.innerHTML = "";
-
-      // Add default option
-      const defaultOption = document.createElement("option");
-      defaultOption.value = "";
-      defaultOption.innerHTML = "Sub-Category";
-      defaultOption.selected = true;
-      defaultOption.disabled = true;
-      subCategorySelectElement.appendChild(defaultOption);
-
-      // Enable/disable based on selection
-      subCategorySelectElement.disabled = selectedComponent === "";
-
-      if (selectedComponent !== "") {
-        // Get options from database
-        const options = componentOptions[selectedComponent] || [];
-
-        // Add options to select
-        options.forEach(function(option) {
-          const optionElement = document.createElement("option");
-          optionElement.value = option;
-          optionElement.text = option;
-          subCategorySelectElement.appendChild(optionElement);
-        });
-
-        // Enable the select
-        subCategorySelectElement.disabled = false;
-      }
-    }
-
-    function fetchSalaryComponents(components) {
-      const salaryComponentsDiv = document.getElementById("salaryComponents");
-      salaryComponentsDiv.innerHTML = ""; // Clear existing components
-
-      components.forEach((component) => {
-        addSalaryComponentWithValues(
-          component.is_deduction ? "Deduction" : "Earning",
-          component.component_name,
-          component.monthly_amount
-        );
-      });
-
-      // Update Add button
-      updateAddButton();
-    }
-
-    function addSalaryComponentWithValues(componentType, componentName, amount) {
-      const salaryComponentsDiv = document.getElementById("salaryComponents");
-      const row = document.createElement("div");
-      row.className = "row mb-3";
-
-      const componentTypeSelect = createSelectField(
-        "componentName[]",
-        "Component Type",
-        ["Earning", "Deduction"]
-      );
-      componentTypeSelect.querySelector("select").value = componentType;
-
-      const subCategorySelect = createSelectField(
-        "subCategory[]",
-        "Sub-Category",
-        [],
-        false
-      );
-      subCategorySelect.querySelector("select").innerHTML = `
-      <option value="${componentName}" selected>${componentName}</option>
-    `;
-
-      const amountInput = createInputField("amount[]", "Amount");
-      amountInput.querySelector("input").value = amount;
-
-      const buttonsContainer = document.createElement("div");
-      buttonsContainer.className = "col";
-
-      const minusButton = createMinusButton();
-      buttonsContainer.appendChild(minusButton);
-
-      row.appendChild(componentTypeSelect);
-      row.appendChild(subCategorySelect);
-      row.appendChild(amountInput);
-      row.appendChild(buttonsContainer);
-
-      salaryComponentsDiv.appendChild(row);
-
-      // Update Add button
-      updateAddButton();
-    }
-
-    // Fix for payslip preview modal not showing up
-    function previewPayslip() {
-      // Get the employee ID, pay month, and pay year from the form
-      var employeeId = document.getElementById('employeeId').value;
-      var payMonth = document.getElementById('payMonth').value;
-      var payYear = document.getElementById('payYear').value;
-      var daysPaid = document.getElementById('dayspaid').value;
-
-      // Get the selected salary components and their amounts
-      var components = document.getElementsByName('componentName[]');
-      var amounts = document.getElementsByName('amount[]');
-
-      var payslipPreview = '<div class="mb-4">';
-      payslipPreview += '<div class="card">';
-      payslipPreview += '<div class="card-header">Employee Pay Information</div>';
-      payslipPreview += '<div class="card-body">';
-      payslipPreview += '<dl class="row">';
-      payslipPreview += '<dt class="col-sm-4">Employee ID:</dt><dd class="col-sm-8">' + employeeId + '</dd>';
-      payslipPreview += '<dt class="col-sm-4">Pay Month:</dt><dd class="col-sm-8">' + payMonth + '</dd>';
-      payslipPreview += '<dt class="col-sm-4">Pay Year:</dt><dd class="col-sm-8">' + payYear + '</dd>';
-      payslipPreview += '<dt class="col-sm-4">Days Paid:</dt><dd class="col-sm-8">' + daysPaid + '</dd>';
-      payslipPreview += '</dl>';
-      payslipPreview += '</div>';
-      payslipPreview += '</div>';
-      payslipPreview += '</div>';
-
-
-      payslipPreview += '<div>';
-      payslipPreview += '<h3 class="mb-3">Earnings:</h3>';
-      payslipPreview += '<table class="table table-striped">';
-      payslipPreview += '<thead><tr><th>Component</th><th>Subcategory</th><th>Amount</th></tr></thead><tbody>';
-
-      var totalEarnings = 0;
-
-      // Add the selected earnings components, their subcategories, and amounts to the table
-      for (var i = 0; i < components.length; i++) {
-        if (components[i].value === 'Earning') {
-          var componentName = components[i].options[components[i].selectedIndex].text;
-          var subCategory = components[i].parentNode.parentNode.querySelector("select[name='subCategory[]']").value;
-          var amount = parseFloat(amounts[i].value);
-
-          payslipPreview += '<tr><td>' + componentName + '</td><td>' + subCategory + '</td><td>' + amount + '</td></tr>';
-
-          totalEarnings += amount;
-        }
-      }
-
-      payslipPreview += '</tbody></table>';
-
-      payslipPreview += '<h3 class="mt-4 mb-3">Deductions:</h3>';
-      payslipPreview += '<table class="table table-striped">';
-      payslipPreview += '<thead><tr><th>Component</th><th>Subcategory</th><th>Amount</th></tr></thead><tbody>';
-
-      var totalDeductions = 0;
-
-      // Add the selected deductions components, their subcategories, and amounts to the table
-      for (var i = 0; i < components.length; i++) {
-        if (components[i].value === 'Deduction') {
-          var componentName = components[i].options[components[i].selectedIndex].text;
-          var subCategory = components[i].parentNode.parentNode.querySelector("select[name='subCategory[]']").value;
-          var amount = parseFloat(amounts[i].value);
-
-          payslipPreview += '<tr><td>' + componentName + '</td><td>' + subCategory + '</td><td>' + amount + '</td></tr>';
-
-          totalDeductions += amount;
-        }
-      }
-
-      payslipPreview += '</tbody></table>';
-
-      // Calculate net pay
-      var netPay = totalEarnings - totalDeductions;
-
-      // Display total earnings, deductions, and net pay
-      payslipPreview += '<div class="mt-4">';
-      payslipPreview += '<h3 class="mb-2">Summary:</h3>';
-      payslipPreview += '<table class="table">';
-      payslipPreview += '<tr><th>Total Earnings:</th><td>' + totalEarnings + '</td></tr>';
-      payslipPreview += '<tr><th>Total Deductions:</th><td>' + totalDeductions + '</td></tr>';
-      payslipPreview += '<tr><th>Net Pay:</th><td>' + netPay + '</td></tr>';
-      payslipPreview += '</table>';
-      payslipPreview += '</div>';
-
-      payslipPreview += '</div></div>';
-
-      // Set the payslip preview content in the modal
-      document.getElementById('payslipPreview').innerHTML = payslipPreview;
-
-      // Show the payslip preview modal
-      var payslipModal = new bootstrap.Modal(document.getElementById('payslipModal'));
-      payslipModal.show();
-    }
-  </script>
-
+            function total() {
+                const sum = t => [...document.querySelectorAll(`#rows-${t} input[type=number]`)].reduce((a, i) => a + (parseFloat(i.value) || 0), 0);
+                const e = sum('Earning'), dd = sum('Deduction');
+                document.getElementById('tE').textContent = rupee(e); document.getElementById('tD').textContent = rupee(dd);
+                const n = document.getElementById('tN'); n.textContent = rupee(e - dd); n.style.color = e - dd < 0 ? '#b42318' : '';
+            }
+            function monthChanged(setDays) {
+                const dim = new Date(+y.value, +m.value, 0).getDate();
+                days.max = dim;
+                if (setDays) days.value = dim;
+                const dup = DONE.includes(m.value + '-' + y.value);
+                document.getElementById('dupBox').hidden = !dup;
+                document.getElementById('monthNote').innerHTML = `${MONTHS[m.value - 1]} ${y.value} has ${dim} days.` + (dup ? ' <span class="text-danger fw-semibold">A payslip for this month already exists.</span>' : '');
+            }
+            [m, y].forEach(el => el.addEventListener('change', () => monthChanged(true)));
+            document.querySelectorAll('[data-add]').forEach(b => b.onclick = () => addRow(b.dataset.add).querySelector('select').focus());
+
+            document.getElementById('fetchBtn').onclick = async function () {
+                const b = this, old = b.innerHTML;
+                b.disabled = true; b.innerHTML = '<span class="spinner-border spinner-border-sm"></span> Fetching…';
+                try {
+                    const r = await fetch('fetch_salary_components.php', { method: 'POST', body: new URLSearchParams({ associate_number: PERSON.id, pay_month: m.value, pay_year: y.value }) });
+                    const d = await r.json();
+                    if (!d.success) throw new Error(d.message || 'No salary structure found for this month.');
+                    const has = document.querySelectorAll('.pp-row').length;
+                    if (has && !confirm('Replace the rows you have entered with the salary structure?')) return;
+                    document.getElementById('rows-Earning').innerHTML = ''; document.getElementById('rows-Deduction').innerHTML = '';
+                    (d.components || []).forEach(c => addRow(c.is_deduction ? 'Deduction' : 'Earning', c.component_name, c.monthly_amount));
+                    if (!(d.components || []).length) alert('The salary structure has no components for this month.');
+                } catch (e) { alert(e.message || 'Could not fetch the components.'); }
+                finally { b.disabled = false; b.innerHTML = old; }
+            };
+
+            function preview() {
+                const lines = t => [...document.querySelectorAll(`#rows-${t} .pp-row`)].map(r => [r.querySelector('select').value || '(not chosen)', parseFloat(r.querySelector('input[type=number]').value) || 0]);
+                const E = lines('Earning'), D = lines('Deduction'), sE = E.reduce((a, x) => a + x[1], 0), sD = D.reduce((a, x) => a + x[1], 0);
+                const tbl = (rows, label) => `<table class="table table-sm"><thead><tr><th>${label}</th><th class="text-end">Amount</th></tr></thead><tbody>${rows.length ? rows.map(([n, a]) => `<tr><td>${esc(n)}</td><td class="text-end">${rupee(a)}</td></tr>`).join('') : '<tr><td colspan="2" class="text-muted">None</td></tr>'}</tbody></table>`;
+                document.getElementById('pvBody').innerHTML = `
+                    <div class="d-flex justify-content-between flex-wrap gap-2 mb-3"><div><b>${esc(PERSON.name)}</b><div class="text-muted small">${esc(PERSON.id)} · ${esc(PERSON.engagement)}</div></div>
+                    <div class="text-end"><b>${MONTHS[m.value - 1]} ${y.value}</b><div class="text-muted small">Days paid: ${esc(days.value)}</div></div></div>
+                    <div class="row"><div class="col-md-6">${tbl(E, 'Earnings')}</div><div class="col-md-6">${tbl(D, 'Deductions')}</div></div>
+                    <table class="table"><tr><th>Total earnings</th><td class="text-end">${rupee(sE)}</td></tr><tr><th>Total deductions</th><td class="text-end">${rupee(sD)}</td></tr>
+                    <tr class="table-primary"><th>Net pay</th><th class="text-end">${rupee(sE - sD)}</th></tr></table>
+                    ${form.comment.value ? `<div class="small"><b>Comment:</b> ${esc(form.comment.value)}</div>` : ''}`;
+                bootstrap.Modal.getOrCreateInstance('#pvModal').show();
+            }
+            document.getElementById('pvBtn').onclick = preview;
+            document.getElementById('pvSave').onclick = () => { bootstrap.Modal.getInstance('#pvModal').hide(); form.requestSubmit(); };
+            form.addEventListener('submit', e => {
+                if (!document.querySelectorAll('#rows-Earning .pp-row').length) { e.preventDefault(); alert('Add at least one earning.'); return; }
+                const net = document.getElementById('tN').textContent;
+                if (!confirm(`Create the payslip for ${PERSON.name}, ${MONTHS[m.value - 1]} ${y.value}? Net pay ${net}. An email goes to the associate.`)) { e.preventDefault(); return; }
+                const b = document.getElementById('saveBtn'); b.disabled = true; b.innerHTML = '<span class="spinner-border spinner-border-sm"></span> Saving…';
+            });
+
+            fetch('fetch_component_options.php').then(r => r.json()).then(d => { if (d.success) OPTIONS = d.options; }).catch(() => { }).finally(() => {
+                if (OLD && OLD.componentName) OLD.componentName.forEach((t, i) => addRow(t, (OLD.subCategory || [])[i] || '', (OLD.amount || [])[i] || ''));
+                total();
+            });
+            monthChanged(!days.value);
+        })();
+    </script>
 </body>
 
 </html>

@@ -1,11 +1,13 @@
 <?php
+/*
+ * HRMS worklist – profile change requests from associates (hrms_workflow) and student profile changes
+ * (student_profile_update_workflow). Admin approves or rejects one or many at once; on approval the new value is
+ * written to the profile. Associates get the same "hrms_review" email as before (one email per person).
+ */
 require_once __DIR__ . "/../../bootstrap.php";
 include("../../util/login_util.php");
 include("../../util/email.php");
-include("../../util/drive.php");
-
-// Start output buffering to prevent header issues
-ob_start();
+include("../../util/ui_util.php");
 
 if (!isLoggedIn("aid")) {
     $_SESSION["login_redirect"] = $_SERVER["PHP_SELF"];
@@ -13,415 +15,152 @@ if (!isLoggedIn("aid")) {
     header("Location: index.php");
     exit;
 }
-
 validation();
+require_once __DIR__ . '/config/menu_config.php';
 
-// Check for active tab
-$active_tab = isset($_GET['tab']) && in_array($_GET['tab'], ['hrms', 'student']) ? $_GET['tab'] : 'hrms';
+$h = fn($v) => htmlspecialchars((string)($v ?? ''), ENT_QUOTES, 'UTF-8');
+$isAdmin = ($role === 'Admin');
+$me = $associatenumber;
 
-// Handle bulk actions for HRMS
+// Columns that exist in a table (so a field name from a request can be trusted as a column).
+$columns = function ($table) use ($con) {
+    static $cache = [];
+    if (!isset($cache[$table])) {
+        $r = pg_query_params($con, "SELECT column_name FROM information_schema.columns WHERE table_schema = 'public' AND table_name = $1", [$table]);
+        $cache[$table] = $r ? array_column(pg_fetch_all($r) ?: [], 'column_name') : [];
+    }
+    return $cache[$table];
+};
+$label = fn($f) => ucfirst(str_replace(['_', 'raw photo'], [' ', 'photo'], strtolower((string)$f)));
+$isLink = fn($f, $v) => preg_match('/photo|document|file|image|url/i', (string)$f) || preg_match('~^https?://~', (string)$v);
+
+// ---------- Review (Admin) ----------
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['bulk_action_type'])) {
-    if ($_POST['bulk_action_type'] === 'hrms' && isset($_POST['bulk_action'], $_POST['selected_ids'], $_POST['bulk_remarks'])) {
-        $selected_ids = explode(',', $_POST['selected_ids']);
-        $bulk_action = $_POST['bulk_action'];
-        $bulk_remarks = trim($_POST['bulk_remarks']);
-        $reviewer_id = $associatenumber;
+    $kind = $_POST['bulk_action_type'] === 'student' ? 'student' : 'hrms';
+    $action = in_array($_POST['bulk_action'] ?? '', ['Approved', 'Rejected'], true) ? $_POST['bulk_action'] : '';
+    $remarks = trim((string)($_POST['bulk_remarks'] ?? ''));
+    $ids = array_values(array_unique(array_filter(array_map('intval', explode(',', (string)($_POST['selected_ids'] ?? ''))))));
+    $back = 'hrms_worklist.php?tab=' . $kind;
+    if (!$isAdmin) { $_SESSION['wl_msg'] = ['bad', 'Only Admin can review these requests.']; header("Location: $back"); exit; }
+    if (!$action || !$ids || $remarks === '') { $_SESSION['wl_msg'] = ['bad', 'Choose at least one request, the decision and a remark.']; header("Location: $back"); exit; }
 
-        if (!empty($selected_ids) && !empty($bulk_action)) {
-            // Begin transaction
-            pg_query($con, "BEGIN");
-
-            try {
-                // Group requests by email
-                $emailGroups = [];
-
-                // Process each selected ID
-                foreach ($selected_ids as $workflow_id) {
-                    $workflow_id = pg_escape_string($con, trim($workflow_id));
-
-                    // Get the basic workflow details
-                    $details_query = "SELECT 
-                        w.associatenumber, 
-                        w.fieldname, 
-                        w.submitted_value, 
-                        m.fullname, 
-                        m.email
-                    FROM hrms_workflow w
-                    JOIN rssimyaccount_members m ON w.associatenumber = m.associatenumber
-                    WHERE w.workflow_id = '$workflow_id'";
-
-                    $details_result = pg_query($con, $details_query);
-                    $details_row = pg_fetch_assoc($details_result);
-
-                    if ($details_row) {
-                        $associatenumber = $details_row['associatenumber'];
-                        $fieldname = $details_row['fieldname'];
-                        $submitted_value = $details_row['submitted_value'];
-                        $requestedby_name = $details_row['fullname'];
-                        $requestedby_email = $details_row['email'];
-                        $requested_on = date('d/m/Y h:i A');
-
-                        // Get the current value
-                        $currentValueQuery = "SELECT $fieldname AS current_value 
-                                            FROM rssimyaccount_members 
-                                            WHERE associatenumber = '$associatenumber'";
-                        $currentValueResult = pg_query($con, $currentValueQuery);
-                        $currentValueRow = pg_fetch_assoc($currentValueResult);
-                        $current_value = $currentValueRow['current_value'] ?? null;
-
-                        // Update workflow status
-                        $update_query = "UPDATE hrms_workflow
-                            SET reviewer_status = '$bulk_action', 
-                                reviewer_id = '$reviewer_id', 
-                                reviewed_on = NOW(),
-                                remarks = '$bulk_remarks'
-                            WHERE workflow_id = '$workflow_id'";
-
-                        $update_result = pg_query($con, $update_query);
-
-                        if ($bulk_action === 'Approved' && $update_result) {
-                            // Update member record if approved
-                            $fieldname_escaped = pg_escape_string($con, $fieldname);
-                            $member_update = "UPDATE rssimyaccount_members 
-                                SET $fieldname_escaped = '$submitted_value' 
-                                WHERE associatenumber = '$associatenumber'";
-                            pg_query($con, $member_update);
-                        }
-
-                        // Add to email groups instead of sending immediately
-                        if (!empty($requestedby_email)) {
-                            if (!isset($emailGroups[$requestedby_email])) {
-                                $emailGroups[$requestedby_email] = [
-                                    'name' => $requestedby_name,
-                                    'requests' => []
-                                ];
-                            }
-
-                            $emailGroups[$requestedby_email]['requests'][] = [
-                                'fieldname' => $fieldname,
-                                'oldvalue' => $current_value,
-                                'newvalue' => $submitted_value,
-                                'requested_on' => $requested_on
-                            ];
-                        }
-                    }
+    $done = 0; $skipped = 0; $emails = [];
+    pg_query($con, 'BEGIN');
+    try {
+        foreach ($ids as $id) {
+            if ($kind === 'hrms') {
+                $r = pg_fetch_assoc(pg_query_params($con, "SELECT w.*, m.fullname, m.email FROM hrms_workflow w JOIN rssimyaccount_members m ON m.associatenumber = w.associatenumber
+                    WHERE w.workflow_id = $1 AND w.reviewer_status = 'Pending' FOR UPDATE OF w", [$id]));
+                if (!$r) { $skipped++; continue; }
+                $col = $r['fieldname'];
+                $known = in_array($col, $columns('rssimyaccount_members'), true);
+                $old = $known ? pg_fetch_result(pg_query_params($con, "SELECT " . pg_escape_identifier($con, $col) . "::text FROM rssimyaccount_members WHERE associatenumber = $1", [$r['associatenumber']]), 0, 0) : null;
+                if ($action === 'Approved') {
+                    if (!$known) throw new Exception("Request #$id is for \"$col\", which is not a profile field.");
+                    if (!pg_query_params($con, "UPDATE rssimyaccount_members SET " . pg_escape_identifier($con, $col) . " = $1 WHERE associatenumber = $2", [$r['submitted_value'], $r['associatenumber']])) throw new Exception("Could not update the profile for request #$id.");
                 }
-
-                // Commit transaction
-                pg_query($con, "COMMIT");
-
-                // Send grouped emails
-                foreach ($emailGroups as $email => $group) {
-                    // Build HTML table for all requests
-                    $tableRows = '';
-                    foreach ($group['requests'] as $request) {
-                        $tableRows .= "
-                        <tr>
-                            <td style='border: 1px solid #ddd; padding: 8px;'>{$request['fieldname']}</td>
-                            <td style='border: 1px solid #ddd; padding: 8px;'>{$request['oldvalue']}</td>
-                            <td style='border: 1px solid #ddd; padding: 8px;'>{$request['newvalue']}</td>
-                        </tr>";
-                    }
-
-                    // Determine table headers based on action type
-                    $valueHeader1 = ($bulk_action === 'Approved') ? 'Previous Value' : 'Current Value';
-                    $valueHeader2 = ($bulk_action === 'Approved') ? 'Updated Value' : 'Requested Change';
-
-                    // Construct the full table HTML
-                    $fullTable = "
-                    <table style='width: 100%; border-collapse: collapse; margin-top: 10px;'>
-                    <tr>
-                        <th style='border: 1px solid #ddd; padding: 8px; text-align: left;'>Field Name</th>
-                        <th style='border: 1px solid #ddd; padding: 8px; text-align: left;'>{$valueHeader1}</th>
-                        <th style='border: 1px solid #ddd; padding: 8px; text-align: left;'>{$valueHeader2}</th>
-                    </tr>
-                    {$tableRows}
-                    </table>";
-
-                    // Prepare data for the existing email template
-                    $emailData = [
-                        "requested_by_name" => $group['name'],
-                        "requested_on" => $group['requests'][0]['requested_on'], // Use the first request's timestamp
-                        "reviewer_status" => $bulk_action,
-                        "fieldname" => "Multiple Fields", // Static text
-                        "oldvalue" => "", // Leave empty
-                        "newvalue" => $fullTable, // Inject the full HTML table
-                        "hide_approve" => 'style="display: none;"',
-                        "remarks" => $bulk_remarks,
-                        "email_subject" => count($group['requests']) > 1
-                            ? "HRMS: " . count($group['requests']) . " Requests " . ucfirst($bulk_action)
-                            : "HRMS: Your Change Request has been " . ucfirst($bulk_action)
-                    ];
-
-                    sendEmail("hrms_review", $emailData, $email, false);
+                pg_query_params($con, "UPDATE hrms_workflow SET reviewer_status = $1, reviewer_id = $2, reviewed_on = NOW(), remarks = $3 WHERE workflow_id = $4", [$action, $me, $remarks, $id]);
+                if (!empty($r['email'])) {
+                    $emails[$r['email']]['name'] = $r['fullname'];
+                    $emails[$r['email']]['rows'][] = [$col, $old, $r['submitted_value']];
                 }
-
-                // Store success message in session
-                $_SESSION['bulk_action_status'] = [
-                    'status' => 'success',
-                    'message' => 'Bulk action completed successfully',
-                    'tab' => 'hrms'
-                ];
-
-                // Redirect to avoid form resubmission
-                header("Location: " . $_SERVER['PHP_SELF'] . "?tab=hrms");
-                exit;
-            } catch (Exception $e) {
-                // Rollback on error
-                pg_query($con, "ROLLBACK");
-
-                // Store error message in session
-                $_SESSION['bulk_action_status'] = [
-                    'status' => 'error',
-                    'message' => 'Error processing bulk action: ' . $e->getMessage(),
-                    'tab' => 'hrms'
-                ];
-
-                // Redirect to avoid form resubmission
-                header("Location: " . $_SERVER['PHP_SELF'] . "?tab=hrms");
-                exit;
+            } else {
+                $r = pg_fetch_assoc(pg_query_params($con, "SELECT * FROM student_profile_update_workflow WHERE workflow_id = $1 AND reviewer_status = 'Pending' FOR UPDATE", [$id]));
+                if (!$r) { $skipped++; continue; }
+                if ($action === 'Approved') {
+                    $col = $r['field_name'];
+                    if (!in_array($col, $columns('rssimyprofile_student'), true)) throw new Exception("Request #$id is for \"$col\", which is not a student field.");
+                    if (!pg_query_params($con, "UPDATE rssimyprofile_student SET " . pg_escape_identifier($con, $col) . " = $1 WHERE student_id = $2", [$r['submitted_value'], $r['student_id']])) throw new Exception("Could not update the student for request #$id.");
+                }
+                pg_query_params($con, "UPDATE student_profile_update_workflow SET reviewer_status = $1, reviewer_id = $2, reviewed_on = NOW(), remarks = $3 WHERE workflow_id = $4", [$action, $me, $remarks, $id]);
             }
+            $done++;
         }
+        pg_query($con, 'COMMIT');
+    } catch (Exception $e) {
+        pg_query($con, 'ROLLBACK');
+        $_SESSION['wl_msg'] = ['bad', $e->getMessage() . ' Nothing was saved.'];
+        header("Location: $back");
+        exit;
     }
-    // Handle bulk actions for Student
-    elseif ($_POST['bulk_action_type'] === 'student' && isset($_POST['bulk_action'], $_POST['selected_ids'], $_POST['bulk_remarks'])) {
-        $selected_ids = explode(',', $_POST['selected_ids']);
-        $bulk_action = $_POST['bulk_action'];
-        $bulk_remarks = trim($_POST['bulk_remarks']);
-        $reviewer_id = $associatenumber;
 
-        if (!empty($selected_ids) && !empty($bulk_action)) {
-            // Begin transaction
-            pg_query($con, "BEGIN");
-
-            try {
-                // Group requests by student/email if needed
-                $emailGroups = [];
-
-                // Process each selected ID
-                foreach ($selected_ids as $workflow_id) {
-                    $workflow_id = pg_escape_string($con, trim($workflow_id));
-
-                    // Get the student workflow details
-                    $details_query = "SELECT 
-                        w.*, 
-                        s.studentname,
-                        s.emailaddress as student_email,
-                        a.fullname as submitter_name,
-                        a.email as submitter_email
-                    FROM student_profile_update_workflow w
-                    JOIN rssimyprofile_student s ON w.student_id = s.student_id
-                    LEFT JOIN rssimyaccount_members a ON w.submitted_by = a.associatenumber
-                    WHERE w.workflow_id = '$workflow_id'";
-
-                    $details_result = pg_query($con, $details_query);
-                    $details_row = pg_fetch_assoc($details_result);
-
-                    if ($details_row) {
-                        $student_id = $details_row['student_id'];
-                        $field_name = $details_row['field_name'];
-                        $submitted_value = $details_row['submitted_value'];
-                        $student_name = $details_row['studentname'];
-                        $student_email = $details_row['student_email'];
-                        $submitter_name = $details_row['submitter_name'];
-                        $submitter_email = $details_row['submitter_email'];
-                        $requested_on = date('d/m/Y h:i A');
-
-                        // Update workflow status
-                        $update_query = "UPDATE student_profile_update_workflow
-                            SET reviewer_status = '$bulk_action', 
-                                reviewer_id = '$reviewer_id', 
-                                reviewed_on = NOW(),
-                                remarks = '$bulk_remarks'
-                            WHERE workflow_id = '$workflow_id'";
-
-                        $update_result = pg_query($con, $update_query);
-
-                        if ($bulk_action === 'Approved' && $update_result) {
-                            // Update student record if approved
-                            if (strpos($field_name, 'photo') !== false || strpos($field_name, 'document') !== false) {
-                                // For file fields, we need to handle differently
-                                $student_update = "UPDATE rssimyprofile_student 
-                                    SET $field_name = '$submitted_value' 
-                                    WHERE student_id = '$student_id'";
-                            } else {
-                                $field_name_escaped = pg_escape_string($con, $field_name);
-                                $submitted_value_escaped = pg_escape_string($con, $submitted_value);
-                                $student_update = "UPDATE rssimyprofile_student 
-                                    SET $field_name_escaped = '$submitted_value_escaped' 
-                                    WHERE student_id = '$student_id'";
-                            }
-                            pg_query($con, $student_update);
-                        }
-
-                        // Group by submitter email for notification
-                        $email_to = $submitter_email ?: $student_email;
-                        if (!empty($email_to)) {
-                            if (!isset($emailGroups[$email_to])) {
-                                $emailGroups[$email_to] = [
-                                    'name' => $submitter_name ?: $student_name,
-                                    'requests' => []
-                                ];
-                            }
-
-                            $emailGroups[$email_to]['requests'][] = [
-                                'student_name' => $student_name,
-                                'field_name' => $field_name,
-                                'old_value' => $details_row['current_value'],
-                                'new_value' => $submitted_value,
-                                'requested_on' => $requested_on
-                            ];
-                        }
-                    }
-                }
-
-                // Commit transaction
-                pg_query($con, "COMMIT");
-
-                // Send notifications (you can implement email sending similar to HRMS)
-                foreach ($emailGroups as $email => $group) {
-                    // Build notification content
-                    $notification = "Dear " . $group['name'] . ",\n\n";
-                    $notification .= "Your student profile update requests have been " . strtolower($bulk_action) . ".\n\n";
-
-                    foreach ($group['requests'] as $request) {
-                        $notification .= "Student: " . $request['student_name'] . "\n";
-                        $notification .= "Field: " . $request['field_name'] . "\n";
-                        $notification .= "Status: " . $bulk_action . "\n";
-                        if ($bulk_remarks) {
-                            $notification .= "Remarks: " . $bulk_remarks . "\n";
-                        }
-                        $notification .= "---\n";
-                    }
-
-                    // You can implement email sending here using your existing email function
-                    // sendEmail($email, "Student Profile Updates " . ucfirst($bulk_action), $notification);
-                }
-
-                // Store success message in session
-                $_SESSION['bulk_action_status'] = [
-                    'status' => 'success',
-                    'message' => 'Student bulk action completed successfully',
-                    'tab' => 'student'
-                ];
-
-                // Redirect to avoid form resubmission
-                header("Location: " . $_SERVER['PHP_SELF'] . "?tab=student");
-                exit;
-            } catch (Exception $e) {
-                // Rollback on error
-                pg_query($con, "ROLLBACK");
-
-                // Store error message in session
-                $_SESSION['bulk_action_status'] = [
-                    'status' => 'error',
-                    'message' => 'Error processing student bulk action: ' . $e->getMessage(),
-                    'tab' => 'student'
-                ];
-
-                // Redirect to avoid form resubmission
-                header("Location: " . $_SERVER['PHP_SELF'] . "?tab=student");
-                exit;
-            }
-        }
+    // One email per associate, same template as before.
+    foreach ($emails as $to => $g) {
+        $rows = '';
+        foreach ($g['rows'] as [$f, $o, $n]) $rows .= "<tr><td style='border:1px solid #ddd;padding:8px;'>" . htmlspecialchars($f) . "</td><td style='border:1px solid #ddd;padding:8px;'>" . htmlspecialchars((string)$o) . "</td><td style='border:1px solid #ddd;padding:8px;'>" . htmlspecialchars((string)$n) . "</td></tr>";
+        $h1 = $action === 'Approved' ? 'Previous Value' : 'Current Value';
+        $h2 = $action === 'Approved' ? 'Updated Value' : 'Requested Change';
+        $table = "<table style='width:100%;border-collapse:collapse;margin-top:10px;'><tr><th style='border:1px solid #ddd;padding:8px;text-align:left;'>Field Name</th><th style='border:1px solid #ddd;padding:8px;text-align:left;'>$h1</th><th style='border:1px solid #ddd;padding:8px;text-align:left;'>$h2</th></tr>$rows</table>";
+        $n = count($g['rows']);
+        @sendEmail("hrms_review", [
+            "requested_by_name" => $g['name'], "requested_on" => date('d/m/Y h:i A'), "reviewer_status" => $action,
+            "fieldname" => "Multiple Fields", "oldvalue" => "", "newvalue" => $table, "hide_approve" => 'style="display: none;"', "remarks" => $remarks,
+            "email_subject" => $n > 1 ? "HRMS: $n Requests " . $action : "HRMS: Your Change Request has been " . $action,
+        ], $to, false);
     }
+    $_SESSION['wl_msg'] = ['ok', "$done request" . ($done === 1 ? '' : 's') . ' ' . strtolower($action) . '.' . ($skipped ? " $skipped were already reviewed by someone else and were left as they are." : '')];
+    header("Location: $back");
+    exit;
 }
 
-// Fetch HRMS data
-$hrms_query = "
-    WITH latest_submissions AS (
-        SELECT 
-            w.associatenumber,
-            w.fieldname,
-            MAX(w.workflow_id) as latest_workflow_id
-        FROM hrms_workflow w
-        GROUP BY w.associatenumber, w.fieldname
-    )
-    SELECT 
-        w.workflow_id, 
-        w.associatenumber, 
-        w.fieldname, 
-        w.submitted_value, 
-        w.submission_timestamp, 
-        w.reviewer_status,
-        m.fullname, 
-        m.phone, 
-        m.email,
-        w.remarks
+// ---------- Data ----------
+$tab = ($_GET['tab'] ?? '') === 'student' ? 'student' : 'hrms';
+$view = ($_GET['view'] ?? '') === 'done' ? 'done' : 'waiting';
+
+// Associates: waiting = latest request per person + field (as before)
+$hrms = pg_fetch_all(pg_query($con, $view === 'waiting' ? "
+    SELECT w.*, m.fullname, m.photo AS cur_photo, m.position, m.email
     FROM hrms_workflow w
-    JOIN rssimyaccount_members m ON w.associatenumber = m.associatenumber
-    JOIN latest_submissions ls ON 
-        w.associatenumber = ls.associatenumber AND 
-        w.fieldname = ls.fieldname AND
-        w.workflow_id = ls.latest_workflow_id
+    JOIN rssimyaccount_members m ON m.associatenumber = w.associatenumber
+    JOIN (SELECT associatenumber, fieldname, MAX(workflow_id) AS last_id FROM hrms_workflow GROUP BY 1, 2) ls ON ls.last_id = w.workflow_id
     WHERE w.reviewer_status = 'Pending'
-    ORDER BY w.submission_timestamp DESC
-";
-
-$hrms_result = pg_query($con, $hrms_query);
-$hrms_data = [];
-
-if ($hrms_result) {
-    while ($row = pg_fetch_assoc($hrms_result)) {
-        $fieldname = $row['fieldname'];
-
-        // Special case: raw_photo requests should show the *approved* photo
-        // as the "current value" (not the raw one, since raw_photo IS the
-        // pending value the user just submitted).
-        if ($fieldname === 'raw_photo') {
-            $currentValueQuery = "SELECT photo AS current_value 
-                                  FROM rssimyaccount_members 
-                                  WHERE associatenumber = $1";
-            $currentValueResult = pg_query_params($con, $currentValueQuery, [$row['associatenumber']]);
-            $currentValueRow = $currentValueResult ? pg_fetch_assoc($currentValueResult) : null;
-            $row['current_value'] = $currentValueRow['current_value'] ?? null;
-            $row['current_value_is_photo_link'] = true; // flag for the view
-        } else {
-            $fieldname_escaped = pg_escape_string($con, $fieldname);
-            $currentValueQuery = "SELECT $fieldname_escaped AS current_value 
-                                  FROM rssimyaccount_members 
-                                  WHERE associatenumber = $1";
-            $currentValueResult = pg_query_params($con, $currentValueQuery, [$row['associatenumber']]);
-            $currentValueRow = $currentValueResult ? pg_fetch_assoc($currentValueResult) : null;
-            $row['current_value'] = $currentValueRow['current_value'] ?? null;
-            $row['current_value_is_photo_link'] = false;
-        }
-
-        // Flag whether submitted_value should be rendered as a clickable link
-        $row['submitted_value_is_url'] = in_array($fieldname, ['raw_photo', 'photo']);
-
-        $hrms_data[] = $row;
-    }
+    ORDER BY w.submission_timestamp" : "
+    SELECT w.*, m.fullname, m.photo AS cur_photo, m.position, m.email, r.fullname AS reviewer_name
+    FROM hrms_workflow w
+    JOIN rssimyaccount_members m ON m.associatenumber = w.associatenumber
+    LEFT JOIN rssimyaccount_members r ON r.associatenumber = w.reviewer_id
+    WHERE w.reviewer_status IN ('Approved', 'Rejected')
+    ORDER BY w.reviewed_on DESC NULLS LAST LIMIT 150")) ?: [];
+$memberCols = $columns('rssimyaccount_members');
+foreach ($hrms as &$r) {
+    $col = $r['fieldname'] === 'raw_photo' ? 'photo' : $r['fieldname'];   // a new photo is compared with the approved one
+    $r['current_value'] = in_array($col, $memberCols, true)
+        ? @pg_fetch_result(pg_query_params($con, "SELECT " . pg_escape_identifier($con, $col) . "::text FROM rssimyaccount_members WHERE associatenumber = $1", [$r['associatenumber']]), 0, 0)
+        : null;
 }
+unset($r);
 
-// Fetch Student data
-$student_query = "SELECT w.*, s.studentname, a.fullname as submitter_name
-                FROM student_profile_update_workflow w
-                JOIN rssimyprofile_student s ON w.student_id = s.student_id
-                LEFT JOIN rssimyaccount_members a ON w.submitted_by = a.associatenumber
-                WHERE w.reviewer_status = 'Pending'
-                ORDER BY w.submission_timestamp ASC";
-$student_result = pg_query($con, $student_query);
-$student_data = [];
+$students = pg_fetch_all(pg_query($con, $view === 'waiting' ? "
+    SELECT w.*, s.studentname, s.class, s.category, a.fullname AS submitter_name
+    FROM student_profile_update_workflow w
+    JOIN rssimyprofile_student s ON s.student_id = w.student_id
+    LEFT JOIN rssimyaccount_members a ON a.associatenumber = w.submitted_by
+    WHERE w.reviewer_status = 'Pending' ORDER BY w.submission_timestamp" : "
+    SELECT w.*, s.studentname, s.class, s.category, a.fullname AS submitter_name, r.fullname AS reviewer_name
+    FROM student_profile_update_workflow w
+    JOIN rssimyprofile_student s ON s.student_id = w.student_id
+    LEFT JOIN rssimyaccount_members a ON a.associatenumber = w.submitted_by
+    LEFT JOIN rssimyaccount_members r ON r.associatenumber = w.reviewer_id
+    WHERE w.reviewer_status IN ('Approved', 'Rejected') ORDER BY w.reviewed_on DESC NULLS LAST LIMIT 150")) ?: [];
 
-// Field name mapping for display
-$field_names_mapping = [
-    'studentname' => 'Student Name',
-    'fathername' => 'Father Name',
-    'mothername' => 'Mother Name',
-    'email' => 'Email',
-    'phone' => 'Phone',
-    // Add more mappings as needed
-];
+$waitH = (int)pg_fetch_result(pg_query($con, "SELECT COUNT(*) FROM hrms_workflow w JOIN (SELECT MAX(workflow_id) AS id FROM hrms_workflow GROUP BY associatenumber, fieldname) l ON l.id = w.workflow_id WHERE w.reviewer_status = 'Pending'"), 0, 0);
+$waitS = (int)pg_fetch_result(pg_query($con, "SELECT COUNT(*) FROM student_profile_update_workflow WHERE reviewer_status = 'Pending'"), 0, 0);
+$oldest = pg_fetch_result(pg_query($con, "SELECT MIN(submission_timestamp) FROM hrms_workflow WHERE reviewer_status = 'Pending'"), 0, 0);
+$doneWeek = (int)pg_fetch_result(pg_query($con, "SELECT (SELECT COUNT(*) FROM hrms_workflow WHERE reviewed_on >= NOW() - INTERVAL '7 days') + (SELECT COUNT(*) FROM student_profile_update_workflow WHERE reviewed_on >= NOW() - INTERVAL '7 days')"), 0, 0);
 
-if ($student_result) {
-    while ($row = pg_fetch_assoc($student_result)) {
-        $row['field_display'] = $field_names_mapping[$row['field_name']] ?? $row['field_name'];
-        $student_data[] = $row;
+$msg = $_SESSION['wl_msg'] ?? null;
+unset($_SESSION['wl_msg']);
+$rows = $tab === 'hrms' ? $hrms : $students;
+$ago = function ($d) { if (!$d) return ''; $n = (int)floor((time() - strtotime($d)) / 86400); return $n <= 0 ? 'today' : ($n === 1 ? '1 day ago' : "$n days ago"); };
+$show = function ($field, $value, $cls = '') use ($h, $isLink) {
+    if ($value === null || $value === '') return '<span class="ui-sub">empty</span>';
+    if ($isLink($field, $value) && preg_match('~^https?://~', $value)) {
+        $img = preg_match('/photo|image/i', $field);
+        return '<a href="' . $h($value) . '" target="_blank" rel="noopener" class="' . $cls . '">' . ($img ? '<i class="bi bi-image"></i> View photo' : '<i class="bi bi-paperclip"></i> Open file') . '</a>';
     }
-}
+    return '<span class="' . $cls . '">' . $h($value) . '</span>';
+};
 ?>
-
 <!doctype html>
 <html lang="en">
 
@@ -430,101 +169,26 @@ if ($student_result) {
     <script async src="https://www.googletagmanager.com/gtag/js?id=AW-11316670180"></script>
     <script>
         window.dataLayer = window.dataLayer || [];
-
-        function gtag() {
-            dataLayer.push(arguments);
-        }
+        function gtag() { dataLayer.push(arguments); }
         gtag('js', new Date());
-
         gtag('config', 'AW-11316670180');
     </script>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <?php include 'includes/meta.php' ?>
-
-
-
-    <!-- Favicons -->
     <link href="../img/favicon.ico" rel="icon">
-    <!-- Vendor CSS Files -->
-    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.2.3/dist/css/bootstrap.min.css" rel="stylesheet" integrity="sha384-rbsA2VBKQhggwzxH7pPCaAqO46MgnOM80zW1RWuH61DGLwZJEdK2Kadq2F9CUG65" crossorigin="anonymous">
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.2.3/dist/css/bootstrap.min.css" rel="stylesheet">
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css">
-
-    <!-- Template Main CSS File -->
     <link href="../assets_new/css/style.css?v=1.1.0" rel="stylesheet">
-
+    <link href="../assets_new/css/rssi-modern.css?v=1.0.0" rel="stylesheet">
     <script src="https://cdn.jsdelivr.net/gh/manucaralmo/GlowCookies@3.0.1/src/glowCookies.min.js"></script>
-    <!-- Glow Cookies v3.0.1 -->
     <script>
-        glowCookies.start('en', {
-            analytics: 'G-S25QWTFJ2S',
-            //facebookPixel: '',
-            policyLink: 'https://www.rssi.in/disclaimer'
-        });
+        glowCookies.start('en', { analytics: 'G-S25QWTFJ2S', policyLink: 'https://www.rssi.in/disclaimer' });
     </script>
-    <style>
-        @media (min-width:767px) {
-            .left {
-                margin-left: 2%;
-            }
-        }
-
-        .nav-tabs .nav-link {
-            font-weight: 500;
-        }
-
-        .nav-tabs .nav-link.active {
-            font-weight: 600;
-        }
-
-        .tab-content {
-            padding-top: 20px;
-        }
-
-        .badge-count {
-            font-size: 0.7em;
-            vertical-align: top;
-            margin-left: 5px;
-        }
-    </style>
-    <!-- CSS Library Files -->
-    <link rel="stylesheet" href="https://cdn.datatables.net/2.1.4/css/dataTables.bootstrap5.css">
-    <!-- JavaScript Library Files -->
-    <script src="https://code.jquery.com/jquery-3.7.1.min.js"></script>
-    <script src="https://cdn.datatables.net/2.1.4/js/dataTables.js"></script>
-    <script src="https://cdn.datatables.net/2.1.4/js/dataTables.bootstrap5.js"></script>
-    <style>
-        tbody tr {
-            cursor: pointer;
-        }
-
-        tbody tr:hover {
-            background-color: #f5f5f5;
-        }
-
-        .form-check-input {
-            margin-left: 0;
-        }
-
-        .badge {
-            padding: 0.35em 0.65em;
-            font-size: 0.75em;
-            font-weight: 700;
-            border-radius: 0.25rem;
-        }
-
-        .file-link {
-            color: #0d6efd;
-            text-decoration: underline;
-        }
-
-        .file-link:hover {
-            text-decoration: none;
-        }
-    </style>
+    <?= ui_css() ?>
 </head>
 
-<body>
+<body class="rm">
     <?php include 'includes/header.php'; ?>
     <?php include 'inactive_session_expire_check.php'; ?>
 
@@ -532,418 +196,151 @@ if ($student_result) {
         <div class="pagetitle">
             <h1><?php echo getPageTitle(); ?></h1>
             <?php echo generateDynamicBreadcrumb(); ?>
-        </div><!-- End Page Title -->
+        </div>
 
-        <section class="section dashboard">
-            <div class="row">
-                <div class="col-12">
-                    <div class="card">
-                        <div class="card-body">
-                            <br>
+        <section class="section">
+            <?= ui_nav('worklist', 'hrms_worklist.php') ?>
+            <?php if ($msg): ?><div class="alert alert-<?= $msg[0] === 'ok' ? 'success' : 'danger' ?> alert-dismissible fade show"><?= $h($msg[1]) ?><button type="button" class="btn-close" data-bs-dismiss="alert"></button></div><?php endif; ?>
 
-                            <!-- Tab Navigation -->
-                            <ul class="nav nav-tabs" id="worklistTabs" role="tablist">
-                                <li class="nav-item" role="presentation">
-                                    <button class="nav-link <?= $active_tab === 'hrms' ? 'active' : '' ?>"
-                                        id="hrms-tab"
-                                        data-bs-toggle="tab"
-                                        data-bs-target="#hrms-tab-pane"
-                                        type="button"
-                                        role="tab">
-                                        HRMS Worklist
-                                        <?php if (!empty($hrms_data)): ?>
-                                            <span class="badge bg-danger badge-count"><?= count($hrms_data) ?></span>
-                                        <?php endif; ?>
-                                    </button>
-                                </li>
-                                <li class="nav-item" role="presentation">
-                                    <button class="nav-link <?= $active_tab === 'student' ? 'active' : '' ?>"
-                                        id="student-tab"
-                                        data-bs-toggle="tab"
-                                        data-bs-target="#student-tab-pane"
-                                        type="button"
-                                        role="tab">
-                                        Student Data Worklist
-                                        <?php if (!empty($student_data)): ?>
-                                            <span class="badge bg-danger badge-count"><?= count($student_data) ?></span>
-                                        <?php endif; ?>
-                                    </button>
-                                </li>
-                            </ul>
+            <div class="rm-stats mb-3">
+                <a class="rm-stat text-decoration-none <?= $tab === 'hrms' ? 'hl' : '' ?>" href="?tab=hrms"><div class="k">Associate changes</div><div class="v"><?= $waitH ?></div><div class="n">waiting for review</div></a>
+                <a class="rm-stat text-decoration-none <?= $tab === 'student' ? 'hl' : '' ?>" href="?tab=student"><div class="k">Student changes</div><div class="v"><?= $waitS ?></div><div class="n">waiting for review</div></a>
+                <div class="rm-stat"><div class="k">Oldest waiting</div><div class="v" style="font-size:1.2rem"><?= $oldest ? $h($ago($oldest)) : '–' ?></div><div class="n">associate request</div></div>
+                <div class="rm-stat"><div class="k">Reviewed this week</div><div class="v"><?= $doneWeek ?></div><div class="n">approved or rejected</div></div>
+            </div>
 
-                            <!-- Tab Content -->
-                            <div class="tab-content" id="worklistTabsContent">
-
-                                <!-- HRMS Tab -->
-                                <div class="tab-pane fade <?= $active_tab === 'hrms' ? 'show active' : '' ?>"
-                                    id="hrms-tab-pane"
-                                    role="tabpanel"
-                                    tabindex="0">
-
-                                    <?php if ($role == 'Admin'): ?>
-                                        <div class="row mb-3">
-                                            <div class="col-md-12 text-end">
-                                                <button id="bulk-review-button-hrms" class="btn btn-primary" disabled>Bulk Review (0)</button>
-                                            </div>
-                                        </div>
-                                    <?php endif; ?>
-
-                                    <?php if (empty($hrms_data)): ?>
-                                        <div class="alert alert-info mt-3">
-                                            No pending HRMS approval requests.
-                                        </div>
-                                    <?php else: ?>
-                                        <div class="table-responsive">
-                                            <table class="table" id="worklist-table-hrms">
-                                                <thead>
-                                                    <tr>
-                                                        <th></th>
-                                                        <th>Workflow ID</th>
-                                                        <th>Submitted on</th>
-                                                        <th>Associate</th>
-                                                        <th>Full Name</th>
-                                                        <th>Field Name</th>
-                                                        <th>Current Value</th>
-                                                        <th>Submitted Value</th>
-                                                        <th>Status</th>
-                                                    </tr>
-                                                </thead>
-                                                <tbody>
-                                                    <?php foreach ($hrms_data as $row): ?>
-                                                        <tr>
-                                                            <td>
-                                                                <input type="checkbox"
-                                                                    class="form-check-input hrms-checkbox"
-                                                                    name="selected_ids[]"
-                                                                    value="<?= htmlspecialchars($row['workflow_id']) ?>"
-                                                                    <?= ($row['reviewer_status'] === 'Approved' || $row['reviewer_status'] === 'Rejected') ? 'disabled' : ''; ?>>
-                                                            </td>
-                                                            <td><?= htmlspecialchars($row['workflow_id']) ?></td>
-                                                            <td><?= date('d/m/Y h:i a', strtotime($row['submission_timestamp'])) ?></td>
-                                                            <td><?= htmlspecialchars($row['associatenumber']) ?></td>
-                                                            <td><?= htmlspecialchars($row['fullname']) ?></td>
-                                                            <td><?= htmlspecialchars($row['fieldname']) ?></td>
-
-                                                            <!-- Current Value column -->
-                                                            <td>
-                                                                <?php if (!empty($row['current_value_is_photo_link']) && !empty($row['current_value'])): ?>
-                                                                    <a href="<?= htmlspecialchars($row['current_value']) ?>"
-                                                                        target="_blank"
-                                                                        rel="noopener noreferrer"
-                                                                        class="file-link">
-                                                                        View
-                                                                    </a>
-                                                                <?php elseif (!empty($row['current_value'])): ?>
-                                                                    <?= htmlspecialchars($row['current_value']) ?>
-                                                                <?php else: ?>
-                                                                    <em>Not Available</em>
-                                                                <?php endif; ?>
-                                                            </td>
-
-                                                            <!-- Submitted Value column -->
-                                                            <td>
-                                                                <?php if (!empty($row['submitted_value_is_url']) && !empty($row['submitted_value'])): ?>
-                                                                    <a href="<?= htmlspecialchars($row['submitted_value']) ?>"
-                                                                        target="_blank"
-                                                                        rel="noopener noreferrer"
-                                                                        class="file-link">
-                                                                        View
-                                                                    </a>
-                                                                <?php else: ?>
-                                                                    <?= htmlspecialchars($row['submitted_value']) ?>
-                                                                <?php endif; ?>
-                                                            </td>
-
-                                                            <td><?= htmlspecialchars($row['reviewer_status']) ?></td>
-                                                        </tr>
-                                                    <?php endforeach; ?>
-                                                </tbody>
-                                            </table>
-                                        </div>
-                                    <?php endif; ?>
-                                </div>
-
-                                <!-- Student Tab -->
-                                <div class="tab-pane fade <?= $active_tab === 'student' ? 'show active' : '' ?>"
-                                    id="student-tab-pane"
-                                    role="tabpanel"
-                                    tabindex="0">
-
-                                    <?php if ($role == 'Admin'): ?>
-                                        <div class="row mb-3">
-                                            <div class="col-md-12 text-end">
-                                                <button id="bulk-review-button-student" class="btn btn-primary" disabled>Bulk Review (0)</button>
-                                            </div>
-                                        </div>
-                                    <?php endif; ?>
-
-                                    <?php if (empty($student_data)): ?>
-                                        <div class="alert alert-info mt-3">
-                                            No pending student profile update requests.
-                                        </div>
-                                    <?php else: ?>
-                                        <div class="table-responsive">
-                                            <table class="table" id="worklist-table-student">
-                                                <thead>
-                                                    <tr>
-                                                        <th></th>
-                                                        <th>Student</th>
-                                                        <th>Field</th>
-                                                        <th>Current Value</th>
-                                                        <th>Requested Value</th>
-                                                        <th>Submitted By</th>
-                                                        <th>Submitted On</th>
-                                                    </tr>
-                                                </thead>
-                                                <tbody>
-                                                    <?php foreach ($student_data as $row): ?>
-                                                        <tr>
-                                                            <td>
-                                                                <input type="checkbox"
-                                                                    class="form-check-input student-checkbox"
-                                                                    name="selected_ids[]"
-                                                                    value="<?= htmlspecialchars($row['workflow_id']) ?>">
-                                                            </td>
-                                                            <td>
-                                                                <?= htmlspecialchars($row['studentname']) ?><br>
-                                                                <small class="text-muted">ID: <?= $row['student_id'] ?></small>
-                                                            </td>
-                                                            <td><?= htmlspecialchars($row['field_display']) ?></td>
-                                                            <td>
-                                                                <?php if (strpos($row['field_name'], 'photo') !== false || strpos($row['field_name'], 'document') !== false): ?>
-                                                                    <?php if ($row['current_value']): ?>
-                                                                        <a href="<?= $row['current_value'] ?>" target="_blank" class="file-link">View Current</a>
-                                                                    <?php else: ?>
-                                                                        <span class="text-muted">None</span>
-                                                                    <?php endif; ?>
-                                                                <?php else: ?>
-                                                                    <?= htmlspecialchars($row['current_value'] ?? 'Not set') ?>
-                                                                <?php endif; ?>
-                                                            </td>
-                                                            <td>
-                                                                <?php if (strpos($row['field_name'], 'photo') !== false || strpos($row['field_name'], 'document') !== false): ?>
-                                                                    <?php if ($row['submitted_value']): ?>
-                                                                        <a href="<?= $row['submitted_value'] ?>" target="_blank" class="file-link">View New</a>
-                                                                    <?php endif; ?>
-                                                                <?php else: ?>
-                                                                    <?= htmlspecialchars($row['submitted_value'] ?? '') ?>
-                                                                <?php endif; ?>
-                                                            </td>
-                                                            <td>
-                                                                <?= htmlspecialchars($row['submitter_name'] ?? $row['submitted_by']) ?>
-                                                            </td>
-                                                            <td><?= date('d/m/Y H:i', strtotime($row['submission_timestamp'])) ?></td>
-                                                        </tr>
-                                                    <?php endforeach; ?>
-                                                </tbody>
-                                            </table>
-                                        </div>
-                                    <?php endif; ?>
-                                </div>
-                            </div>
-                        </div>
-                    </div>
+            <div class="ui-card">
+                <div class="ui-tabs">
+                    <a href="?tab=<?= $tab ?>&view=waiting" class="<?= $view === 'waiting' ? 'on' : '' ?>">Waiting<span class="cnt"><?= $tab === 'hrms' ? $waitH : $waitS ?></span></a>
+                    <a href="?tab=<?= $tab ?>&view=done" class="<?= $view === 'done' ? 'on' : '' ?>">Recently reviewed</a>
+                    <span class="ms-auto d-flex align-items-center gap-2 py-2">
+                        <a href="?tab=hrms&view=<?= $view ?>" class="btn btn-sm <?= $tab === 'hrms' ? 'btn-primary text-white' : 'btn-light' ?>" style="border:0;padding:4px 10px;border-bottom:0">Associates</a>
+                        <a href="?tab=student&view=<?= $view ?>" class="btn btn-sm <?= $tab === 'student' ? 'btn-primary text-white' : 'btn-light' ?>" style="border:0;padding:4px 10px;border-bottom:0">Students</a>
+                    </span>
                 </div>
+                <div class="ui-bar">
+                    <div class="input-group input-group-sm" style="max-width:300px"><span class="input-group-text bg-white"><i class="bi bi-search"></i></span><input type="search" id="q" class="form-control" placeholder="Name, ID or field"></div>
+                    <?php if ($view === 'waiting' && $isAdmin && $rows): ?><label class="form-check mb-0 ms-2 ui-sub"><input class="form-check-input" type="checkbox" id="all"> Select all shown</label><?php endif; ?>
+                    <span class="ui-sub ms-auto" id="shown"></span>
+                </div>
+
+                <?php if (!$rows): ?>
+                    <div class="rm-empty py-5"><i class="bi bi-check2-circle"></i><?= $view === 'waiting' ? 'Nothing waiting. All caught up.' : 'Nothing reviewed yet.' ?></div>
+                <?php else: ?>
+                    <div class="table-responsive">
+                        <table class="ui-t" id="tbl">
+                            <thead><tr>
+                                <?php if ($view === 'waiting' && $isAdmin): ?><th style="width:34px"></th><?php endif; ?>
+                                <th><?= $tab === 'hrms' ? 'Associate' : 'Student' ?></th><th>Field</th><th>Now</th><th>Requested</th><th><?= $view === 'waiting' ? 'Asked' : 'Decision' ?></th>
+                                <?php if ($view === 'waiting' && $isAdmin): ?><th></th><?php endif; ?>
+                            </tr></thead>
+                            <tbody>
+                                <?php foreach ($rows as $r):
+                                    $field = $tab === 'hrms' ? $r['fieldname'] : $r['field_name'];
+                                    $name = $tab === 'hrms' ? $r['fullname'] : $r['studentname'];
+                                    $pid = $tab === 'hrms' ? $r['associatenumber'] : $r['student_id'];
+                                    $info = $tab === 'hrms' ? $r['position'] : trim(($r['class'] ? 'Class ' . $r['class'] : '') . ($r['category'] ? ' · ' . $r['category'] : ''), ' ·');
+                                ?>
+                                    <tr data-id="<?= (int)$r['workflow_id'] ?>" data-q="<?= $h(strtolower($name . ' ' . $pid . ' ' . $field . ' ' . $label($field))) ?>">
+                                        <?php if ($view === 'waiting' && $isAdmin): ?><td><input type="checkbox" class="form-check-input pick" value="<?= (int)$r['workflow_id'] ?>" aria-label="Select"></td><?php endif; ?>
+                                        <td><div class="ui-who"><span class="ui-av"><?= $h(mb_strtoupper(mb_substr(trim((string)$name), 0, 1))) ?><?php if ($tab === 'hrms' && !empty($r['cur_photo']) && preg_match('~^https?://~', $r['cur_photo'])): ?><img src="<?= $h($r['cur_photo']) ?>" alt="" loading="lazy" onerror="this.remove()"><?php endif; ?></span>
+                                            <div><b><?= $h($name) ?></b><div class="ui-sub"><?= $h($pid) ?><?= $info ? ' · ' . $h($info) : '' ?></div></div></div></td>
+                                        <td><b><?= $h($label($field)) ?></b><div class="ui-sub">#<?= (int)$r['workflow_id'] ?></div></td>
+                                        <td><?= $show($field, $r['current_value'] ?? null, 'ui-old') ?></td>
+                                        <td><?= $show($field, $r['submitted_value'], 'ui-new') ?></td>
+                                        <?php if ($view === 'waiting'): ?>
+                                            <td class="ui-sub" style="white-space:nowrap"><?= $h($ago($r['submission_timestamp'])) ?><br><?= $h(date('d M Y, h:i A', strtotime($r['submission_timestamp']))) ?><?= $tab === 'student' && $r['submitter_name'] ? '<br>by ' . $h($r['submitter_name']) : '' ?></td>
+                                        <?php else: ?>
+                                            <td><span class="rm-pill <?= $r['reviewer_status'] === 'Approved' ? 'ok' : 'bad' ?>"><?= $h($r['reviewer_status']) ?></span>
+                                                <div class="ui-sub"><?= $h($r['reviewer_name'] ?: $r['reviewer_id']) ?><?= $r['reviewed_on'] ? ' · ' . $h(date('d M Y', strtotime($r['reviewed_on']))) : '' ?></div>
+                                                <?= $r['remarks'] ? '<div class="ui-sub">“' . $h(mb_strimwidth((string)$r['remarks'], 0, 70, '…')) . '”</div>' : '' ?></td>
+                                        <?php endif; ?>
+                                        <?php if ($view === 'waiting' && $isAdmin): ?>
+                                            <td class="text-end" style="white-space:nowrap">
+                                                <button type="button" class="btn btn-sm btn-light text-success js-one" data-a="Approved" title="Approve"><i class="bi bi-check-lg"></i></button>
+                                                <button type="button" class="btn btn-sm btn-light text-danger js-one" data-a="Rejected" title="Reject"><i class="bi bi-x-lg"></i></button>
+                                            </td>
+                                        <?php endif; ?>
+                                    </tr>
+                                <?php endforeach; ?>
+                            </tbody>
+                        </table>
+                    </div>
+                    <div class="rm-empty py-4" id="noHit" hidden>Nothing matches your search.</div>
+                    <?php if (!$isAdmin && $view === 'waiting'): ?><div class="ui-sub p-3 border-top">Only Admin can approve or reject these requests.</div><?php endif; ?>
+                <?php endif; ?>
+
+                <?php if ($view === 'waiting' && $isAdmin): ?>
+                    <div class="ui-sel" id="selBar"><b id="selN">0 selected</b><span class="ms-auto"></span>
+                        <button type="button" class="btn btn-sm btn-success js-bulk" data-a="Approved"><i class="bi bi-check-lg"></i> Approve</button>
+                        <button type="button" class="btn btn-sm btn-danger js-bulk" data-a="Rejected"><i class="bi bi-x-lg"></i> Reject</button>
+                        <button type="button" class="btn btn-sm btn-light" id="selClear">Clear</button></div>
+                <?php endif; ?>
             </div>
         </section>
     </main>
 
-    <!-- Bulk Review Modal for HRMS -->
-    <div class="modal fade" id="bulkReviewModalHrms" tabindex="-1" aria-labelledby="bulkReviewModalHrmsLabel" aria-hidden="true">
-        <div class="modal-dialog">
-            <div class="modal-content">
-                <div class="modal-header">
-                    <h5 class="modal-title" id="bulkReviewModalHrmsLabel">Bulk Review - HRMS</h5>
-                    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
-                </div>
-                <form id="bulk-review-form-hrms" method="POST" action="#">
-                    <input type="hidden" name="bulk_action_type" value="hrms">
+    <?php if ($isAdmin): ?>
+        <div class="modal fade" id="rvModal" tabindex="-1">
+            <div class="modal-dialog modal-dialog-centered">
+                <form method="post" class="modal-content" id="rvForm">
+                    <input type="hidden" name="bulk_action_type" value="<?= $tab ?>">
+                    <input type="hidden" name="selected_ids" id="rvIds">
+                    <input type="hidden" name="bulk_action" id="rvAction">
+                    <div class="modal-header"><h5 class="modal-title" id="rvTitle">Review</h5><button type="button" class="btn-close" data-bs-dismiss="modal"></button></div>
                     <div class="modal-body">
-                        <input type="hidden" name="selected_ids" id="selected-ids-hrms">
-                        <div class="mb-3">
-                            <label for="bulk-action-hrms" class="form-label">Action</label>
-                            <select name="bulk_action" id="bulk-action-hrms" class="form-select" required>
-                                <option value="">Select Action</option>
-                                <option value="Approved">Approve</option>
-                                <option value="Rejected">Reject</option>
-                            </select>
-                        </div>
-                        <div class="mb-3">
-                            <label for="bulk-remarks-hrms" class="form-label">Remarks</label>
-                            <textarea name="bulk_remarks" id="bulk-remarks-hrms" class="form-control" placeholder="Enter remarks..." required></textarea>
-                        </div>
+                        <div class="ui-sub mb-2" id="rvInfo"></div>
+                        <label class="form-label small fw-semibold" for="rvRemarks">Remarks *</label>
+                        <textarea class="form-control" name="bulk_remarks" id="rvRemarks" rows="3" required maxlength="500"></textarea>
+                        <div class="d-flex gap-1 flex-wrap mt-2" id="rvQuick"></div>
+                        <?php if ($tab === 'hrms'): ?><div class="ui-sub mt-2"><i class="bi bi-envelope"></i> Each associate gets one email with their decisions.</div><?php endif; ?>
                     </div>
-                    <div class="modal-footer">
-                        <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Close</button>
-                        <button type="submit" class="btn btn-primary">Submit</button>
-                    </div>
+                    <div class="modal-footer"><button type="button" class="btn btn-light" data-bs-dismiss="modal">Cancel</button><button class="btn btn-primary" id="rvGo">Save</button></div>
                 </form>
             </div>
         </div>
-    </div>
-
-    <!-- Bulk Review Modal for Student -->
-    <div class="modal fade" id="bulkReviewModalStudent" tabindex="-1" aria-labelledby="bulkReviewModalStudentLabel" aria-hidden="true">
-        <div class="modal-dialog">
-            <div class="modal-content">
-                <div class="modal-header">
-                    <h5 class="modal-title" id="bulkReviewModalStudentLabel">Bulk Review - Student</h5>
-                    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
-                </div>
-                <form id="bulk-review-form-student" method="POST" action="#">
-                    <input type="hidden" name="bulk_action_type" value="student">
-                    <div class="modal-body">
-                        <input type="hidden" name="selected_ids" id="selected-ids-student">
-                        <div class="mb-3">
-                            <label for="bulk-action-student" class="form-label">Action</label>
-                            <select name="bulk_action" id="bulk-action-student" class="form-select" required>
-                                <option value="">Select Action</option>
-                                <option value="Approved">Approve</option>
-                                <option value="Rejected">Reject</option>
-                            </select>
-                        </div>
-                        <div class="mb-3">
-                            <label for="bulk-remarks-student" class="form-label">Remarks</label>
-                            <textarea name="bulk_remarks" id="bulk-remarks-student" class="form-control" placeholder="Enter remarks..." required></textarea>
-                        </div>
-                    </div>
-                    <div class="modal-footer">
-                        <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Close</button>
-                        <button type="submit" class="btn btn-primary">Submit</button>
-                    </div>
-                </form>
-            </div>
-        </div>
-    </div>
+    <?php endif; ?>
 
     <a href="#" class="back-to-top d-flex align-items-center justify-content-center"><i class="bi bi-arrow-up-short"></i></a>
-
-    <!-- Vendor JS Files -->
-    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.2.3/dist/js/bootstrap.bundle.min.js" integrity="sha384-kenU1KFdBIe4zVF0s0G1M5b4hcpxyD9F7jL+jjXkk+Q2h455rYXK/7HAuoJl+0I4" crossorigin="anonymous"></script>
-    <!-- Template Main JS File -->
+    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.2.3/dist/js/bootstrap.bundle.min.js"></script>
     <script src="../assets_new/js/main.js"></script>
-
-
     <script>
-        $(document).ready(function() {
-            // Initialize DataTables
-            $('#worklist-table-hrms').DataTable({
-                "order": [],
-                "columnDefs": [{
-                    "orderable": false,
-                    "targets": 0
-                }]
-            });
+        (function () {
+            const rows = [...document.querySelectorAll('#tbl tbody tr')], q = document.getElementById('q'), shown = document.getElementById('shown');
+            const apply = () => {
+                const t = q.value.trim().toLowerCase(); let n = 0;
+                rows.forEach(r => { r.hidden = !!t && !r.dataset.q.includes(t); n += !r.hidden; });
+                shown.textContent = rows.length ? (t ? `${n} of ${rows.length}` : `${rows.length} shown`) : '';
+                const nh = document.getElementById('noHit'); if (nh) nh.hidden = !rows.length || n > 0;
+            };
+            q.addEventListener('input', apply); apply();
 
-            $('#worklist-table-student').DataTable({
-                "order": [],
-                "columnDefs": [{
-                    "orderable": false,
-                    "targets": 0
-                }]
-            });
-
-            // Make rows clickable for HRMS table
-            $('#worklist-table-hrms tbody').on('click', 'tr', function(e) {
-                if (e.target.tagName !== 'INPUT' && e.target.tagName !== 'A' && e.target.tagName !== 'I') {
-                    const checkbox = $(this).find('td:first-child .form-check-input');
-                    if (checkbox.length && !checkbox.prop('disabled')) {
-                        checkbox.prop('checked', !checkbox.prop('checked'));
-                        updateHrmsBulkReviewButton();
-                    }
-                }
-            });
-
-            // Make rows clickable for Student table
-            $('#worklist-table-student tbody').on('click', 'tr', function(e) {
-                if (e.target.tagName !== 'INPUT' && e.target.tagName !== 'A' && e.target.tagName !== 'I') {
-                    const checkbox = $(this).find('td:first-child .form-check-input');
-                    if (checkbox.length) {
-                        checkbox.prop('checked', !checkbox.prop('checked'));
-                        updateStudentBulkReviewButton();
-                    }
-                }
-            });
-
-            // Update HRMS bulk review button
-            function updateHrmsBulkReviewButton() {
-                const selectedCount = $('#worklist-table-hrms tbody .hrms-checkbox:checked').length;
-                const bulkReviewButton = $('#bulk-review-button-hrms');
-                bulkReviewButton.text(`Bulk Review (${selectedCount})`);
-                bulkReviewButton.prop('disabled', selectedCount === 0);
-            }
-
-            // Update Student bulk review button
-            function updateStudentBulkReviewButton() {
-                const selectedCount = $('#worklist-table-student tbody .student-checkbox:checked').length;
-                const bulkReviewButton = $('#bulk-review-button-student');
-                bulkReviewButton.text(`Bulk Review (${selectedCount})`);
-                bulkReviewButton.prop('disabled', selectedCount === 0);
-            }
-
-            // Initialize HRMS bulk review modal
-            $('#bulk-review-button-hrms').click(function() {
-                const selectedIds = [];
-                $('#worklist-table-hrms tbody .hrms-checkbox:checked').each(function() {
-                    selectedIds.push($(this).val());
-                });
-
-                if (selectedIds.length > 0) {
-                    $('#selected-ids-hrms').val(selectedIds.join(','));
-                    const bulkReviewModal = new bootstrap.Modal(document.getElementById('bulkReviewModalHrms'));
-                    bulkReviewModal.show();
-                } else {
-                    alert('Please select at least one request to proceed.');
-                }
-            });
-
-            // Initialize Student bulk review modal
-            $('#bulk-review-button-student').click(function() {
-                const selectedIds = [];
-                $('#worklist-table-student tbody .student-checkbox:checked').each(function() {
-                    selectedIds.push($(this).val());
-                });
-
-                if (selectedIds.length > 0) {
-                    $('#selected-ids-student').val(selectedIds.join(','));
-                    const bulkReviewModal = new bootstrap.Modal(document.getElementById('bulkReviewModalStudent'));
-                    bulkReviewModal.show();
-                } else {
-                    alert('Please select at least one request to proceed.');
-                }
-            });
-
-            // Checkbox change handlers
-            $('#worklist-table-hrms tbody .hrms-checkbox').change(function() {
-                updateHrmsBulkReviewButton();
-            });
-
-            $('#worklist-table-student tbody .student-checkbox').change(function() {
-                updateStudentBulkReviewButton();
-            });
-
-            // Initialize button states
-            updateHrmsBulkReviewButton();
-            updateStudentBulkReviewButton();
-
-            // Handle tab changes to update URLs
-            $('#worklistTabs button').on('shown.bs.tab', function(e) {
-                const target = $(e.target).attr('id');
-                const tabName = target.replace('-tab', '');
-                const url = new URL(window.location);
-                url.searchParams.set('tab', tabName);
-                window.history.replaceState({}, '', url);
-            });
-        });
+            const modalEl = document.getElementById('rvModal');
+            if (!modalEl) return;
+            const modal = new bootstrap.Modal(modalEl), bar = document.getElementById('selBar');
+            const picks = () => [...document.querySelectorAll('.pick:checked')].filter(c => !c.closest('tr').hidden);
+            const sync = () => { const n = picks().length; bar.classList.toggle('show', n > 0); document.getElementById('selN').textContent = n + ' selected'; };
+            document.querySelectorAll('.pick').forEach(c => c.addEventListener('change', sync));
+            const all = document.getElementById('all');
+            all && all.addEventListener('change', () => { rows.forEach(r => { if (!r.hidden) r.querySelector('.pick').checked = all.checked; }); sync(); });
+            document.getElementById('selClear').onclick = () => { document.querySelectorAll('.pick').forEach(c => c.checked = false); if (all) all.checked = false; sync(); };
+            const QUICK = { Approved: ['Verified', 'Approved as requested', 'Document checked'], Rejected: ['Document not clear', 'Details do not match the records', 'Please submit again with proof'] };
+            const open = (ids, a) => {
+                document.getElementById('rvIds').value = ids.join(',');
+                document.getElementById('rvAction').value = a;
+                document.getElementById('rvTitle').textContent = (a === 'Approved' ? 'Approve ' : 'Reject ') + ids.length + ' request' + (ids.length === 1 ? '' : 's');
+                document.getElementById('rvInfo').textContent = a === 'Approved' ? 'The new values will be saved to the profile.' : 'The profile stays as it is.';
+                const go = document.getElementById('rvGo'); go.className = 'btn ' + (a === 'Approved' ? 'btn-success' : 'btn-danger'); go.textContent = a === 'Approved' ? 'Approve' : 'Reject';
+                const rm = document.getElementById('rvRemarks'); rm.value = '';
+                document.getElementById('rvQuick').innerHTML = QUICK[a].map(t => `<button type="button" class="btn btn-sm btn-light">${t}</button>`).join('');
+                document.querySelectorAll('#rvQuick button').forEach(b => b.onclick = () => { rm.value = b.textContent; rm.focus(); });
+                modal.show(); setTimeout(() => rm.focus(), 300);
+            };
+            document.querySelectorAll('.js-one').forEach(b => b.onclick = () => open([b.closest('tr').dataset.id], b.dataset.a));
+            document.querySelectorAll('.js-bulk').forEach(b => b.onclick = () => { const ids = picks().map(c => c.value); if (ids.length) open(ids, b.dataset.a); });
+            document.getElementById('rvForm').addEventListener('submit', () => { const g = document.getElementById('rvGo'); g.disabled = true; g.innerHTML = '<span class="spinner-border spinner-border-sm"></span> Saving…'; });
+        })();
     </script>
-    <?php if (isset($_SESSION['bulk_action_status']) && $_SESSION['bulk_action_status']['tab'] === $active_tab): ?>
-        <script>
-            $(document).ready(function() {
-                alert('<?php echo addslashes($_SESSION['bulk_action_status']['message']); ?>');
-                <?php unset($_SESSION['bulk_action_status']); ?>
-            });
-        </script>
-    <?php endif; ?>
 </body>
 
 </html>

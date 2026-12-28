@@ -1,6 +1,7 @@
 <?php
 require_once __DIR__ . "/../../bootstrap.php";
 include("../../util/login_util.php");
+include("../../util/ui_util.php");
 
 if (!isLoggedIn("aid")) {
     $_SESSION["login_redirect"] = $_SERVER["PHP_SELF"];
@@ -156,6 +157,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
     <!-- Template Main CSS File -->
     <link href="../assets_new/css/style.css?v=1.1.0" rel="stylesheet">
+    <link href="../assets_new/css/rssi-modern.css?v=1.0.0" rel="stylesheet">
+    <?= ui_css() ?>
 
     <!-- Include jQuery -->
     <script src="https://code.jquery.com/jquery-3.7.1.min.js"></script>
@@ -207,7 +210,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     </style>
 </head>
 
-<body>
+<body class="rm">
     <?php include 'includes/header.php'; ?>
     <?php include 'inactive_session_expire_check.php'; ?>
 
@@ -218,6 +221,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         </div>
 
         <section class="section dashboard">
+            <?= ui_nav('schedule', 'shift_planner.php') ?>
             <div class="row">
                 <div class="col-12">
                     <div class="card">
@@ -654,6 +658,37 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         });
     </script>
 
+    <style>
+        .day-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
+        .day-chips button { border: 1px solid var(--rm-line); background: #fff; border-radius: 999px; padding: 4px 11px; font-size: .82rem; font-weight: 600; color: #3c4b6b; }
+        .day-chips button.on { background: var(--rm-brand); border-color: var(--rm-brand); color: #fff; }
+        .day-chips .q { border-style: dashed; color: var(--rm-sub); font-weight: 500; }
+    </style>
+    <script>
+        // Day chips: tap the days instead of picking them from the list (the list stays in step)
+        (function () {
+            const QUICK = [['Mon–Fri', [1, 2, 3, 4, 5]], ['Mon–Sat', [1, 2, 3, 4, 5, 6]], ['Clear', []]];
+            function build(sel) {
+                if (sel.dataset.chips) return; sel.dataset.chips = '1';
+                const box = document.createElement('div'); box.className = 'day-chips';
+                const opts = [...sel.options].filter(o => o.value !== '');
+                const sync = () => box.querySelectorAll('button[data-v]').forEach(b => b.classList.toggle('on', opts.find(o => o.value === b.dataset.v).selected));
+                opts.forEach(o => { const b = document.createElement('button'); b.type = 'button'; b.dataset.v = o.value; b.textContent = o.text.slice(0, 3);
+                    b.onclick = () => { o.selected = !o.selected; window.jQuery ? jQuery(sel).trigger('change') : sel.dispatchEvent(new Event('change')); sync(); }; box.appendChild(b); });
+                QUICK.forEach(([t, idx]) => { const b = document.createElement('button'); b.type = 'button'; b.className = 'q'; b.textContent = t;
+                    b.onclick = () => { opts.forEach((o, i) => o.selected = idx.includes(dayIndex(o, i))); window.jQuery ? jQuery(sel).trigger('change') : null; sync(); }; box.appendChild(b); });
+                sel.parentNode.insertBefore(box, sel);
+                (window.jQuery ? jQuery(sel).on('change', sync) : sel.addEventListener('change', sync)); sync();
+            }
+            // which weekday an option is (1 = Monday … 7 = Sunday), from its value or text
+            function dayIndex(o, i) {
+                const n = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'].findIndex(d => (o.value + ' ' + o.text).toLowerCase().includes(d.slice(0, 3)));
+                return n >= 0 ? n + 1 : i + 1;
+            }
+            const scan = () => document.querySelectorAll('select.days-select').forEach(build);
+            document.addEventListener('DOMContentLoaded', () => { scan(); new MutationObserver(scan).observe(document.body, { childList: true, subtree: true }); });
+        })();
+    </script>
 </body>
 
-</html>
+</html>

@@ -1,6 +1,7 @@
 <?php
 require_once __DIR__ . "/../../bootstrap.php";
 include("../../util/login_util.php");
+include("../../util/ui_util.php");
 
 if (!isLoggedIn("aid")) {
     $_SESSION["login_redirect"] = $_SERVER["PHP_SELF"];
@@ -325,6 +326,8 @@ $total_records = pg_fetch_result($count_result, 0, 0);
 
     <!-- Template Main CSS File -->
     <link href="../assets_new/css/style.css?v=1.1.0" rel="stylesheet">
+    <link href="../assets_new/css/rssi-modern.css?v=1.0.0" rel="stylesheet">
+    <?= ui_css() ?>
 
     <!-- Add daterangepicker CSS -->
     <link rel="stylesheet" type="text/css" href="https://cdn.jsdelivr.net/npm/daterangepicker/daterangepicker.css" />
@@ -583,10 +586,21 @@ $total_records = pg_fetch_result($count_result, 0, 0);
             background-color: #f0f2f5;
             color: #1a1a1a;
         }
+        /* redesign */
+        .rm .filter-section { background: #f6f8fb; border: 1px solid var(--rm-line); border-radius: 12px; }
+        .rm .filter-title { font-weight: 700; color: #334155; }
+        .rm .form-label { font-size: .78rem; font-weight: 600; color: var(--rm-sub); }
+        .rm #studentsTable thead th { font-size: .7rem; text-transform: uppercase; letter-spacing: .04em; color: var(--rm-sub); background: #fafbfc; white-space: nowrap; }
+        .sv-stages { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 14px; }
+        .sv-stage { border: 1px solid var(--rm-line); background: #fff; border-radius: 12px; padding: 8px 12px; text-align: left; min-width: 130px; }
+        .sv-stage .k { font-size: .7rem; text-transform: uppercase; letter-spacing: .04em; color: var(--rm-sub); font-weight: 600; }
+        .sv-stage .v { font-size: 1.25rem; font-weight: 700; }
+        .sv-stage.on { border-color: var(--rm-brand); box-shadow: 0 0 0 3px var(--rm-brand-soft); }
+        .sv-more { cursor: pointer; user-select: none; }
     </style>
 </head>
 
-<body>
+<body class="rm">
     <?php include 'includes/header.php'; ?>
     <?php include 'inactive_session_expire_check.php'; ?>
 
@@ -597,10 +611,30 @@ $total_records = pg_fetch_result($count_result, 0, 0);
         </div><!-- End Page Title -->
 
         <section class="section">
+            <?= ui_nav('survey', 'survey_view.php') ?>
+            <?php
+            $svCounts = [];
+            $svR = @pg_query($con, "SELECT COALESCE(status, 'null') AS st, COUNT(*) AS n FROM student_data GROUP BY 1");
+            if ($svR) while ($svRow = pg_fetch_assoc($svR)) $svCounts[$svRow['st']] = (int)$svRow['n'];
+            $svGroups = [
+                ['all', 'All students', array_sum($svCounts)],
+                ['null', 'No status yet', $svCounts['null'] ?? 0],
+                ['Follow-up Pending', 'Follow-up pending', $svCounts['Follow-up Pending'] ?? 0],
+                ['Interested - Decision Pending', 'Interested', $svCounts['Interested - Decision Pending'] ?? 0],
+                ['Enrollment Completed', 'Enrolled', $svCounts['Enrollment Completed'] ?? 0],
+                ['Not Interested', 'Not interested', $svCounts['Not Interested'] ?? 0],
+                ['Not Reachable', 'Not reachable', $svCounts['Not Reachable'] ?? 0],
+            ];
+            ?>
+            <div class="sv-stages" id="svStages">
+                <?php foreach ($svGroups as [$val, $label, $n]): ?>
+                    <button type="button" class="sv-stage<?= $val === 'all' ? ' on' : '' ?>" data-v="<?= htmlspecialchars($val) ?>"><div class="k"><?= htmlspecialchars($label) ?></div><div class="v"><?= $n ?></div></button>
+                <?php endforeach; ?>
+            </div>
             <div class="row">
                 <div class="col-12">
-                    <div class="card">
-                        <div class="card-body mt-3">
+                    <div class="ui-card">
+                        <div class="ui-pad">
                             <!-- Success/Error Messages -->
                             <div id="alertContainer"></div>
 
@@ -673,7 +707,8 @@ $total_records = pg_fetch_result($count_result, 0, 0);
                             </div>
 
                             <!-- Remarks Date Range Filter -->
-                            <div class="filter-section">
+                            <div class="sv-more ui-sub mb-2" data-bs-toggle="collapse" data-bs-target="#svRemarksBox"><i class="bi bi-sliders"></i> More filters: when a remark was added</div>
+                            <div class="filter-section collapse" id="svRemarksBox">
                                 <div class="filter-title">Filter by Remarks Date (When action was taken)</div>
                                 <div class="row">
                                     <div class="col-md-3">
@@ -685,7 +720,7 @@ $total_records = pg_fetch_result($count_result, 0, 0);
                                         <input type="date" class="form-control" id="remarks_date_to" name="remarks_date_to">
                                     </div>
                                     <div class="col-md-6 d-flex align-items-end">
-                                        <button type="button" id="applyRemarksFilter" class="btn btn-info me-2">Apply Remarks Filter</button>
+                                        <button type="button" id="applyRemarksFilter" class="btn btn-primary me-2">Apply Remarks Filter</button>
                                         <button type="button" id="clearRemarksFilter" class="btn btn-outline-secondary">Clear</button>
                                     </div>
                                 </div>
@@ -767,6 +802,16 @@ $total_records = pg_fetch_result($count_result, 0, 0);
             </div>
         </section>
     </main>
+    <script>
+        // Stage chips: pick a status and run the filters
+        document.querySelectorAll('#svStages .sv-stage').forEach(b => b.addEventListener('click', () => {
+            document.querySelectorAll('#svStages .sv-stage').forEach(x => x.classList.toggle('on', x === b));
+            const sel = document.getElementById('status');
+            if (sel) { sel.value = b.dataset.v; sel.dispatchEvent(new Event('change', { bubbles: true })); }
+            const tm = document.getElementById('toggleSearchMode'); if (tm && tm.checked) tm.click();
+            const ap = document.getElementById('applyFilters'); if (ap) ap.click();
+        }));
+    </script>
 
     <!-- Update Status Modal -->
     <div class="modal fade" id="updateStatusModal" tabindex="-1" aria-labelledby="updateStatusModalLabel" aria-hidden="true">
@@ -1781,4 +1826,4 @@ $total_records = pg_fetch_result($count_result, 0, 0);
     </script>
 </body>
 
-</html>
+</html>

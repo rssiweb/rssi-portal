@@ -58,7 +58,13 @@ $statusMeta = [
     'no_support' => ['label' => 'No Support', 'class' => 'bg-secondary'],
 ];
 ?>
-
+<?php
+include_once("../../util/ui_util.php");
+require_once __DIR__ . '/config/menu_config.php';
+$apps = $resultArr ?: [];
+$pill = ['active' => 'ok', 'outdated' => 'wait', 'expired' => 'bad', 'no_support' => 'muted'];
+$label = ['active' => 'Active', 'outdated' => 'Outdated', 'expired' => 'Expired', 'no_support' => 'No support'];
+?>
 <!doctype html>
 <html lang="en">
 
@@ -67,252 +73,123 @@ $statusMeta = [
     <script async src="https://www.googletagmanager.com/gtag/js?id=AW-11316670180"></script>
     <script>
         window.dataLayer = window.dataLayer || [];
-
-        function gtag() {
-            dataLayer.push(arguments);
-        }
+        function gtag() { dataLayer.push(arguments); }
         gtag('js', new Date());
-
         gtag('config', 'AW-11316670180');
     </script>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <?php include 'includes/meta.php' ?>
-
-    <!-- Favicons -->
     <link href="../img/favicon.ico" rel="icon">
-    <!-- Vendor CSS Files -->
-    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.2.3/dist/css/bootstrap.min.css" rel="stylesheet" integrity="sha384-rbsA2VBKQhggwzxH7pPCaAqO46MgnOM80zW1RWuH61DGLwZJEdK2Kadq2F9CUG65" crossorigin="anonymous">
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.2.3/dist/css/bootstrap.min.css" rel="stylesheet">
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css">
-
-    <!-- Template Main CSS File -->
     <link href="../assets_new/css/style.css?v=1.1.0" rel="stylesheet">
-
+    <link href="../assets_new/css/rssi-modern.css?v=1.0.0" rel="stylesheet">
     <script src="https://cdn.jsdelivr.net/gh/manucaralmo/GlowCookies@3.0.1/src/glowCookies.min.js"></script>
-    <!-- Glow Cookies v3.0.1 -->
     <script>
-        glowCookies.start('en', {
-            analytics: 'G-S25QWTFJ2S',
-            //facebookPixel: '',
-            policyLink: 'https://www.rssi.in/disclaimer'
-        });
+        glowCookies.start('en', { analytics: 'G-S25QWTFJ2S', policyLink: 'https://www.rssi.in/disclaimer' });
     </script>
+    <?= ui_css() ?>
     <style>
-        @media (min-width:767px) {
-            .left {
-                margin-left: 2%;
-            }
-        }
-
-        .app-icon {
-            width: 44px;
-            height: 44px;
-            flex-shrink: 0;
-            border-radius: 12px;
-            object-fit: cover;
-            background: #f1f3f5;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            font-size: 22px;
-            color: #6c757d;
-        }
-
-        .app-name {
-            font-weight: 600;
-            margin: 0;
-            line-height: 1.2;
-        }
-
-        .app-desc {
-            font-size: 13px;
-            color: #6c757d;
-            margin: 2px 0 0;
-            max-width: 380px;
-        }
+        .as-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 14px; padding: 16px; }
+        .as-app { border: 1px solid var(--rm-line); border-radius: 16px; padding: 16px; display: flex; flex-direction: column; gap: 10px; background: #fff; }
+        .as-top { display: flex; gap: 12px; align-items: flex-start; }
+        .as-ic { width: 56px; height: 56px; border-radius: 14px; background: var(--rm-brand-soft); color: var(--rm-brand); display: flex; align-items: center; justify-content: center; font-size: 1.6rem; flex: none; overflow: hidden; }
+        .as-ic img { width: 100%; height: 100%; object-fit: cover; }
+        .as-name { font-weight: 700; font-size: 1rem; }
+        .as-desc { font-size: .86rem; color: #475569; flex: 1; }
+        .as-meta { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: .78rem; color: var(--rm-sub); }
+        .as-foot { display: flex; gap: 8px; align-items: center; }
+        .as-filters button { border: 1px solid var(--rm-line); background: #fff; border-radius: 999px; padding: 5px 12px; font-size: .84rem; font-weight: 600; color: #3c4b6b; }
+        .as-filters button.on { background: var(--rm-brand-soft); border-color: #b9cbf3; color: var(--rm-brand); }
     </style>
-    <!-- CSS Library Files -->
-    <link rel="stylesheet" href="https://cdn.datatables.net/2.1.4/css/dataTables.bootstrap5.css">
-    <!-- JavaScript Library Files -->
-    <script src="https://code.jquery.com/jquery-3.7.1.min.js"></script>
-    <script src="https://cdn.datatables.net/2.1.4/js/dataTables.js"></script>
-    <script src="https://cdn.datatables.net/2.1.4/js/dataTables.bootstrap5.js"></script>
-
 </head>
 
-<!-- =========================
-     NAVIGATION LINKS     
-============================== -->
-
-<body>
+<body class="rm">
     <?php include 'includes/header.php'; ?>
     <?php include 'inactive_session_expire_check.php'; ?>
 
     <main id="main" class="main">
-
         <div class="pagetitle">
             <h1><?php echo getPageTitle(); ?></h1>
             <?php echo generateDynamicBreadcrumb(); ?>
-        </div><!-- End Page Title -->
+        </div>
 
-        <section class="section dashboard">
-            <div class="row">
-
-                <div class="col-12">
-                    <div class="card">
-
-                        <div class="card-body">
-                            <h5 class="card-title">RSSI App Store <span class="text-muted fs-6">Mobile &amp; desktop applications by RSSI NGO</span></h5>
-
-                            <?php if (!empty($resultArr)) : ?>
-
-                                <!-- Filters (use the search box on the right to search by app name) -->
-                                <div class="row g-2 mb-3">
-                                    <div class="col-md-3 col-6">
-                                        <select id="filterPlatform" class="form-select form-select-sm" aria-label="Filter by platform">
-                                            <option value="">All platforms</option>
-                                            <option value="Mobile">Mobile</option>
-                                            <option value="Desktop">Desktop</option>
-                                        </select>
-                                    </div>
-                                    <div class="col-md-3 col-6">
-                                        <select id="filterStatus" class="form-select form-select-sm" aria-label="Filter by status">
-                                            <option value="">All statuses</option>
-                                            <?php foreach ($statusMeta as $meta) : ?>
-                                                <option value="<?php echo $meta['label']; ?>"><?php echo $meta['label']; ?></option>
-                                            <?php endforeach; ?>
-                                        </select>
-                                    </div>
-                                </div>
-
-                                <div class="table-responsive">
-                                    <table id="appsTable" class="table table-hover align-middle" style="width:100%">
-                                        <thead>
-                                            <tr>
-                                                <th>App</th>
-                                                <th>Platform</th>
-                                                <th>Version</th>
-                                                <th>Published On</th>
-                                                <th>Status</th>
-                                                <th class="text-center">Download</th>
-                                            </tr>
-                                        </thead>
-                                        <tbody>
-                                            <?php foreach ($resultArr as $app) :
-                                                $effective = app_effective_status($app);
-                                                $meta      = $statusMeta[$effective] ?? ['label' => ucfirst($effective), 'class' => 'bg-secondary'];
-                                                $url       = app_safe_url($app['download_url']);
-                                                $isMobile  = ($app['platform'] === 'mobile');
-                                                $canDownload = $url !== '' && in_array($effective, ['active', 'outdated'], true);
-                                                $iconUrl   = app_safe_url($app['icon_url']);
-                                            ?>
-                                                <tr>
-                                                    <td>
-                                                        <div class="d-flex align-items-center gap-3">
-                                                            <?php if ($iconUrl !== '') : ?>
-                                                                <img src="<?php echo htmlspecialchars($iconUrl); ?>" alt="" class="app-icon">
-                                                            <?php else : ?>
-                                                                <span class="app-icon"><i class="bi <?php echo $isMobile ? 'bi-phone' : 'bi-pc-display'; ?>"></i></span>
-                                                            <?php endif; ?>
-                                                            <div>
-                                                                <p class="app-name"><?php echo htmlspecialchars($app['app_name']); ?></p>
-                                                                <?php if (!empty($app['description'])) : ?>
-                                                                    <p class="app-desc"><?php echo htmlspecialchars($app['description']); ?></p>
-                                                                <?php endif; ?>
-                                                            </div>
-                                                        </div>
-                                                    </td>
-                                                    <td>
-                                                        <?php echo $isMobile ? 'Mobile' : 'Desktop'; ?>
-                                                        <?php if (!empty($app['os_support'])) : ?>
-                                                            <div class="small text-muted"><?php echo htmlspecialchars($app['os_support']); ?></div>
-                                                        <?php endif; ?>
-                                                    </td>
-                                                    <td>
-                                                        <?php echo htmlspecialchars($app['version'] ?: '-'); ?>
-                                                        <?php if (!empty($app['file_size'])) : ?>
-                                                            <div class="small text-muted"><?php echo htmlspecialchars($app['file_size']); ?></div>
-                                                        <?php endif; ?>
-                                                    </td>
-                                                    <td data-order="<?php echo htmlspecialchars((string) $app['published_on']); ?>">
-                                                        <?php echo app_date($app['published_on']); ?>
-                                                        <?php if (!empty($app['last_updated'])) : ?>
-                                                            <div class="small text-muted">Updated <?php echo app_date($app['last_updated']); ?></div>
-                                                        <?php endif; ?>
-                                                    </td>
-                                                    <td>
-                                                        <span class="badge <?php echo $meta['class']; ?>"><?php echo $meta['label']; ?></span>
-                                                        <?php if (!empty($app['support_until'])) : ?>
-                                                            <div class="small text-muted">Support till <?php echo app_date($app['support_until']); ?></div>
-                                                        <?php endif; ?>
-                                                    </td>
-                                                    <td class="text-center">
-                                                        <?php if ($canDownload) : ?>
-                                                            <a href="<?php echo htmlspecialchars($url); ?>" target="_blank" rel="noopener noreferrer"
-                                                                class="btn btn-sm <?php echo $effective === 'outdated' ? 'btn-outline-warning' : 'btn-primary'; ?>"
-                                                                <?php echo $effective === 'outdated' ? 'title="This version is outdated"' : ''; ?>>
-                                                                <i class="bi bi-download"></i> Download
-                                                            </a>
-                                                        <?php else : ?>
-                                                            <button type="button" class="btn btn-sm btn-outline-secondary" disabled>
-                                                                <i class="bi bi-slash-circle"></i> Unavailable
-                                                            </button>
-                                                        <?php endif; ?>
-                                                    </td>
-                                                </tr>
-                                            <?php endforeach; ?>
-                                        </tbody>
-                                    </table>
-                                </div>
-
-                            <?php else : ?>
-                                <p class="text-muted mb-0">No apps have been published yet.</p>
-                            <?php endif; ?>
-                        </div>
+        <section class="section">
+            <?= ui_nav('apps', 'app_store.php') ?>
+            <div class="ui-card">
+                <div class="ui-bar">
+                    <div class="as-filters d-flex gap-2" id="pf">
+                        <button type="button" class="on" data-p="">All</button>
+                        <button type="button" data-p="mobile"><i class="bi bi-phone"></i> Mobile</button>
+                        <button type="button" data-p="desktop"><i class="bi bi-laptop"></i> Desktop</button>
                     </div>
+                    <div class="input-group input-group-sm ms-auto" style="max-width:260px"><span class="input-group-text bg-white"><i class="bi bi-search"></i></span><input type="search" id="q" class="form-control" placeholder="Find an app"></div>
                 </div>
+                <?php if (!$apps): ?>
+                    <div class="rm-empty py-5"><i class="bi bi-grid-3x3-gap"></i>No apps are published yet.</div>
+                <?php else: ?>
+                    <div class="as-grid" id="grid">
+                        <?php foreach ($apps as $app): $st = app_effective_status($app); $url = app_safe_url($app['download_url']); $icon = app_safe_url($app['icon_url']); $mob = $app['platform'] === 'mobile'; $usable = in_array($st, ['active', 'outdated'], true); ?>
+                            <div class="as-app" data-p="<?= htmlspecialchars($app['platform']) ?>" data-q="<?= htmlspecialchars(strtolower($app['app_name'] . ' ' . $app['description'] . ' ' . $app['os_support'])) ?>">
+                                <div class="as-top">
+                                    <div class="as-ic"><?php if ($icon): ?><img src="<?= htmlspecialchars($icon) ?>" alt="" loading="lazy" onerror="this.remove()"><?php else: ?><i class="bi <?= $mob ? 'bi-phone' : 'bi-laptop' ?>"></i><?php endif; ?></div>
+                                    <div class="flex-fill"><div class="as-name"><?= htmlspecialchars($app['app_name']) ?></div>
+                                        <div class="ui-sub"><?= $mob ? 'Mobile' : 'Desktop' ?><?= $app['os_support'] ? ' · ' . htmlspecialchars($app['os_support']) : '' ?></div></div>
+                                    <span class="rm-pill <?= $pill[$st] ?? 'muted' ?>"><?= $label[$st] ?? htmlspecialchars($st) ?></span>
+                                </div>
+                                <?php if ($app['description']): ?><div class="as-desc"><?= htmlspecialchars($app['description']) ?></div><?php endif; ?>
+                                <div class="as-meta">
+                                    <?php if ($app['version']): ?><span><i class="bi bi-tag"></i> v<?= htmlspecialchars(ltrim($app['version'], 'vV')) ?></span><?php endif; ?>
+                                    <?php if ($app['file_size']): ?><span><i class="bi bi-hdd"></i> <?= htmlspecialchars($app['file_size']) ?></span><?php endif; ?>
+                                    <span><i class="bi bi-calendar3"></i> <?= $app['last_updated'] ? 'Updated ' . app_date($app['last_updated']) : 'Published ' . app_date($app['published_on']) ?></span>
+                                    <?php if ($app['support_until']): ?><span><i class="bi bi-shield-check"></i> Support till <?= app_date($app['support_until']) ?></span><?php endif; ?>
+                                </div>
+                                <div class="as-foot">
+                                    <?php if ($url && $usable): ?>
+                                        <a class="btn btn-primary btn-sm flex-fill" href="<?= htmlspecialchars($url) ?>" target="_blank" rel="noopener"><i class="bi bi-download"></i> Download</a>
+                                        <?php if ($mob): ?><button type="button" class="btn btn-light btn-sm js-qr" data-url="<?= htmlspecialchars($url) ?>" data-name="<?= htmlspecialchars($app['app_name']) ?>" title="Scan with your phone"><i class="bi bi-qr-code"></i></button><?php endif; ?>
+                                    <?php elseif ($url): ?>
+                                        <button type="button" class="btn btn-light btn-sm flex-fill" disabled><?= $st === 'expired' ? 'Support has ended' : 'Not supported any more' ?></button>
+                                    <?php else: ?>
+                                        <button type="button" class="btn btn-light btn-sm flex-fill" disabled>Download link coming soon</button>
+                                    <?php endif; ?>
+                                </div>
+                            </div>
+                        <?php endforeach; ?>
+                    </div>
+                    <div class="rm-empty py-4" id="noHit" hidden>No app matches.</div>
+                <?php endif; ?>
             </div>
         </section>
+    </main>
 
-    </main><!-- End #main -->
+    <div class="modal fade" id="qrModal" tabindex="-1">
+        <div class="modal-dialog modal-dialog-centered modal-sm"><div class="modal-content text-center">
+            <div class="modal-header"><h6 class="modal-title" id="qrTitle">Scan to download</h6><button type="button" class="btn-close" data-bs-dismiss="modal"></button></div>
+            <div class="modal-body"><div id="qrBox" class="d-flex justify-content-center"></div><div class="ui-sub mt-2">Open the camera on your phone and point it at the code.</div></div>
+        </div></div>
+    </div>
 
     <a href="#" class="back-to-top d-flex align-items-center justify-content-center"><i class="bi bi-arrow-up-short"></i></a>
-
-    <!-- Vendor JS Files -->
-    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.2.3/dist/js/bootstrap.bundle.min.js" integrity="sha384-kenU1KFdBIe4zVF0s0G1M5b4hcpxyD9F7jL+jjXkk+Q2h455rYXK/7HAuoJl+0I4" crossorigin="anonymous"></script>
-
-    <!-- Template Main JS File -->
+    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.2.3/dist/js/bootstrap.bundle.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/qrcodejs@1.0.0/qrcode.min.js"></script>
     <script src="../assets_new/js/main.js"></script>
-
     <script>
-        $(document).ready(function() {
-            <?php if (!empty($resultArr)) : ?>
-                var table = $('#appsTable').DataTable({
-                    order: [
-                        [0, 'asc']
-                    ], // A to Z by app name
-                    pageLength: 10,
-                    columnDefs: [{
-                        targets: 5,
-                        orderable: false,
-                        searchable: false
-                    }],
-                    language: {
-                        search: 'Search app:',
-                        searchPlaceholder: 'Type app name...'
-                    }
-                });
-
-                $('#filterPlatform').on('change', function() {
-                    table.column(1).search(this.value).draw();
-                });
-                $('#filterStatus').on('change', function() {
-                    table.column(4).search(this.value).draw();
-                });
-            <?php endif; ?>
-        });
+        (function () {
+            const cards = [...document.querySelectorAll('.as-app')], q = document.getElementById('q');
+            let plat = '';
+            const apply = () => { const t = q.value.trim().toLowerCase(); let n = 0; cards.forEach(c => { c.hidden = (plat && c.dataset.p !== plat) || (t && !c.dataset.q.includes(t)); n += !c.hidden; }); const nh = document.getElementById('noHit'); if (nh) nh.hidden = n > 0; };
+            q.addEventListener('input', apply);
+            document.querySelectorAll('#pf button').forEach(b => b.onclick = () => { document.querySelectorAll('#pf button').forEach(x => x.classList.toggle('on', x === b)); plat = b.dataset.p; apply(); });
+            document.querySelectorAll('.js-qr').forEach(b => b.onclick = () => {
+                const box = document.getElementById('qrBox'); box.innerHTML = '';
+                document.getElementById('qrTitle').textContent = b.dataset.name;
+                if (window.QRCode) new QRCode(box, { text: b.dataset.url, width: 200, height: 200 }); else box.textContent = b.dataset.url;
+                bootstrap.Modal.getOrCreateInstance('#qrModal').show();
+            });
+        })();
     </script>
-
 </body>
 
 </html>

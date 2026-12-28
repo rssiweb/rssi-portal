@@ -17,8 +17,9 @@ date_default_timezone_set('Asia/Kolkata');
  * Such a concession was used to write off earlier unpaid months in one go (for example ₹2,800 in July for April–June).
  * The standard way is a Non-billable adjustment on the months being waived. This page:
  *   1. lists every month where concessions are more than the fee (preview, nothing changes);
- *   2. for the cases you tick, lowers the large entry by the extra amount and adds Non-billable entries
- *      on the oldest months that were unpaid at that time – the total concession stays the same.
+ *   2. for the cases you tick, moves as much as the earlier unpaid months need (oldest first) into Non-billable entries on those
+ *      months, taken from the entries for that month only (largest first; repeating monthly concessions are not touched);
+ *      only what is left stays in the month – the total concession stays the same.
  * Admin only. Every changed entry is logged in concession_history.
  */
 // Who may use it: Admin, or a role given this page in the Access Panel (an unregistered page stays Admin-only)
@@ -33,6 +34,11 @@ if (($role ?? '') !== 'Admin' && !($registered && class_exists('MenuConfig') && 
 }
 
 $h = fn($v) => htmlspecialchars((string)($v ?? ''), ENT_QUOTES, 'UTF-8');
+// Student status pill (Active / Inactive …; no status on record counts as Active, as elsewhere in the portal)
+$stPill = function ($st) use ($h) {
+    $st = trim((string)$st) === '' ? 'Active' : (string)$st;
+    return ' <span class="rm-pill ' . (strcasecmp($st, 'Active') === 0 ? 'ok' : 'muted') . '" style="font-size:.7rem">' . $h($st) . '</span>';
+};
 $rs = fn($v) => '₹' . number_format((float)$v, 0);
 $mon = fn($ym) => date('M Y', strtotime($ym . '-01'));
 $hasHistory = (function () use ($con) {
@@ -62,15 +68,18 @@ function cc_plan($con, array $st, string $ym): array
     $excess = round($mo['concession'] - $fee, 2);
     if ($excess <= 0.5) return ['ok' => false, 'why' => 'Already fine.', 'excess' => 0];
 
-    // the large entry: active only in this month and at least as big as the extra amount
+    // entries that can move: those for this month only (not repeating ones like a monthly concession), largest first
     $first = $ym . '-01';
     $last = date('Y-m-t', strtotime($first));
-    $lump = null;
+    $cands = [];
     foreach (cc_entries($con, $sid) as $e) {
-        if ($e['ef'] < $first || $e['eu'] > $last || $e['amount'] + 0.01 < $excess) continue;
-        if (!$lump || $e['amount'] > $lump['amount']) $lump = $e;
+        if ($e['ef'] < $first || $e['eu'] > $last || $e['amount'] <= 0.009) continue;
+        $cands[] = $e;
     }
-    if (!$lump) return ['ok' => false, 'why' => 'No single entry for this month only is big enough to move. Please fix it by hand in Concession list.', 'excess' => $excess];
+    usort($cands, fn($a, $b) => [$b['amount'], $a['id']] <=> [$a['amount'], $b['id']]);
+    $pool = array_sum(array_map(fn($e) => (float)$e['amount'], $cands));
+    if (!$cands || $pool + 0.01 < $excess) return ['ok' => false, 'why' => 'The entries for this month only are not big enough to move. Please fix it by hand in Concession list.', 'excess' => $excess];
+    $lump = $cands[0];
 
     // what was unpaid in each earlier month on the 1st of this month (payments matched to the oldest month first)
     $start = fl_carry_start($ym);
@@ -100,26 +109,44 @@ function cc_plan($con, array $st, string $ym): array
             $bal[$m] -= $use; $room[$m] -= $use; $amt -= $use;
         }
     }
-    // waive the oldest unpaid months first; anything left goes on the old dues of the earliest months
-    $left = $excess; $moves = [];
+    // The lump was meant to write off earlier unpaid months, so fill those first – oldest first – with as much of the
+    // entry as they need (not only the part above this month's fee). Only what is left stays in this month.
+    $left = $pool; $moves = [];
     foreach ($bal as $m => $b) {
         if ($left <= 0.001) break;
         $use = min($b, $left);
         if ($use > 0.001) { $moves[$m] = ($moves[$m] ?? 0) + $use; $left -= $use; $room[$m] -= $use; }
     }
+    $moved = $pool - $left;
+    // still more than this month's fee? put the rest on the old dues of the earliest months
     foreach ($room as $m => $r) {
-        if ($left <= 0.001) break;
-        $use = min(max(0, $r), $left);
-        if ($use > 0.001) { $moves[$m] = ($moves[$m] ?? 0) + $use; $left -= $use; }
+        if ($moved + 0.001 >= $excess) break;
+        $use = min(max(0, $r), $excess - $moved);
+        if ($use > 0.001) { $moves[$m] = ($moves[$m] ?? 0) + $use; $moved += $use; }
     }
-    if ($left > 0.5) return ['ok' => false, 'why' => 'Only ' . number_format($excess - $left, 0) . ' of the extra ' . number_format($excess, 0) . ' matches unpaid earlier months. Please fix it by hand in Concession list.', 'excess' => $excess];
+    if ($moved + 0.5 < $excess) return ['ok' => false, 'why' => 'Only ' . number_format($moved, 0) . ' of the extra ' . number_format($excess, 0) . ' matches unpaid earlier months. Please fix it by hand in Concession list.', 'excess' => $excess];
     ksort($moves);
-    return ['ok' => true, 'excess' => $excess, 'fee' => $fee, 'concession' => $mo['concession'], 'lump' => $lump, 'moves' => array_map(fn($v) => round($v, 2), $moves)];
+    $moves = array_map(fn($v) => round($v, 2), $moves);
+    // split the moves between the entries: the largest entry takes the oldest months first
+    $queue = $moves; $parts = [];
+    foreach ($cands as $e) {
+        $cap = (float)$e['amount']; $pm = [];
+        foreach ($queue as $m => $a) {
+            if ($cap <= 0.009) break;
+            $use = round(min($a, $cap), 2);
+            if ($use <= 0.009) continue;
+            $pm[$m] = $use; $cap -= $use; $queue[$m] = round($a - $use, 2);
+            if ($queue[$m] <= 0.009) unset($queue[$m]);
+        }
+        if ($pm) $parts[] = ['lump' => $e, 'move' => round(array_sum($pm), 2), 'moves' => $pm];
+        if (!$queue) break;
+    }
+    return ['ok' => true, 'excess' => $excess, 'move' => round($moved, 2), 'fee' => $fee, 'concession' => $mo['concession'], 'lump' => $lump, 'moves' => $moves, 'parts' => $parts];
 }
 
 // ---------------------------------------------------------------- Cases
 $students = [];
-$r = pg_query($con, "SELECT DISTINCT s.student_id, s.studentname, s.class, s.doa::text AS doa
+$r = pg_query($con, "SELECT DISTINCT s.student_id, s.studentname, s.class, s.doa::text AS doa, s.filterstatus
                      FROM student_concessions c JOIN rssimyprofile_student s ON s.student_id = c.student_id
                      ORDER BY s.studentname");
 while ($r && ($x = pg_fetch_assoc($r))) $students[$x['student_id']] = $x;
@@ -141,7 +168,7 @@ if ($students) {
 // A fix leaves: the large entry (with its old values in concession_history) and new entries whose reason starts
 // "Dues waived (moved from concession #ID of ...)". Undo puts the large entry back as it was and removes those new entries.
 $fixes = [];
-$r = pg_query($con, "SELECT l.id, l.student_id, s.studentname, l.concession_amount::float AS amount, l.concession_category AS cat,
+$r = pg_query($con, "SELECT l.id, l.student_id, s.studentname, s.filterstatus, l.concession_amount::float AS amount, l.concession_category AS cat,
                             TO_CHAR(l.effective_from, 'Mon YYYY') AS mon, l.effective_from::date::text AS ef, l.reason
                      FROM student_concessions l LEFT JOIN rssimyprofile_student s ON s.student_id = l.student_id
                      WHERE l.reason LIKE '%moved to earlier months as non-billable on %' ORDER BY s.studentname, l.id");
@@ -162,13 +189,18 @@ while ($r && ($x = pg_fetch_assoc($r))) {
     $m = pg_query_params($con, "SELECT TO_CHAR(effective_from, 'Mon YYYY') AS mon, concession_amount::float AS amount FROM student_concessions
                                 WHERE student_id = $1 AND reason LIKE $2 ORDER BY effective_from", [$x['student_id'], 'Dues waived (moved from concession #' . $lid . ' of %']);
     while ($m && ($y = pg_fetch_assoc($m))) { $moved[] = $y['mon'] . ' ₹' . number_format($y['amount'], 0); $total += $y['amount']; }
-    $fixes[$lid] = ['student_id' => $x['student_id'], 'studentname' => $x['studentname'], 'before' => $before, 'full' => $full,
+    $fixes[$lid] = ['student_id' => $x['student_id'], 'studentname' => $x['studentname'], 'status' => $x['filterstatus'], 'before' => $before, 'full' => $full,
                     'from_month' => $before ? date('M Y', strtotime($before['effective_from'])) : $x['mon'], 'moved' => implode(', ', $moved), 'total' => $total,
                     'extra' => $total - ($full ? $x['amount'] : 0)];
 }
-if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'undo') {
-    $lid = (int)($_POST['lump_id'] ?? 0);
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && in_array($_POST['action'] ?? '', ['undo', 'undo_selected'], true)) {
+    // one fix, or the ticked fixes in the "Fixed earlier" list (each one in its own transaction)
+    $ids = ($_POST['action'] === 'undo_selected')
+        ? array_values(array_unique(array_filter(array_map('intval', (array)($_POST['lump_ids'] ?? [])))))
+        : [(int)($_POST['lump_id'] ?? 0)];
     $msg = [[], []];
+    if (!$ids) $msg[1][] = 'Tick at least one fix to undo.';
+    foreach ($ids as $lid) {
     if (!isset($fixes[$lid])) {
         $msg[1][] = 'That fix was not found (already undone?).';
     } else {
@@ -206,6 +238,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'undo'
             $msg[1][] = 'Could not undo ' . $fx['studentname'] . ': ' . $e->getMessage() . '. Nothing was changed.';
         }
     }
+    }
     $_SESSION['cc_flash'] = $msg;
     header('Location: concession_cleanup.php');
     exit;
@@ -223,11 +256,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'apply
         if (!$p['ok']) { $fail[] = $st['studentname'] . ' · ' . $mon($ym) . ': ' . $p['why']; continue; }
         pg_query($con, 'BEGIN');
         try {
-            $lump = $p['lump'];
+          foreach ($p['parts'] as $part) {
+            $lump = $part['lump'];
             $old = pg_fetch_assoc(pg_query_params($con, "SELECT * FROM student_concessions WHERE id = $1 FOR UPDATE", [$lump['id']]));
-            $moves = $p['moves'];
-            $note = ' [' . number_format($p['excess'], 0) . ' moved to earlier months as non-billable on ' . date('d M Y') . ']';
-            $newAmt = round($lump['amount'] - $p['excess'], 2);
+            $moves = $part['moves'];
+            $note = ' [' . number_format($part['move'], 0) . ' moved to earlier months as non-billable on ' . date('d M Y') . ']';
+            $newAmt = round($lump['amount'] - $part['move'], 2);
             if ($newAmt <= 0.009) {
                 // the whole entry moves: it becomes the non-billable entry of the first month (kept, so its history stays linked)
                 $m = array_key_first($moves);
@@ -254,8 +288,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'apply
                      $m . '-01', date('Y-m-t', strtotime($m . '-01')), (string)$associatenumber]);
                 if (!$ok) throw new Exception(pg_last_error($con));
             }
+          }
             pg_query($con, 'COMMIT');
-            $done[] = $st['studentname'] . ' · ' . $mon($ym) . ': ' . $rs($p['excess']) . ' moved to ' . implode(', ', array_map(fn($m, $a) => $mon($m) . ' ' . $rs($a), array_keys($p['moves']), $p['moves']));
+            $done[] = $st['studentname'] . ' · ' . $mon($ym) . ': ' . $rs($p['move']) . ' moved to ' . implode(', ', array_map(fn($m, $a) => $mon($m) . ' ' . $rs($a), array_keys($p['moves']), $p['moves']));
         } catch (Throwable $e) {
             pg_query($con, 'ROLLBACK');
             $fail[] = $st['studentname'] . ' · ' . $mon($ym) . ': could not save (' . $e->getMessage() . ')';
@@ -337,15 +372,17 @@ $fixable = count(array_filter($plans, fn($p) => $p['ok']));
                                 <?php foreach ($cases as $key => $c): $p = $plans[$key]; ?>
                                     <tr>
                                         <td><?php if ($p['ok']): ?><input type="checkbox" class="form-check-input cc-pick" name="cases[]" value="<?= $h($key) ?>"><?php endif; ?></td>
-                                        <td><b><?= $h($c['st']['studentname']) ?></b><div class="cc-sub"><?= $h($c['st']['student_id']) ?> · Class <?= $h($c['st']['class']) ?></div></td>
+                                        <td><b><?= $h($c['st']['studentname']) ?></b><?= $stPill($c['st']['filterstatus'] ?? '') ?><div class="cc-sub"><?= $h($c['st']['student_id']) ?> · Class <?= $h($c['st']['class']) ?></div></td>
                                         <td><?= $h($mon($c['ym'])) ?></td>
                                         <td class="text-end"><?= $p['ok'] ? $rs($p['fee']) : '' ?></td>
                                         <td class="text-end"><?= $p['ok'] ? $rs($p['concession']) : '' ?></td>
                                         <td class="text-end"><b><?= $rs($p['excess']) ?></b></td>
                                         <td>
                                             <?php if ($p['ok']): ?>
-                                                <div class="cc-sub mb-1">Entry #<?= (int)$p['lump']['id'] ?> (<?= $h($p['lump']['cat'] ?: 'concession') ?>) <?= $rs($p['lump']['amount']) ?> → <?= $p['lump']['amount'] - $p['excess'] < 0.01 ? 'becomes the first non-billable entry below' : $rs($p['lump']['amount'] - $p['excess']) ?></div>
-                                                <?php foreach ($p['moves'] as $m => $a): ?><span class="cc-move">Non-billable <?= $h($mon($m)) ?> <?= $rs($a) ?></span><?php endforeach; ?>
+                                                <?php foreach ($p['parts'] as $part): ?>
+                                                    <div class="cc-sub mb-1">Entry #<?= (int)$part['lump']['id'] ?> (<?= $h($part['lump']['cat'] ?: 'concession') ?>) <?= $rs($part['lump']['amount']) ?> → <?= $part['lump']['amount'] - $part['move'] < 0.01 ? 'becomes the first non-billable entry below' : $rs($part['lump']['amount'] - $part['move']) . ' stays in ' . $h($mon($c['ym'])) ?></div>
+                                                    <div class="mb-1"><?php foreach ($part['moves'] as $m => $a): ?><span class="cc-move">Non-billable <?= $h($mon($m)) ?> <?= $rs($a) ?></span><?php endforeach; ?></div>
+                                                <?php endforeach; ?>
                                             <?php else: ?>
                                                 <span class="text-danger small"><?= $h($p['why']) ?></span>
                                             <?php endif; ?>
@@ -360,14 +397,20 @@ $fixable = count(array_filter($plans, fn($p) => $p['ok']));
 
             <?php if ($fixes): ?>
                 <div class="cc-card mt-3">
-                    <div class="cc-bar"><div><b>Fixed earlier</b> <span class="cc-sub">· undo puts the large entry back as it was and removes the non-billable entries made from it</span></div></div>
+                    <div class="cc-bar"><div><b>Fixed earlier</b> <span class="cc-sub">· undo puts the large entry back as it was and removes the non-billable entries made from it</span></div>
+                        <form method="post" id="ccUndoBulk" class="d-flex align-items-center gap-3" onsubmit="const n = document.querySelectorAll('.cc-undo-pick:checked').length; if (!n) { alert('Tick the fixes you want to undo.'); return false; } return confirm('Undo ' + n + ' selected fix(es)? Each large entry goes back as it was and the non-billable entries made from it are removed.');">
+                            <input type="hidden" name="action" value="undo_selected">
+                            <label class="form-check mb-0 small"><input class="form-check-input" type="checkbox" id="ccUndoAll"> Select all</label>
+                            <button class="btn btn-sm btn-outline-danger" type="submit" id="ccUndoBtn" disabled><i class="bi bi-arrow-counterclockwise"></i> Undo selected (<span id="ccUndoN">0</span>)</button>
+                        </form></div>
                     <div class="table-responsive">
                         <table class="cc-table">
-                            <thead><tr><th>Student</th><th>Moved from</th><th>Non-billable entries made</th><th class="text-end">Total</th><th></th></tr></thead>
+                            <thead><tr><th style="width:36px"></th><th>Student</th><th>Moved from</th><th>Non-billable entries made</th><th class="text-end">Total</th><th></th></tr></thead>
                             <tbody>
                                 <?php foreach ($fixes as $lid => $fx): ?>
                                     <tr>
-                                        <td><b><?= $h($fx['studentname'] ?: $fx['student_id']) ?></b><div class="cc-sub"><?= $h($fx['student_id']) ?></div></td>
+                                        <td><input type="checkbox" class="form-check-input cc-undo-pick" name="lump_ids[]" value="<?= (int)$lid ?>" form="ccUndoBulk" aria-label="Select this fix"></td>
+                                        <td><b><?= $h($fx['studentname'] ?: $fx['student_id']) ?></b><?= $stPill($fx['status'] ?? '') ?><div class="cc-sub"><?= $h($fx['student_id']) ?></div></td>
                                         <td>Entry #<?= (int)$lid ?> · <?= $h($fx['from_month']) ?></td>
                                         <td class="cc-sub"><?= $h($fx['moved']) ?></td>
                                         <td class="text-end"><?= $rs($fx['total']) ?></td>
@@ -390,6 +433,13 @@ $fixable = count(array_filter($plans, fn($p) => $p['ok']));
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.2.3/dist/js/bootstrap.bundle.min.js" integrity="sha384-kenU1KFdBIe4zVF0s0G1M5b4hcpxyD9F7jL+jjXkk+Q2h455rYXK/7HAuoJl+0I4" crossorigin="anonymous"></script>
     <script src="../assets_new/js/main.js"></script>
     <script>
+        (function () {
+            const picks = [...document.querySelectorAll('.cc-undo-pick')], all = document.getElementById('ccUndoAll'), btn = document.getElementById('ccUndoBtn');
+            if (!all) return;
+            const sync = () => { const n = picks.filter(c => c.checked).length; document.getElementById('ccUndoN').textContent = n; btn.disabled = !n; all.checked = n && n === picks.length; };
+            picks.forEach(c => c.addEventListener('change', sync));
+            all.addEventListener('change', () => { picks.forEach(c => c.checked = all.checked); sync(); });
+        })();
         const all = document.getElementById('ccAll');
         if (all) all.addEventListener('change', () => document.querySelectorAll('.cc-pick').forEach(c => { c.checked = all.checked; }));
     </script>
