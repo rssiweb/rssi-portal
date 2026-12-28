@@ -30,6 +30,57 @@ if (!function_exists('ps_search')) {
         return array_slice(array_values(array_unique($t ?: $all)), 0, 8);
     }
 
+    /**
+     * Pages the Portal Assistant index and the menu do not know (e.g. a page added later): read from the page's own
+     * file – headings, labels, placeholders and buttons. Cached in app/cache/portal_search_pages.json (or the system temp
+     * folder when that is not writable) and read again
+     * only when a file changes. Only real pages (they show the portal header) are read; helpers, APIs, widgets and
+     * test / backup files are left out.
+     */
+    function ps_scan_pages(string $dir, array $known): array
+    {
+        $cacheFile = __DIR__ . '/../cache/portal_search_pages.json';
+        if (!is_writable(dirname($cacheFile)) && !is_writable($cacheFile)) $cacheFile = sys_get_temp_dir() . '/rssi_portal_search_pages.json';   // e.g. app/cache not writable by the web server
+        $cache = is_file($cacheFile) ? (json_decode((string)@file_get_contents($cacheFile), true) ?: []) : [];
+        $out = []; $dirty = false; $seen = [];
+        foreach (glob($dir . '/*.php') ?: [] as $f) {
+            $p = basename($f);
+            if (isset($known[$p]) || preg_match('/^(z|old_|fixed_|test)|_(api|widget|util|core|data)\.php$|^(get|fetch|process|save|load|export|ajax|check|update|delete|submit|search_|print|pdf_|payment-api|logout|index|redirect|mailer|member_data|inactive_session)/i', $p)) continue;
+            $seen[$p] = true;
+            $mt = (int)@filemtime($f);
+            if (isset($cache[$p]) && (int)$cache[$p]['mt'] === $mt) { if ($cache[$p]['e']) $out[$p] = $cache[$p]['e']; continue; }
+            $src = (string)@file_get_contents($f);
+            $e = null;
+            if (strpos($src, 'includes/header.php') !== false) {
+                $html = preg_replace('/<\?(php|=).*?(\?>|$)/s', ' ', $src);                  // keep only the HTML
+                $html = preg_replace('/<(script|style)\b.*?<\/\1>/is', ' ', $html);
+                $txt = function ($re) use ($html) {
+                    preg_match_all($re, $html, $m);
+                    $v = [];
+                    foreach ($m[1] as $x) {
+                        $x = trim(preg_replace('/\s+/', ' ', html_entity_decode(strip_tags($x), ENT_QUOTES, 'UTF-8')));
+                        if ($x !== '' && mb_strlen($x) >= 2 && mb_strlen($x) <= 80 && !ps_junk($x)) $v[$x] = true;
+                    }
+                    return implode(', ', array_slice(array_keys($v), 0, 30));
+                };
+                $title = '';
+                if (preg_match('/<title>([^<]{3,80})<\/title>/i', $html, $m)) $title = trim(preg_replace('/\s*-\s*Phoenix Portal.*$/i', '', $m[1]));
+                if ($title === '' || ps_junk($title)) $title = ucwords(str_replace(['-', '_'], ' ', pathinfo($p, PATHINFO_FILENAME)));
+                $e = ['t' => $title, 's' => '', 'menu' => false,
+                      'h' => $txt('/<h[1-6][^>]*>(.*?)<\/h[1-6]>/is') . ($txt('/class="[^"]*card-title[^"]*"[^>]*>(.*?)<\//is') ? ', ' . $txt('/class="[^"]*card-title[^"]*"[^>]*>(.*?)<\//is') : ''),
+                      'f' => $txt('/<label[^>]*>(.*?)<\/label>/is') . ', ' . $txt('/placeholder="([^"]+)"/i'),
+                      'a' => $txt('/<button[^>]*>(.*?)<\/button>/is') . ', ' . $txt('/<a[^>]*class="[^"]*btn[^"]*"[^>]*>(.*?)<\/a>/is'),
+                      'o' => $txt('/<option[^>]*>(.*?)<\/option>/is'), 'n' => ''];
+                foreach (['h', 'f', 'a'] as $k) $e[$k] = trim($e[$k], ', ');
+            }
+            $cache[$p] = ['mt' => $mt, 'e' => $e]; $dirty = true;
+            if ($e) $out[$p] = $e;
+        }
+        foreach (array_keys($cache) as $p) if (!isset($seen[$p])) { unset($cache[$p]); $dirty = true; }
+        if ($dirty) @file_put_contents($cacheFile, json_encode($cache), LOCK_EX);
+        return $out;
+    }
+
     /** All pages with their searchable text. Fields: weight for ranking, label for the "matched in" tags. */
     function ps_index(): array
     {
@@ -44,6 +95,9 @@ if (!function_exists('ps_search')) {
         }
         if (!class_exists('MenuConfig')) require_once $dir . '/config/menu_config.php';
         $menu = MenuConfig::getAllPages();
+        // pages neither list knows: read from their own files
+        $known = $auto;
+        $auto += ps_scan_pages($dir, $known);
         // the menu page each link group opens from
         $groupHome = [];
         foreach ($menu as $p => $m) if (!empty($m['link_id']) && !empty($m['show_in_menu']) && !isset($groupHome[$m['link_id']])) $groupHome[$m['link_id']] = strtok($p, '?');
@@ -176,7 +230,7 @@ if (!function_exists('ps_search')) {
             }
             if (!$snip) {
                 // description: what is on the page (its headings), else a page message
-                $parts = array_slice(array_values(array_filter(array_map(fn($x) => rtrim(trim($x), ' -–:'), explode(', ', str_replace(' / ', ', ', (string)$e['fields']['h'][0]))),
+                $parts = array_slice(array_values(array_filter(array_unique(array_map(fn($x) => rtrim(trim($x), ' -–:·'), explode(', ', str_replace(' / ', ', ', (string)$e['fields']['h'][0])))),
                     fn($x) => $x !== '' && mb_strlen($x) > 2 && !ps_junk($x))), 0, 7);
                 if ($parts) $snip[] = ps_mark(mb_strimwidth('On this page: ' . implode(', ', $parts), 0, 200, '…'), $toks);
                 elseif (!empty($note)) $snip[] = $note;
