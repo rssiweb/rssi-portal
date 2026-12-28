@@ -11,16 +11,17 @@ if (!isLoggedIn("aid")) {
 validation();
 
 // Get filter values from GET parameters
-$id = isset($_GET['get_aid']) ? $_GET['get_aid'] : 'Active';
+$id = isset($_GET['get_aid']) && in_array($_GET['get_aid'], ['Active', 'Inactive'], true) && $role === 'Admin' ? $_GET['get_aid'] : 'Active';
 
-$selectedTeachers = isset($_GET['teacher_id_viva']) ? $_GET['teacher_id_viva'] : [];
+$selectedTeachers = isset($_GET['teacher_id_viva']) ? array_values(array_filter(array_map('strval', (array)$_GET['teacher_id_viva']), fn($t) => preg_match('/^[A-Za-z0-9_-]{1,30}$/', $t))) : [];
+if ($role !== 'Admin') $selectedTeachers = [];
 ?>
 <?php
 // $month = isset($_GET['get_month']) ? $_GET['get_month'] : date('Y-m');
-$engagementFilter = isset($_GET['engagement']) ? $_GET['engagement'] : '';
+$engagementFilter = isset($_GET['engagement']) && in_array($_GET['engagement'], ['Employee', 'Intern', 'Member', 'Volunteer'], true) ? $_GET['engagement'] : '';
 
 // MODIFIED: Set month to empty if not provided
-$month = isset($_GET['get_month']) ? $_GET['get_month'] : '';
+$month = isset($_GET['get_month']) && preg_match('/^\d{4}-(0[1-9]|1[0-2])$/', $_GET['get_month']) ? $_GET['get_month'] : '';
 
 // Only process data if month is selected
 if (!empty($month)) {
@@ -437,6 +438,37 @@ ORDER BY f.associatenumber;
     $uniqueAssociateNumbers = [];
     $associateNumberCount = 0;
 }
+
+// ---------- Rows for the page and the downloads ----------
+$attendanceData = $attendanceData ?: [];
+$days = function ($list) { if (!$list) return []; $d = array_values(array_unique(array_map(fn($x) => (int)date('j', strtotime($x)), explode(', ', $list)))); sort($d); return $d; };
+$rows = [];
+foreach ($attendanceData as $r) {
+    $half = (int)$r['halfday_count'];
+    $worked = (float)$r['days_worked'] - $half / 2;
+    $leave = (int)$r['leave_count'] + $half / 2;
+    $sched = (int)$r['work_schedule'];
+    $rows[] = [
+        'id' => $r['associatenumber'], 'name' => $r['fullname'], 'position' => $r['position'], 'engagement' => $r['engagement'], 'phone' => $r['phone'],
+        'schedule' => $r['current_schedule'] ?: 'Default', 'sched' => $sched, 'worked' => $worked, 'leave' => $leave,
+        'late' => (int)$r['late_count'], 'grace' => (int)$r['warning_count'], 'exc' => (int)$r['exception_count'],
+        'd_leave' => $days($r['leave_dates']), 'd_half' => $days($r['halfday_dates']), 'd_late' => $days($r['late_dates']),
+        'd_grace' => $days($r['warning_dates']), 'd_exc' => $days($r['exception_dates']), 'd_hol' => $days($r['holiday_dates']),
+        'short' => ($worked + $leave) < $sched, 'off' => ($worked + $leave) != $sched,
+    ];
+}
+$monthLabel = $month ? date('F Y', strtotime($month . '-01')) : '';
+$st = ['people' => count($rows), 'short' => count(array_filter($rows, fn($r) => $r['short'])), 'late' => array_sum(array_column($rows, 'late')),
+    'leave' => array_sum(array_column($rows, 'leave')), 'exc' => array_sum(array_column($rows, 'exc'))];
+$picked = [];
+if ($selectedTeachers) foreach (pg_fetch_all(pg_query_params($con, "SELECT associatenumber, fullname FROM rssimyaccount_members WHERE associatenumber = ANY($1::text[])", ['{' . implode(',', $selectedTeachers) . '}'])) ?: [] as $t) $picked[$t['associatenumber']] = $t['fullname'];
+$waMsg = "You have been marked as a timesheet defaulter in the system due to one or more of the following reasons:\n\n1) Missed punch-in or punch-out.\n2) Leave taken but not applied.\n\n"
+    . "Please check your timesheet and ensure the following:\n- Any missed entry/exit, late entry, or early exit is updated.\n- Any leave taken is applied appropriately.\n\n"
+    . "Failure to make these adjustments may result in system-enforced leave as per the leave policy.";
+$wa = fn($r) => 'https://api.whatsapp.com/send?phone=91' . rawurlencode((string)$r['phone']) . '&text=' . rawurlencode("Dear {$r['name']} ({$r['id']}),\n\n$waMsg\n\n--RSSI\n\n**This is a system generated message.");
+$h = fn($v) => htmlspecialchars((string)($v ?? ''), ENT_QUOTES, 'UTF-8');
+$fmt = fn($n) => rtrim(rtrim(number_format((float)$n, 1, '.', ''), '0'), '.');
+$chips = fn($list, $cls = '') => $list ? '<span class="mt-days ' . $cls . '">' . implode(', ', $list) . '</span>' : '<span class="mt-none">—</span>';
 ?>
 <!doctype html>
 <html lang="en">
@@ -446,112 +478,54 @@ ORDER BY f.associatenumber;
     <script async src="https://www.googletagmanager.com/gtag/js?id=AW-11316670180"></script>
     <script>
         window.dataLayer = window.dataLayer || [];
-
-        function gtag() {
-            dataLayer.push(arguments);
-        }
+        function gtag() { dataLayer.push(arguments); }
         gtag('js', new Date());
-
         gtag('config', 'AW-11316670180');
     </script>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <?php include 'includes/meta.php' ?>
-
-
-
-    <!-- Favicons -->
     <link href="../img/favicon.ico" rel="icon">
-    <!-- Vendor CSS Files -->
-    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.2.3/dist/css/bootstrap.min.css" rel="stylesheet"
-        integrity="sha384-rbsA2VBKQhggwzxH7pPCaAqO46MgnOM80zW1RWuH61DGLwZJEdK2Kadq2F9CUG65" crossorigin="anonymous">
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.2.3/dist/css/bootstrap.min.css" rel="stylesheet">
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css">
-
-    <!-- Template Main CSS File -->
     <link href="../assets_new/css/style.css?v=1.1.0" rel="stylesheet">
-
+    <link href="../assets_new/css/rssi-modern.css?v=1.0.0" rel="stylesheet">
+    <?php if ($role == 'Admin'): ?>
+        <link href="https://cdn.jsdelivr.net/npm/select2@4.0.13/dist/css/select2.min.css" rel="stylesheet" />
+        <link href="https://cdn.jsdelivr.net/npm/select2-bootstrap-5-theme@1.3.0/dist/select2-bootstrap-5-theme.min.css" rel="stylesheet" />
+    <?php endif; ?>
     <script src="https://cdn.jsdelivr.net/gh/manucaralmo/GlowCookies@3.0.1/src/glowCookies.min.js"></script>
-    <!-- Glow Cookies v3.0.1 -->
     <script>
-        glowCookies.start('en', {
-            analytics: 'G-S25QWTFJ2S',
-            //facebookPixel: '',
-            policyLink: 'https://www.rssi.in/disclaimer'
-        });
+        glowCookies.start('en', { analytics: 'G-S25QWTFJ2S', policyLink: 'https://www.rssi.in/disclaimer' });
     </script>
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/jquery/3.7.0/jquery.min.js"></script>
-
-    <!-- Include jQuery UI CSS and JavaScript -->
-    <!-- <link rel="stylesheet" href="https://code.jquery.com/ui/1.12.1/themes/base/jquery-ui.css">
-    <script src="https://code.jquery.com/ui/1.12.1/jquery-ui.js"></script> -->
-
     <style>
-        .blink-text {
-            color: red;
-            animation: blinkAnimation 1s infinite;
-        }
-
-        @keyframes blinkAnimation {
-
-            0%,
-            50% {
-                opacity: 0;
-            }
-
-            100% {
-                opacity: 1;
-            }
-        }
-
-        .status-indicator {
-            width: 10px;
-            height: 10px;
-            border-radius: 50%;
-            display: inline-block;
-            margin-right: 10px;
-            /* Space between the indicator and text */
-        }
-
-        .status-indicator.yellow {
-            background-color: #FFBF00;
-            /* Yellow color */
-        }
-
-        .status-indicator.green {
-            background-color: #28a745;
-            /* Green color */
-        }
-
-        .status-indicator.red {
-            background-color: #dc3545;
-            /* Red color */
-        }
-
-        .send-link {
-            color: #888;
-            /* Light gray color for the text */
-            text-decoration: none;
-            /* Remove underline */
-            font-weight: normal;
-            /* Normal weight for text appearance */
-            cursor: pointer;
-            /* Pointer cursor to indicate clickable */
-            opacity: 0.6;
-            /* Slightly faded for inactive state */
-            transition: opacity 0.3s;
-            /* Smooth transition on hover */
-        }
-
-        .send-link:hover {
-            color: #555;
-            /* Darker gray when hovered */
-            opacity: 1;
-            /* Full opacity on hover */
-        }
+        .mt-card { background: #fff; border: 1px solid var(--rm-line); border-radius: var(--rm-radius); }
+        .mt-bar { display: flex; flex-wrap: wrap; gap: 10px; align-items: end; padding: 14px; border-bottom: 1px solid var(--rm-line); }
+        .mt-bar .form-label { font-size: .74rem; font-weight: 600; color: var(--rm-sub); margin-bottom: 2px; }
+        .mt-tools { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 10px 14px; border-bottom: 1px solid var(--rm-line); }
+        .mt-sub { font-size: .78rem; color: var(--rm-sub); }
+        .mt-wrap { overflow: auto; max-height: calc(100vh - 230px); }
+        table.mt-t { width: 100%; border-collapse: separate; border-spacing: 0; font-size: .84rem; }
+        table.mt-t th { font-size: .68rem; text-transform: uppercase; letter-spacing: .04em; color: var(--rm-sub); font-weight: 600; background: #fafbfc; padding: 7px 10px; border-bottom: 1px solid var(--rm-line); white-space: nowrap; position: sticky; top: 0; z-index: 2; }
+        table.mt-t thead tr.grp th { top: 0; text-align: center; color: #3c4b6b; background: #f1f4f9; border-left: 1px solid #fff; }
+        table.mt-t thead tr.cols th { top: 29px; }
+        table.mt-t td { padding: 9px 10px; border-bottom: 1px solid var(--rm-line); vertical-align: top; background: #fff; }
+        table.mt-t td.num { text-align: center; font-variant-numeric: tabular-nums; }
+        table.mt-t .sticky { position: sticky; left: 0; z-index: 1; box-shadow: 1px 0 0 var(--rm-line); }
+        table.mt-t th.sticky { z-index: 3; }
+        table.mt-t tr.short td { background: #fffbeb; }
+        table.mt-t tr.short td.sticky { background: #fff6da; }
+        .mt-days { display: inline-block; font-size: .78rem; line-height: 1.5; color: #344054; max-width: 180px; }
+        .mt-days.bad { color: #b42318; } .mt-days.warn { color: #b45309; } .mt-days.hol { color: #6d28d9; }
+        .mt-none { color: #c0c6d0; }
+        .mt-flag { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #f59e0b; margin-left: 4px; vertical-align: 1px; }
+        .mt-gap { color: #b45309; font-size: .74rem; }
+        .mt-hint { padding: 40px 20px; text-align: center; color: var(--rm-sub); }
+        .mt-hint i { font-size: 34px; display: block; color: #c4c8ce; margin-bottom: 6px; }
     </style>
 </head>
 
-<body>
+<body class="rm">
     <?php include 'includes/header.php'; ?>
     <?php include 'inactive_session_expire_check.php'; ?>
 
@@ -559,314 +533,246 @@ ORDER BY f.associatenumber;
         <div class="pagetitle">
             <h1><?php echo getPageTitle(); ?></h1>
             <?php echo generateDynamicBreadcrumb(); ?>
-        </div><!-- End Page Title -->
+        </div>
 
-        <section class="section dashboard">
-            <div class="row">
+        <section class="section">
+            <?php if ($month): ?>
+                <div class="rm-stats mb-3">
+                    <div class="rm-stat hl"><i class="bi bi-people"></i><div class="k"><?= $h($monthLabel) ?></div><div class="v"><?= $st['people'] ?></div><div class="n">associate<?= $st['people'] === 1 ? '' : 's' ?> in this timesheet</div></div>
+                    <div class="rm-stat"><i class="bi bi-exclamation-circle"></i><div class="k">Short of schedule</div><div class="v" style="<?= $st['short'] ? 'color:#b45309' : '' ?>"><?= $st['short'] ?></div><div class="n">days worked + leave below scheduled days</div></div>
+                    <div class="rm-stat"><i class="bi bi-clock-history"></i><div class="k">Late entries</div><div class="v"><?= $st['late'] ?></div><div class="n">across everyone</div></div>
+                    <div class="rm-stat"><i class="bi bi-calendar-x"></i><div class="k">Leave taken</div><div class="v"><?= $fmt($st['leave']) ?></div><div class="n"><?= $st['exc'] ?> exception<?= $st['exc'] === 1 ? '' : 's' ?></div></div>
+                </div>
+            <?php endif; ?>
 
-                <!-- Reports -->
-                <div class="col-12">
-                    <div class="card">
+            <div class="mt-card">
+                <form method="get" class="mt-bar">
+                    <div><label class="form-label" for="get_month">Month</label><input type="month" class="form-control form-control-sm" id="get_month" name="get_month" value="<?= $h($month ?: date('Y-m')) ?>" max="<?= date('Y-m') ?>" required></div>
+                    <div><label class="form-label" for="engagement">Engagement</label>
+                        <select class="form-select form-select-sm" id="engagement" name="engagement"><option value="">All</option><?php foreach (['Employee', 'Intern', 'Member', 'Volunteer'] as $e): ?><option <?= $engagementFilter === $e ? 'selected' : '' ?>><?= $e ?></option><?php endforeach; ?></select></div>
+                    <?php if ($role == 'Admin'): ?>
+                        <div><label class="form-label" for="get_aid">Associates</label>
+                            <select class="form-select form-select-sm" id="get_aid" name="get_aid"><option <?= $id === 'Active' ? 'selected' : '' ?>>Active</option><option <?= $id === 'Inactive' ? 'selected' : '' ?>>Inactive</option></select></div>
+                        <div style="min-width:280px;flex:1;max-width:460px"><label class="form-label" for="teacher_id_viva">Only these people <span class="fw-normal">(optional)</span></label>
+                            <select class="form-select form-select-sm" id="teacher_id_viva" name="teacher_id_viva[]" multiple><?php foreach ($picked as $pid => $pn): ?><option value="<?= $h($pid) ?>" selected><?= $h($pn . ' - ' . $pid) ?></option><?php endforeach; ?></select></div>
+                    <?php endif; ?>
+                    <button class="btn btn-primary btn-sm"><i class="bi bi-search"></i> Show</button>
+                </form>
 
-                        <div class="card-body">
-                            <br>
-                            <div class="row">
-                                <div class="col-md-8 mb-3">
-                                    Record count:&nbsp;<?php echo $associateNumberCount ?>
-                                    <!-- <p>To customize the view result, please select a filter value.</p> -->
-                                </div>
-                                <form action="" method="GET" class="row g-2 align-items-center">
-                                    <div class="row">
-                                        <!-- <?php if ($role == 'Admin') { ?>
-                                            <div class="col-12 col-sm-2">
-                                                <div class="form-group">
-                                                    <select name="get_aid" id="get_aid" class="form-select"
-                                                        style="display:inline-block" required>
-                                                        <?php if ($id == null) { ?>
-                                                            <option disabled selected hidden>Select Status</option>
-                                                        <?php
-                                                        } else { ?>
-                                                            <option hidden selected><?php echo $id ?></option>
-                                                        <?php }
-                                                        ?>
-                                                        <option>Active</option>
-                                                        <option>Inactive</option>
-                                                    </select>
-                                                    <small class="form-text text-muted">Select Status</small>
-                                                </div>
-                                            </div>
-
-                                            <div class="col-md-3">
-                                                <select class="form-select" id="teacher_id_viva" name="teacher_id_viva[]"
-                                                    multiple>
-                                                    <option disabled hidden>Select Teacher's ID</option>
-                                                    <?php foreach ($teachers as $teacher) { ?>
-                                                        <option value="<?php echo $teacher['associatenumber']; ?>" <?php echo (isset($_GET['teacher_id_viva']) && in_array($teacher['associatenumber'], $_GET['teacher_id_viva'])) ? 'selected' : ''; ?>>
-                                                            <?php echo $teacher['associatenumber'] . ' - ' . $teacher['fullname']; ?>
-                                                        </option>
-                                                    <?php } ?>
-                                                </select>
-                                                <small class="form-text text-muted">Teacher ID</small>
-                                            </div>
-                                        <?php } ?> -->
-
-                                        <!-- NEW: Engagement Dropdown -->
-                                        <div class="col-md-3 col-lg-2">
-                                            <div class="form-group">
-                                                <select name="engagement" id="engagement" class="form-select">
-                                                    <option value="">All Engagements</option>
-                                                    <option value="Employee" <?php echo (isset($_GET['engagement']) && $_GET['engagement'] == 'Employee') ? 'selected' : ''; ?>>Employee</option>
-                                                    <option value="Intern" <?php echo (isset($_GET['engagement']) && $_GET['engagement'] == 'Intern') ? 'selected' : ''; ?>>Intern</option>
-                                                    <option value="Member" <?php echo (isset($_GET['engagement']) && $_GET['engagement'] == 'Member') ? 'selected' : ''; ?>>Member</option>
-                                                    <option value="Volunteer" <?php echo (isset($_GET['engagement']) && $_GET['engagement'] == 'Volunteer') ? 'selected' : ''; ?>>Volunteer</option>
-                                                    <!-- Add more options based on your actual engagement values -->
-                                                </select>
-                                                <small class="form-text text-muted">Engagement Type</small>
-                                            </div>
-                                        </div>
-
-                                        <div class="col-12 col-sm-2">
-                                            <div class="form-group">
-                                                <input type="month" name="get_month" id="get_month" class="form-control"
-                                                    placeholder="Select Month"
-                                                    value="<?php echo isset($_GET['get_month']) ? htmlspecialchars($_GET['get_month']) : ''; ?>">
-                                                <small class="form-text text-muted">Select Month</small>
-                                            </div>
-                                        </div>
-                                        <!-- <script>
-                                            $(function() {
-                                                $("#get_month").datepicker({
-                                                    dateFormat: "yy-mm", // Format to show in the input
-                                                    changeMonth: true,
-                                                    changeYear: true,
-                                                    showButtonPanel: true,
-                                                    onClose: function(dateText, inst) {
-                                                        var year = $("#ui-datepicker-div .ui-datepicker-year :selected").val();
-                                                        var month = $("#ui-datepicker-div .ui-datepicker-month :selected").val();
-                                                        $(this).val(year + '-' + (parseInt(month) + 1)); // Adjust month by adding 1
-                                                    }
-                                                });
-                                            });
-                                        </script> -->
-
-                                        <div class="col-12 col-sm-2">
-                                            <button type="submit" name="search_by_id" class="btn btn-success"
-                                                style="outline: none;">
-                                                <i class="bi bi-search"></i> Search
-                                            </button>
-                                        </div>
-                                    </div>
-
-                                </form><?php
-                                        // Explode the month into year and month components
-                                        $components = explode("-", $month);
-                                        if (count($components) === 2) {
-                                            $year = $components[0];
-                                            $monthNumber = $components[1];
-
-                                            // Create a DateTime object using the year and month
-                                            $dateTime = new DateTime("$year-$monthNumber-01");
-                                        } else {
-                                            // Handle the case where $month is not in the expected format
-                                            $dateTime = null;
-                                        }
-                                        ?>
-                                <!-- <?php if (!empty($month)): ?>
-                                    <div class="row align-items-center">
-                                        <div class="col-6">
-                                            <?php
-                                            $dateTime = DateTime::createFromFormat('Y-m', $month);
-                                            if ($dateTime !== false):
-                                            ?>
-                                                You are viewing data for
-                                                <span class="blink-text">
-                                                    <?= $dateTime->format('F Y') ?>
-                                                </span>
-                                            <?php else: ?>
-                                                Invalid month format
-                                            <?php endif; ?>
-                                        </div>
-                                    </div>
-                                <?php endif; ?> -->
-                                <br>
-                                <br>
-                                <?php if (!empty($month) && !empty($attendanceData)): ?>
-                                    <div class="timesheet-header" style="text-align: center; margin-bottom: 20px;">
-                                        <h1 style="margin: 0; font-size: 24px; font-weight: bold;">Monthly Timesheet</h1>
-                                        <?php
-                                        // Explode the month into year and month components
-                                        $components = explode("-", $month);
-                                        if (count($components) === 2) {
-                                            $year = $components[0];
-                                            $monthNumber = $components[1];
-                                            $dateTime = DateTime::createFromFormat('Y-m', $month);
-                                            if ($dateTime !== false) {
-                                        ?>
-                                                <p style="margin: 5px 0; font-size: 16px; color: #555;">
-                                                    Month: <strong><?= $dateTime->format('F') ?></strong> | Year: <strong><?= $dateTime->format('Y') ?></strong>
-                                                </p>
-                                                <?php
-                                                $firstDate = $dateTime->format('01-m-Y'); // First date of the month
-                                                // Check if today's month matches the month of the provided $dateTime
-                                                if ($dateTime->format('m-Y') === date('m-Y')) {
-                                                    $lastDate = date('d-m-Y'); // Current date
-                                                } else {
-                                                    // If not in the same month, calculate last date dynamically
-                                                    $lastDate = (clone $dateTime)->modify('last day of this month')->format('d-m-Y'); // Last date of the month
-                                                }
-                                                ?>
-                                                <p style="margin: 5px 0; font-size: 16px; color: #555;">
-                                                    Reporting Period: <strong><?= $firstDate ?></strong> to <strong><?= $lastDate ?></strong>
-                                                </p>
-                                        <?php
-                                            }
-                                        }
-                                        ?>
-                                        <hr style="border: none; border-top: 1px solid #ccc; margin: 15px 0;">
-                                    </div>
-                                    <div class="table-responsive">
-                                        <table class="table table-bordered">
-                                            <thead>
-                                                <tr>
-                                                    <td></td>
-                                                    <td></td>
-                                                    <th colspan="3">Section A</th>
-                                                    <th colspan="3">Section B</th>
-                                                    <th colspan="6">Section C</th>
-                                                    <td></td>
-                                                </tr>
-                                                <tr>
-                                                    <th>Associate Number</th>
-                                                    <th>Full Name</th>
-                                                    <th>Work Schedule</th> <!-- New column -->
-                                                    <th>Scheduled Workdays</th>
-                                                    <th>Days Worked</th>
-                                                    <!-- <th>Leave Taken</th>
-                                                <th>Half day Taken</th> -->
-                                                    <th>Leave Taken</th>
-                                                    <th>Late Count</th>
-                                                    <th>Grace entry (W) Count</th>
-                                                    <th>Exception Count</th>
-                                                    <th>Leave Dates</th>
-                                                    <th>Half day Dates</th>
-                                                    <th>Late Dates</th>
-                                                    <th>Grace entry (W) Dates</th>
-                                                    <th>Exception Dates</th>
-                                                    <th>Holiday</th>
-                                                    <th></th>
-                                                </tr>
-
-                                            </thead>
-                                            <tbody>
-                                                <?php
-                                                // Function to generate the WhatsApp message link
-                                                function getWhatsAppLink($row, $custom_message)
-                                                {
-                                                    // Construct the message
-                                                    $message = "Dear " . $row['fullname'] . " (" . $row['associatenumber'] . "),\n\n"
-                                                        . $custom_message . "\n\n"
-                                                        . "--RSSI\n\n"
-                                                        . "**This is a system generated message.";
-
-                                                    // Encode the message to make it URL-safe
-                                                    $encoded_message = urlencode($message);
-
-                                                    // Generate and return the WhatsApp URL
-                                                    return "https://api.whatsapp.com/send?phone=91" . $row['phone'] . "&text=" . $encoded_message;
-                                                }
-
-                                                // Define the custom message
-                                                $message = "You have been marked as a timesheet defaulter in the system due to one or more of the following reasons:\n\n"
-                                                    . "1) Missed punch-in or punch-out.\n"
-                                                    . "2) Leave taken but not applied.\n\n"
-                                                    . "Please check your timesheet and ensure the following:\n"
-                                                    . "- Any missed entry/exit, late entry, or early exit is updated.\n"
-                                                    . "- Any leave taken is applied appropriately.\n\n"
-                                                    . "Failure to make these adjustments may result in system-enforced leave as per the leave policy.";
-                                                ?>
-                                                <?php foreach ($attendanceData as $row): ?>
-                                                    <tr>
-                                                        <td><?php echo $row['associatenumber'];
-                                                            if ((($row['days_worked'] - $row['halfday_count'] / 2) + ($row['leave_count'] + ($row['halfday_count'] / 2))) < $row['work_schedule']) { // Or any other status you want to check
-                                                                echo '&nbsp;<span class="status-indicator yellow"></span>';
-                                                            }
-                                                            ?>
-                                                        </td>
-                                                        <td><?php echo $row['fullname']; ?></td>
-                                                        <td><?php echo $row['current_schedule'] ?? 'Default'; ?></td> <!-- New column -->
-                                                        <td><?php echo $row['work_schedule'] ?></td>
-                                                        <td><?php echo $row['days_worked'] - $row['halfday_count'] / 2 ?></td>
-                                                        <!-- <td><?php echo $row['leave_count']; ?></td>
-                                                    <td><?php echo $row['halfday_count']; ?></td> -->
-                                                        <td><?php echo $row['leave_count'] + ($row['halfday_count'] / 2); ?></td>
-                                                        <td><?php echo $row['late_count']; ?></td>
-                                                        <td><?php echo $row['warning_count']; ?></td>
-                                                        <td><?php echo $row['exception_count']; ?></td>
-
-                                                        <td><?php echo !empty($row['leave_dates']) ? implode(', ', array_map(function ($date) {
-                                                                return date('d', strtotime($date));
-                                                            }, explode(', ', $row['leave_dates']))) : ''; ?></td>
-                                                        <td><?php echo !empty($row['halfday_dates']) ? implode(', ', array_map(function ($date) {
-                                                                return date('d', strtotime($date));
-                                                            }, explode(', ', $row['halfday_dates']))) : ''; ?></td>
-                                                        <td><?php echo !empty($row['late_dates']) ? implode(', ', array_map(function ($date) {
-                                                                return date('d', strtotime($date));
-                                                            }, explode(', ', $row['late_dates']))) : ''; ?></td>
-
-                                                        <td><?php echo !empty($row['warning_dates']) ? implode(', ', array_map(function ($date) {
-                                                                return date('d', strtotime($date));
-                                                            }, explode(', ', $row['warning_dates']))) : ''; ?></td>
-
-                                                        <td><?php echo !empty($row['exception_dates']) ? implode(', ', array_map(function ($date) {
-                                                                return date('d', strtotime($date));
-                                                            }, explode(', ', $row['exception_dates']))) : ''; ?></td>
-                                                        <td><?php echo !empty($row['holiday_dates']) ? implode(', ', array_map(function ($date) {
-                                                                return date('d', strtotime($date));
-                                                            }, explode(', ', $row['holiday_dates']))) : ''; ?></td>
-                                                        <td>
-                                                            <?php
-                                                            $link = getWhatsAppLink($row, $message);
-                                                            // Set the title text dynamically
-                                                            $title = "Send WhatsApp message to " . $row['fullname'] . " (" . $row['associatenumber'] . ")";
-                                                            // Check if the "Reminder" link should be displayed
-                                                            if ((($row['days_worked'] - $row['halfday_count'] / 2) + ($row['leave_count'] + ($row['halfday_count'] / 2))) != $row['work_schedule']) {
-                                                                echo '<a href="' . $link . '" target="_blank" title="' . htmlspecialchars($title) . '" class="send-link">Send</a>';
-                                                            }
-                                                            ?>
-                                                        </td>
-                                                    </tr>
-                                                <?php endforeach; ?>
-                                            </tbody>
-                                        </table>
-                                    </div>
-                                <?php endif; ?>
-                                <?php if (empty($month)): ?>
-                                    <div class="alert alert-info mt-3">
-                                        <i class="bi bi-info-circle"></i> Please select a month and click Search to view attendance data.
-                                    </div>
-                                <?php elseif (empty($attendanceData)): ?>
-                                    <div class="alert alert-warning mt-3">
-                                        <i class="bi bi-exclamation-triangle"></i> No attendance data found for the selected month.
-                                    </div>
-                                <?php endif; ?>
+                <?php if (!$month): ?>
+                    <div class="mt-hint"><i class="bi bi-calendar3"></i>Choose a month and press <b>Show</b> to see the timesheet.</div>
+                <?php elseif (!$rows): ?>
+                    <div class="mt-hint"><i class="bi bi-inbox"></i>No attendance data for <?= $h($monthLabel) ?> with these filters.</div>
+                <?php else: ?>
+                    <div class="mt-tools">
+                        <div class="input-group input-group-sm" style="max-width:260px"><span class="input-group-text bg-white"><i class="bi bi-search"></i></span><input type="search" class="form-control" id="find" placeholder="Find a name or ID"></div>
+                        <label class="form-check form-check-inline mb-0 mt-sub"><input class="form-check-input" type="checkbox" id="onlyShort"> Only people short of schedule</label>
+                        <span class="mt-sub" id="pickInfo"></span>
+                        <div class="ms-auto d-flex gap-2">
+                            <div class="dropdown">
+                                <button class="btn btn-sm btn-light dropdown-toggle" data-bs-toggle="dropdown"><i class="bi bi-file-earmark-word"></i> Word</button>
+                                <ul class="dropdown-menu dropdown-menu-end">
+                                    <li><button class="dropdown-item js-dl" data-f="docx" data-l="each">One page per associate</button></li>
+                                    <li><button class="dropdown-item js-dl" data-f="docx" data-l="sum">Summary table (all on one sheet)</button></li>
+                                </ul>
+                            </div>
+                            <div class="dropdown">
+                                <button class="btn btn-sm btn-light dropdown-toggle" data-bs-toggle="dropdown"><i class="bi bi-file-earmark-pdf"></i> PDF</button>
+                                <ul class="dropdown-menu dropdown-menu-end">
+                                    <li><button class="dropdown-item js-dl" data-f="pdf" data-l="each">One page per associate</button></li>
+                                    <li><button class="dropdown-item js-dl" data-f="pdf" data-l="sum">Summary table (all on one sheet)</button></li>
+                                </ul>
                             </div>
                         </div>
                     </div>
-                </div>
+                    <div class="mt-wrap">
+                        <table class="mt-t" id="mtTable">
+                            <thead>
+                                <tr class="grp"><th class="sticky" colspan="2"></th><th colspan="3">Section A · Schedule</th><th colspan="4">Section B · Counts</th><th colspan="6">Section C · Dates (day of month)</th><th></th></tr>
+                                <tr class="cols">
+                                    <th class="sticky"><input type="checkbox" class="form-check-input" id="pickAll" title="Select all shown"></th>
+                                    <th>Associate</th><th>Work schedule</th><th>Scheduled days</th><th>Days worked</th>
+                                    <th>Leave</th><th>Late</th><th>Grace (W)</th><th>Exceptions</th>
+                                    <th>Leave</th><th>Half day</th><th>Late</th><th>Grace (W)</th><th>Exception</th><th>Holiday</th><th></th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                <?php foreach ($rows as $i => $r): $gap = $r['sched'] - ($r['worked'] + $r['leave']); ?>
+                                    <tr class="<?= $r['short'] ? 'short' : '' ?>" data-i="<?= $i ?>" data-find="<?= $h(strtolower($r['id'] . ' ' . $r['name'])) ?>">
+                                        <td class="sticky"><input type="checkbox" class="form-check-input pick" value="<?= $i ?>"></td>
+                                        <td style="min-width:190px"><b><?= $h($r['name']) ?></b><?= $r['short'] ? '<span class="mt-flag" title="Short of schedule"></span>' : '' ?><div class="mt-sub"><?= $h($r['id']) ?><?= $r['engagement'] ? ' · ' . $h($r['engagement']) : '' ?></div></td>
+                                        <td class="mt-sub" style="min-width:120px"><?= $h($r['schedule']) ?></td>
+                                        <td class="num"><?= (int)$r['sched'] ?></td>
+                                        <td class="num"><b><?= $fmt($r['worked']) ?></b><?= $r['short'] ? '<div class="mt-gap">' . $fmt($gap) . ' short</div>' : '' ?></td>
+                                        <td class="num"><?= $fmt($r['leave']) ?></td>
+                                        <td class="num"><?= $r['late'] ?: '<span class="mt-none">0</span>' ?></td>
+                                        <td class="num"><?= $r['grace'] ?: '<span class="mt-none">0</span>' ?></td>
+                                        <td class="num"><?= $r['exc'] ?: '<span class="mt-none">0</span>' ?></td>
+                                        <td><?= $chips($r['d_leave']) ?></td>
+                                        <td><?= $chips($r['d_half']) ?></td>
+                                        <td><?= $chips($r['d_late'], 'bad') ?></td>
+                                        <td><?= $chips($r['d_grace'], 'warn') ?></td>
+                                        <td><?= $chips($r['d_exc']) ?></td>
+                                        <td><?= $chips($r['d_hol'], 'hol') ?></td>
+                                        <td><?php if ($r['off'] && $r['phone']): ?><a class="btn btn-sm btn-light" href="<?= $h($wa($r)) ?>" target="_blank" title="Send a WhatsApp reminder to <?= $h($r['name']) ?>"><i class="bi bi-whatsapp text-success"></i></a><?php endif; ?></td>
+                                    </tr>
+                                <?php endforeach; ?>
+                            </tbody>
+                        </table>
+                    </div>
+                    <div class="p-2 px-3 mt-sub d-flex flex-wrap gap-3"><span><span class="mt-flag"></span> short of schedule</span><span>Days worked and leave count a half day as ½.</span><span>Downloads include the people ticked, or everyone shown if no one is ticked.</span></div>
+                <?php endif; ?>
             </div>
         </section>
     </main>
-    <a href="#" class="back-to-top d-flex align-items-center justify-content-center"><i
-            class="bi bi-arrow-up-short"></i></a>
 
-    <!-- Vendor JS Files -->
-    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.2.3/dist/js/bootstrap.bundle.min.js"
-        integrity="sha384-kenU1KFdBIe4zVF0s0G1M5b4hcpxyD9F7jL+jjXkk+Q2h455rYXK/7HAuoJl+0I4"
-        crossorigin="anonymous"></script>
-
-    <!-- Template Main JS File -->
+    <a href="#" class="back-to-top d-flex align-items-center justify-content-center"><i class="bi bi-arrow-up-short"></i></a>
+    <script src="https://code.jquery.com/jquery-3.7.1.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.2.3/dist/js/bootstrap.bundle.min.js"></script>
+    <?php if ($role == 'Admin'): ?><script src="https://cdn.jsdelivr.net/npm/select2@4.0.13/dist/js/select2.min.js"></script><?php endif; ?>
     <script src="../assets_new/js/main.js"></script>
+    <script>
+        (function () {
+            <?php if ($role == 'Admin'): ?>
+            $('#teacher_id_viva').select2({
+                ajax: { url: 'fetch_associates.php', dataType: 'json', delay: 250, data: p => ({ q: p.term }), processResults: d => ({ results: d.results || d }), cache: true },
+                placeholder: 'Everyone', allowClear: true, theme: 'bootstrap-5', width: '100%'
+            });
+            <?php endif; ?>
+            const table = document.getElementById('mtTable');
+            if (!table) return;
+            const ROWS = <?= json_encode($rows) ?>, MONTH = <?= json_encode($monthLabel) ?>, YM = <?= json_encode($month) ?>;
+            const trs = [...table.querySelectorAll('tbody tr')];
+            const filter = () => {
+                const q = document.getElementById('find').value.trim().toLowerCase(), only = document.getElementById('onlyShort').checked;
+                trs.forEach(tr => tr.hidden = (q && !tr.dataset.find.includes(q)) || (only && !tr.classList.contains('short')));
+                pickInfo();
+            };
+            const picked = () => trs.filter(tr => !tr.hidden && tr.querySelector('.pick').checked);
+            const pickInfo = () => { const n = picked().length; document.getElementById('pickInfo').textContent = n ? `${n} selected for download` : ''; };
+            document.getElementById('find').addEventListener('input', filter);
+            document.getElementById('onlyShort').addEventListener('change', filter);
+            document.getElementById('pickAll').addEventListener('change', e => { trs.forEach(tr => { if (!tr.hidden) tr.querySelector('.pick').checked = e.target.checked; }); pickInfo(); });
+            table.addEventListener('change', e => { if (e.target.classList.contains('pick')) pickInfo(); });
+            const chosen = () => { const p = picked(); return (p.length ? p : trs.filter(tr => !tr.hidden)).map(tr => ROWS[+tr.dataset.i]); };
 
+            // ---------- shared document content ----------
+            const n1 = v => String(Math.round(v * 10) / 10);
+            const dl = l => l && l.length ? l.join(', ') : '—';
+            const today = new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' });
+            const SUM_HEAD = ['Associate no.', 'Name', 'Work schedule', 'Scheduled days', 'Days worked', 'Leave', 'Late', 'Grace (W)', 'Exceptions', 'Leave dates', 'Half day dates', 'Late dates', 'Grace (W) dates', 'Exception dates', 'Holidays'];
+            const sumRow = r => [r.id, r.name, r.schedule, String(r.sched), n1(r.worked), n1(r.leave), String(r.late), String(r.grace), String(r.exc), dl(r.d_leave), dl(r.d_half), dl(r.d_late), dl(r.d_grace), dl(r.d_exc), dl(r.d_hol)];
+            const details = r => [['Associate number', r.id], ['Name', r.name], ['Position', r.position || '—'], ['Engagement', r.engagement || '—'], ['Work schedule', r.schedule]];
+            const counts = r => [['Scheduled workdays', String(r.sched)], ['Days worked', n1(r.worked)], ['Leave taken', n1(r.leave)], ['Late entries', String(r.late)], ['Grace entries (W)', String(r.grace)], ['Exceptions', String(r.exc)]];
+            const dates = r => [['Leave', dl(r.d_leave)], ['Half day', dl(r.d_half)], ['Late', dl(r.d_late)], ['Grace entry (W)', dl(r.d_grace)], ['Exception', dl(r.d_exc)], ['Holiday', dl(r.d_hol)]];
+            const gapText = r => r.short ? `Short of schedule by ${n1(r.sched - r.worked - r.leave)} day(s): days worked + leave are below the scheduled workdays.` : '';
+            const fileBase = layout => `Timesheet_${YM}_${layout === 'each' ? 'associates' : 'summary'}`;
+            let logo = null;
+            const getLogo = () => logo ? Promise.resolve(logo) : fetch('../img/logo_bg.png').then(r => r.ok ? r.blob() : null).then(b => !b ? null : new Promise(ok => {
+                const fr = new FileReader(); fr.onload = () => { const img = new Image(); img.onload = () => ok(logo = { url: fr.result, w: img.naturalWidth, h: img.naturalHeight, buf: null, blob: b }); img.onerror = () => ok(null); img.src = fr.result; }; fr.readAsDataURL(b);
+            })).catch(() => null);
+            const loadScript = src => new Promise((ok, no) => { if (document.querySelector(`script[src="${src}"]`)) return ok(); const s = document.createElement('script'); s.src = src; s.onload = ok; s.onerror = no; document.head.appendChild(s); });
+            const save = (blob, name) => { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500); };
+
+            // ---------- PDF ----------
+            async function makePdf(list, layout) {
+                await loadScript('https://cdn.jsdelivr.net/npm/jspdf@2.5.1/dist/jspdf.umd.min.js');
+                await loadScript('https://cdn.jsdelivr.net/npm/jspdf-autotable@3.8.2/dist/jspdf.plugin.autotable.min.js');
+                const lg = await getLogo();
+                const { jsPDF } = window.jspdf;
+                const land = layout === 'sum';
+                const doc = new jsPDF({ orientation: land ? 'landscape' : 'portrait', unit: 'mm', format: 'a4' });
+                const W = doc.internal.pageSize.getWidth(), H = doc.internal.pageSize.getHeight(), M = 14;
+                const head = (title) => {
+                    if (lg) { const h = 14, w = h * lg.w / lg.h; doc.addImage(lg.url, 'PNG', M, 10, w, h); }
+                    doc.setFont('helvetica', 'bold'); doc.setFontSize(14); doc.setTextColor(20, 30, 60); doc.text(title, W - M, 16, { align: 'right' });
+                    doc.setFont('helvetica', 'normal'); doc.setFontSize(9.5); doc.setTextColor(90); doc.text(MONTH, W - M, 21.5, { align: 'right' });
+                    doc.setDrawColor(31, 59, 115); doc.setLineWidth(0.6); doc.line(M, 27, W - M, 27);
+                };
+                const foot = () => { doc.setFontSize(8); doc.setTextColor(130); doc.text(`Generated from the RSSI portal on ${today}`, M, H - 8); };
+                const T = { theme: 'grid', styles: { font: 'helvetica', fontSize: 9, cellPadding: 2, lineColor: [207, 214, 226], lineWidth: 0.2, textColor: [30, 30, 30] }, headStyles: { fillColor: [235, 240, 249], textColor: [20, 30, 60], fontStyle: 'bold' }, margin: { left: M, right: M } };
+                if (layout === 'sum') {
+                    head('Monthly Timesheet – Summary');
+                    doc.autoTable({ ...T, startY: 31, head: [SUM_HEAD], body: list.map(sumRow), styles: { ...T.styles, fontSize: 7.5, cellPadding: 1.6 }, headStyles: { ...T.headStyles, fontSize: 7.5 },
+                        columnStyles: { 0: { cellWidth: 20 }, 1: { cellWidth: 30 }, 3: { halign: 'center' }, 4: { halign: 'center' }, 5: { halign: 'center' }, 6: { halign: 'center' }, 7: { halign: 'center' }, 8: { halign: 'center' } },
+                        didDrawPage: d => { if (d.pageNumber > 1) head('Monthly Timesheet – Summary'); foot(); }, margin: { top: 31, left: M, right: M } });
+                    let y = doc.lastAutoTable.finalY + 14;
+                    if (y > H - 30) { doc.addPage(); head('Monthly Timesheet – Summary'); foot(); y = 50; }
+                    sig(doc, y, W, M, ['Prepared by', 'Verified by (HR / Admin)', 'Approved by']);
+                } else {
+                    list.forEach((r, i) => {
+                        if (i) doc.addPage();
+                        head('Monthly Timesheet');
+                        doc.autoTable({ ...T, startY: 32, body: details(r), columnStyles: { 0: { cellWidth: 50, fontStyle: 'bold', fillColor: [246, 248, 251] } } });
+                        doc.setFont('helvetica', 'bold'); doc.setFontSize(10.5); doc.setTextColor(20, 30, 60); doc.text('Summary', M, doc.lastAutoTable.finalY + 8);
+                        doc.autoTable({ ...T, startY: doc.lastAutoTable.finalY + 10, head: [counts(r).map(c => c[0])], body: [counts(r).map(c => c[1])], styles: { ...T.styles, halign: 'center', fontSize: 10 }, headStyles: { ...T.headStyles, halign: 'center', fontSize: 8.5 } });
+                        let y = doc.lastAutoTable.finalY;
+                        if (r.short) { doc.setFont('helvetica', 'italic'); doc.setFontSize(9); doc.setTextColor(180, 83, 9); doc.text(gapText(r), M, y + 6); y += 4; }
+                        doc.setFont('helvetica', 'bold'); doc.setFontSize(10.5); doc.setTextColor(20, 30, 60); doc.text('Dates (day of the month)', M, y + 9);
+                        doc.autoTable({ ...T, startY: y + 11, head: [['Type', 'Dates']], body: dates(r), columnStyles: { 0: { cellWidth: 50, fontStyle: 'bold' } } });
+                        sig(doc, Math.max(doc.lastAutoTable.finalY + 22, H - 52), W, M, ['Associate', 'Reporting manager', 'HR / Admin']);
+                        foot();
+                    });
+                }
+                save(doc.output('blob'), fileBase(layout) + '.pdf');
+            }
+            function sig(doc, y, W, M, labels) {
+                const w = (W - 2 * M - 20) / labels.length;
+                doc.setDrawColor(120); doc.setLineWidth(0.3); doc.setFont('helvetica', 'normal'); doc.setFontSize(9); doc.setTextColor(60);
+                labels.forEach((l, i) => { const x = M + i * (w + 10); doc.line(x, y, x + w, y); doc.text(l, x, y + 5); doc.text('Date:', x, y + 11); });
+            }
+
+            // ---------- Word (.docx) ----------
+            async function makeDocx(list, layout) {
+                await loadScript('https://cdn.jsdelivr.net/npm/docx@8.5.0/build/index.umd.js');
+                const lg = await getLogo();
+                const D = window.docx;
+                const { Document, Packer, Paragraph, TextRun, Table, TableRow, TableCell, WidthType, AlignmentType, BorderStyle, ImageRun, ShadingType, PageOrientation, PageBreak, Footer } = D;
+                const land = layout === 'sum';
+                const B = { style: BorderStyle.SINGLE, size: 4, color: 'CFD6E2' };
+                const borders = { top: B, bottom: B, left: B, right: B, insideHorizontal: B, insideVertical: B };
+                const txt = (t, o = {}) => new TextRun({ text: String(t ?? ''), font: 'Arial', size: o.size || 19, bold: !!o.bold, color: o.color, italics: !!o.italics });
+                const cell = (t, o = {}) => new TableCell({ children: [new Paragraph({ children: [txt(t, o)], alignment: o.center ? AlignmentType.CENTER : AlignmentType.LEFT })], shading: o.fill ? { type: ShadingType.CLEAR, color: 'auto', fill: o.fill } : undefined,
+                    margins: { top: 60, bottom: 60, left: 100, right: 100 }, width: o.w ? { size: o.w, type: WidthType.PERCENTAGE } : undefined });
+                const table = (rows, o = {}) => new Table({ width: { size: 100, type: WidthType.PERCENTAGE }, borders, rows: rows.map((r, ri) => new TableRow({ tableHeader: o.head && ri === 0, children: r.map((c, ci) => cell(c, { bold: (o.head && ri === 0) || (o.keyCol && ci === 0), fill: (o.head && ri === 0) ? 'EBF0F9' : (o.keyCol && ci === 0 ? 'F6F8FB' : undefined), size: o.size, center: o.center && ci > (o.keyCol ? 0 : -1), w: o.widths ? o.widths[ci] : undefined })) })) });
+                const logoBuf = lg ? await lg.blob.arrayBuffer() : null;
+                const header = title => [
+                    new Table({ width: { size: 100, type: WidthType.PERCENTAGE }, borders: { top: { style: BorderStyle.NONE }, left: { style: BorderStyle.NONE }, right: { style: BorderStyle.NONE }, insideVertical: { style: BorderStyle.NONE }, insideHorizontal: { style: BorderStyle.NONE }, bottom: { style: BorderStyle.SINGLE, size: 12, color: '1F3B73' } },
+                        rows: [new TableRow({ children: [
+                            new TableCell({ children: [new Paragraph({ children: logoBuf ? [new ImageRun({ data: logoBuf, transformation: { width: Math.round(52 * lg.w / lg.h), height: 52 } })] : [txt('RSSI', { bold: true, size: 32 })] })], width: { size: 50, type: WidthType.PERCENTAGE } }),
+                            new TableCell({ children: [new Paragraph({ alignment: AlignmentType.RIGHT, children: [txt(title, { bold: true, size: 28, color: '14203C' })] }), new Paragraph({ alignment: AlignmentType.RIGHT, children: [txt(MONTH, { size: 19, color: '5A5A5A' })] })], width: { size: 50, type: WidthType.PERCENTAGE } })] })] }),
+                    new Paragraph({ text: '' })];
+                const h2 = t => new Paragraph({ spacing: { before: 200, after: 80 }, children: [txt(t, { bold: true, size: 21, color: '14203C' })] });
+                const sigs = labels => new Table({ width: { size: 100, type: WidthType.PERCENTAGE }, borders: { top: { style: BorderStyle.NONE }, bottom: { style: BorderStyle.NONE }, left: { style: BorderStyle.NONE }, right: { style: BorderStyle.NONE }, insideHorizontal: { style: BorderStyle.NONE }, insideVertical: { style: BorderStyle.NONE } },
+                    rows: [new TableRow({ children: labels.map(l => new TableCell({ margins: { left: 120, right: 120 }, children: [new Paragraph({ text: '' }), new Paragraph({ text: '' }), new Paragraph({ border: { top: { style: BorderStyle.SINGLE, size: 6, color: '777777', space: 4 } }, children: [txt(l, { size: 18 })] }), new Paragraph({ children: [txt('Date:', { size: 18, color: '555555' })] })] })) })] });
+                const footer = new Footer({ children: [new Paragraph({ children: [txt(`Generated from the RSSI portal on ${today}`, { size: 15, color: '888888' })] })] });
+                let children = [];
+                if (layout === 'sum') {
+                    children = [...header('Monthly Timesheet – Summary'), table([SUM_HEAD, ...list.map(sumRow)], { head: true, size: 15 }), new Paragraph({ text: '' }), new Paragraph({ text: '' }), sigs(['Prepared by', 'Verified by (HR / Admin)', 'Approved by'])];
+                } else {
+                    list.forEach((r, i) => {
+                        children.push(...header('Monthly Timesheet'), table(details(r), { keyCol: true, widths: [32, 68] }), h2('Summary'),
+                            table([counts(r).map(c => c[0]), counts(r).map(c => c[1])], { head: true, center: true, size: 18 }));
+                        if (r.short) children.push(new Paragraph({ spacing: { before: 100 }, children: [txt(gapText(r), { italics: true, size: 18, color: 'B45309' })] }));
+                        children.push(h2('Dates (day of the month)'), table([['Type', 'Dates'], ...dates(r)], { head: true, keyCol: true, widths: [32, 68] }), new Paragraph({ text: '' }), new Paragraph({ text: '' }), sigs(['Associate', 'Reporting manager', 'HR / Admin']));
+                        if (i < list.length - 1) children.push(new Paragraph({ children: [new PageBreak()] }));
+                    });
+                }
+                const doc = new Document({ creator: 'RSSI portal', title: 'Monthly Timesheet ' + MONTH, sections: [{ properties: { page: { size: land ? { orientation: PageOrientation.LANDSCAPE, width: 11906, height: 16838 } : { width: 11906, height: 16838 }, margin: { top: 800, bottom: 800, left: 850, right: 850 } } }, footers: { default: footer }, children }] });
+                save(await Packer.toBlob(doc), fileBase(layout) + '.docx');
+            }
+
+            document.querySelectorAll('.js-dl').forEach(b => b.addEventListener('click', async () => {
+                const list = chosen();
+                if (!list.length) { alert('No one to include. Clear the search or tick some people.'); return; }
+                const btn = b.closest('.dropdown').querySelector('.dropdown-toggle'), old = btn.innerHTML;
+                btn.disabled = true; btn.innerHTML = '<span class="spinner-border spinner-border-sm"></span> Preparing…';
+                try { await (b.dataset.f === 'pdf' ? makePdf(list, b.dataset.l) : makeDocx(list, b.dataset.l)); }
+                catch (e) { console.error(e); alert('Could not make the file. Please check your internet connection and try again.'); }
+                btn.disabled = false; btn.innerHTML = old;
+            }));
+        })();
+    </script>
 </body>
 
 </html>

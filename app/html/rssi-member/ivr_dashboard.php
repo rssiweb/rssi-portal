@@ -1,4 +1,11 @@
 <?php
+/*
+ * Online Interview (Virtual Response Center) – review the interview videos applicants record.
+ *   One row per application: its latest recording. Waiting = status pending or not yet set.
+ *   Review: watch the video, then approve / reject / keep waiting, with a remark.
+ *   A decision locks the recording. Only the latest recording of an application can be reviewed; when the
+ *   applicant records again, the new one waits for review. Admin can reopen a decision made by mistake (with a reason).
+ */
 require_once __DIR__ . "/../../bootstrap.php";
 include("../../util/login_util.php");
 
@@ -10,120 +17,119 @@ if (!isLoggedIn("aid")) {
 }
 validation();
 
-// Ensure a valid database connection
-if (!$con) {
-    echo "Error: Unable to connect to the database.";
+$h = fn($v) => htmlspecialchars((string)($v ?? ''), ENT_QUOTES, 'UTF-8');
+$driveId = function ($url) {
+    if (preg_match('~/file/d/([A-Za-z0-9_-]+)~', (string)$url, $m)) return $m[1];
+    if (preg_match('~[?&]id=([A-Za-z0-9_-]+)~', (string)$url, $m)) return $m[1];
+    return null;
+};
+$STATUSES = ['pending' => 'Waiting', 'approved' => 'Approved', 'rejected' => 'Rejected'];
+$tone = ['pending' => 'wait', 'approved' => 'ok', 'rejected' => 'bad'];
+$isAdmin = ($role ?? '') === 'Admin';
+// Is this recording the applicant's latest one? Returns [application_number, status] or null.
+$latestOf = function ($id) use ($con) {
+    $r = pg_query_params($con, "SELECT v.application_number, COALESCE(NULLIF(v.status, ''), 'pending') AS st FROM vrc v
+        WHERE v.id = $1 AND v.id = (SELECT x.id FROM vrc x WHERE x.application_number = v.application_number ORDER BY x.timestamp DESC, x.id DESC LIMIT 1)", [$id]);
+    return $r && pg_num_rows($r) ? pg_fetch_row($r) : null;
+};
+$back = function () {
+    $q = array_intersect_key($_GET, array_flip(['tab', 'q', 'from', 'to', 'page']));
+    header('Location: ivr_dashboard.php' . ($q ? '?' . http_build_query($q) : ''));
     exit;
-}
+};
 
-// Handle status update
-if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['action'] === 'update_status') {
-    $id = pg_escape_string($con, $_POST['id']);
-    $status = pg_escape_string($con, $_POST['status']);
-    $remarks = pg_escape_string($con, $_POST['remarks']);
-    $reviewed_by = $associatenumber ?? 'Unknown';
-    $reviewed_on = date('Y-m-d H:i:s');
-
-    if (!empty($id)) {
-        $update_query = "UPDATE vrc SET status = '$status', reviewed_by = '$reviewed_by', reviewed_on = '$reviewed_on', remarks = '$remarks' WHERE id = '$id'";
-        $update_result = pg_query($con, $update_query);
-
-        if (!$update_result) {
-            $error_message = "Error updating status: " . pg_last_error($con);
-        } else {
-            $success_message = "Status updated successfully!";
-        }
-    } else {
-        $error_message = "Error: No ID provided for update.";
+// ---------- Admin: reopen a decision made by mistake ----------
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'reopen') {
+    $id = (int)($_POST['id'] ?? 0);
+    $reason = trim((string)($_POST['reason'] ?? ''));
+    $cur = $latestOf($id);
+    if (!$isAdmin) $_SESSION['ivr_msg'] = ['bad', 'Only Admin can reopen a decision.'];
+    elseif ($reason === '') $_SESSION['ivr_msg'] = ['bad', 'Please give the reason for reopening.'];
+    elseif (!$cur || $cur[1] === 'pending') $_SESSION['ivr_msg'] = ['bad', 'Only the latest recording with a decision can be reopened.'];
+    else {
+        $old = pg_fetch_assoc(pg_query_params($con, "SELECT v.status, v.remarks, v.reviewed_on, COALESCE(m.fullname, v.reviewed_by) AS who FROM vrc v LEFT JOIN rssimyaccount_members m ON m.associatenumber = v.reviewed_by WHERE v.id = $1", [$id]));
+        $me = pg_fetch_result(pg_query_params($con, "SELECT COALESCE(fullname, $1) FROM rssimyaccount_members WHERE associatenumber = $1", [$associatenumber]), 0, 0) ?: $associatenumber;
+        $note = 'Reopened by ' . $me . ' on ' . date('d M Y') . ': ' . $reason . ' | Earlier: ' . ($STATUSES[$old['status']] ?? $old['status']) . ' by ' . $old['who']
+            . ($old['reviewed_on'] ? ' on ' . date('d M Y', strtotime($old['reviewed_on'])) : '') . ($old['remarks'] ? ' – "' . $old['remarks'] . '"' : '');
+        pg_query_params($con, "UPDATE vrc SET status = 'pending', reviewed_by = NULL, reviewed_on = NULL, remarks = $1 WHERE id = $2", [$note, $id]);
+        $_SESSION['ivr_msg'] = ['ok', "Reopened: {$cur[0]} is waiting for review again."];
     }
+    $back();
 }
 
-// Build query with filters
-// Default: Show only pending and new entries (status IS NULL)
-$where_conditions = [];
-
-// Check if user has applied any filters
-$has_filters = isset($_GET['date_range']) || isset($_GET['search_id']) || isset($_GET['status_filter']) || isset($_GET['search_by_id']);
-
-if (!$has_filters) {
-    // No filters applied - show only pending by default
-    $where_conditions[] = "(status = 'pending' OR status IS NULL)";
-} else {
-    // Filters are applied - show all except rejected
-    $where_conditions[] = "1=1"; // This essentially means no status filter in subquery
+// ---------- Save a review ----------
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'update_status') {
+    $id = (int)($_POST['id'] ?? 0);
+    $status = $_POST['status'] ?? '';
+    $remarks = trim((string)($_POST['remarks'] ?? ''));
+    if (!$id || !isset($STATUSES[$status])) {
+        $_SESSION['ivr_msg'] = ['bad', 'Please choose the recording and a status.'];
+    } elseif ($status === 'rejected' && $remarks === '') {
+        $_SESSION['ivr_msg'] = ['bad', 'Please add a remark saying why it is rejected.'];
+    } elseif (!($cur = $latestOf($id))) {
+        $_SESSION['ivr_msg'] = ['bad', 'Only the latest recording of an applicant can be reviewed.'];
+    } elseif ($cur[1] !== 'pending') {
+        $_SESSION['ivr_msg'] = ['bad', "{$cur[0]} is already " . strtolower($STATUSES[$cur[1]] ?? $cur[1]) . '. The decision is locked until the applicant records again.'];
+    } else {
+        // only a recording that is still waiting can be decided – the WHERE keeps two reviewers from deciding twice
+        $r = pg_query_params($con, "UPDATE vrc SET status = $1, reviewed_by = $2, reviewed_on = NOW(), remarks = NULLIF($3, '')
+            WHERE id = $4 AND COALESCE(NULLIF(status, ''), 'pending') = 'pending' RETURNING application_number", [$status, $associatenumber, $remarks, $id]);
+        $app = $r && pg_num_rows($r) ? pg_fetch_result($r, 0, 0) : null;
+        $_SESSION['ivr_msg'] = $app ? ['ok', "Saved: $app is now " . strtolower($STATUSES[$status]) . '.'] : ['bad', 'Someone else decided this recording just now. Nothing was changed.'];
+    }
+    $back();
 }
 
-// Handle date range from the single input field
-if (!empty($_GET['date_range'])) {
-    $date_parts = explode(' to ', $_GET['date_range']);
-    $start_date = $date_parts[0];
-    $end_date = $date_parts[1] ?? $date_parts[0];
-} else {
-    $start_date = date('Y-m-d', strtotime('-1 month'));
-    $end_date = date('Y-m-d');
-}
-
-// Start building the subquery
-$subquery = "SELECT DISTINCT ON (vrc.application_number) 
-                vrc.*, 
-                signup.applicant_name as name 
-             FROM vrc 
-             LEFT JOIN signup ON vrc.application_number = signup.application_number
-             WHERE " . implode(" AND ", $where_conditions) . " 
-             ORDER BY vrc.application_number, vrc.timestamp DESC";
-
-// Start building the main query
-$main_query = "SELECT * FROM ($subquery) AS latest_entries";
-
-// Build WHERE conditions for the main query
-$main_where_conditions = [];
-
-// Check which search mode is active
-$search_by_id_mode = (isset($_GET['search_by_id']) && $_GET['search_by_id'] == '1');
-
-if ($search_by_id_mode && !empty($_GET['search_id'])) {
-    // Search by ID mode
-    $search_id = pg_escape_string($con, $_GET['search_id']);
-    $main_where_conditions[] = "(CAST(latest_entries.id AS TEXT) ILIKE '%$search_id%' OR latest_entries.application_number ILIKE '%$search_id%')";
-} elseif (!$search_by_id_mode && !empty($_GET['date_range'])) {
-    // Search by date range mode
-    $start_date = pg_escape_string($con, $start_date);
-    $end_date = pg_escape_string($con, $end_date);
-    $main_where_conditions[] = "latest_entries.timestamp::date BETWEEN '$start_date' AND '$end_date'";
-} elseif (!$has_filters) {
-    // Default: Show last 1 month but only for pending entries
-    $default_start = date('Y-m-d', strtotime('-1 month'));
-    $default_end = date('Y-m-d');
-    $main_where_conditions[] = "latest_entries.timestamp::date BETWEEN '$default_start' AND '$default_end'";
-}
-
-// Apply status filter if selected (only when user explicitly chooses a status)
-$status_filter = isset($_GET['status_filter']) && !empty($_GET['status_filter']) && $_GET['status_filter'] !== 'all'
-    ? $_GET['status_filter'] : '';
-
-if (!empty($status_filter)) {
-    $main_where_conditions[] = "latest_entries.status = '$status_filter'";
-}
-
-// Add WHERE clause if there are conditions
-if (count($main_where_conditions) > 0) {
-    $main_query .= " WHERE " . implode(" AND ", $main_where_conditions);
-}
-
-// Add ORDER BY
-$main_query .= " ORDER BY latest_entries.timestamp DESC";
-
-// For debugging - uncomment to see the query
-// echo "<pre>$main_query</pre>";
-
-$result = pg_query($con, $main_query);
-
-if (!$result) {
-    echo "Error: " . pg_last_error($con);
+// ---------- Recordings of one application (JSON, for the review panel) ----------
+if (($_GET['ajax'] ?? '') === 'history') {
+    header('Content-Type: application/json');
+    $rows = pg_fetch_all(pg_query_params($con, "SELECT v.id, v.timestamp, v.status, v.remarks, v.reviewed_on, m.fullname AS reviewer, v.drive_file_link
+        FROM vrc v LEFT JOIN rssimyaccount_members m ON m.associatenumber = v.reviewed_by WHERE v.application_number = $1 ORDER BY v.timestamp DESC, v.id DESC", [(string)($_GET['app'] ?? '')])) ?: [];
+    echo json_encode(array_map(fn($r) => [
+        'id' => (int)$r['id'], 'when' => $r['timestamp'] ? date('d M Y, h:i A', strtotime($r['timestamp'])) : '', 'status' => $r['status'] ?: 'pending',
+        'remarks' => $r['remarks'], 'reviewer' => $r['reviewer'], 'reviewed' => $r['reviewed_on'] ? date('d M Y', strtotime($r['reviewed_on'])) : '', 'video' => $driveId($r['drive_file_link']),
+    ], $rows));
     exit;
 }
-?>
 
+// ---------- Filters ----------
+$tab = in_array($_GET['tab'] ?? '', ['waiting', 'approved', 'rejected', 'all'], true) ? $_GET['tab'] : 'waiting';
+$q = trim((string)($_GET['q'] ?? ''));
+$isDate = fn($d) => (bool)preg_match('/^\d{4}-\d{2}-\d{2}$/', (string)$d);
+// Waiting shows every waiting recording; the other tabs default to the last 3 months.
+$from = $isDate($_GET['from'] ?? '') ? $_GET['from'] : ($tab === 'waiting' ? '' : date('Y-m-d', strtotime('-3 months')));
+$to = $isDate($_GET['to'] ?? '') ? $_GET['to'] : '';
+$page = max(1, (int)($_GET['page'] ?? 1));
+$PER = 40;
+
+// latest recording per application
+$latest = "SELECT DISTINCT ON (v.application_number) v.*, COALESCE(NULLIF(v.status, ''), 'pending') AS st
+           FROM vrc v WHERE COALESCE(v.application_number, '') <> '' ORDER BY v.application_number, v.timestamp DESC";
+$p = [];
+$w = [];
+if ($q !== '') { $p[] = '%' . $q . '%'; $n = count($p); $w[] = "(l.application_number ILIKE \$$n OR CAST(l.id AS TEXT) ILIKE \$$n OR s.applicant_name ILIKE \$$n OR s.email ILIKE \$$n)"; }
+if ($from) { $p[] = $from; $w[] = 'l.timestamp::date >= $' . count($p); }
+if ($to) { $p[] = $to; $w[] = 'l.timestamp::date <= $' . count($p); }
+$base = "FROM ($latest) l LEFT JOIN signup s ON s.application_number = l.application_number LEFT JOIN rssimyaccount_members m ON m.associatenumber = l.reviewed_by"
+    . ($w ? ' WHERE ' . implode(' AND ', $w) : '');
+
+$c = pg_fetch_assoc(pg_query_params($con, "SELECT COUNT(*) FILTER (WHERE l.st = 'pending') AS waiting, COUNT(*) FILTER (WHERE l.st = 'approved') AS approved,
+        COUNT(*) FILTER (WHERE l.st = 'rejected') AS rejected, COUNT(*) AS total $base", $p)) ?: [];
+$tw = ['waiting' => "l.st = 'pending'", 'approved' => "l.st = 'approved'", 'rejected' => "l.st = 'rejected'", 'all' => 'TRUE'][$tab];
+$where = $w ? " AND $tw" : " WHERE $tw";
+$total = (int)pg_fetch_result(pg_query_params($con, "SELECT COUNT(*) $base$where", $p), 0, 0);
+$rows = pg_fetch_all(pg_query_params($con, "SELECT l.id, l.application_number, l.timestamp, l.st, l.remarks, l.reviewed_on, l.drive_file_link,
+        s.applicant_name, s.email, s.telephone, s.applicant_photo, s.post_select, s.application_status, m.fullname AS reviewer,
+        (SELECT COUNT(*) FROM vrc x WHERE x.application_number = l.application_number) AS takes
+        $base$where
+        ORDER BY " . ($tab === 'waiting' ? 'l.timestamp ASC' : 'l.timestamp DESC') . " LIMIT $PER OFFSET " . (($page - 1) * $PER), $p)) ?: [];
+// waiting recordings older than 3 days
+$late = (int)pg_fetch_result(pg_query($con, "SELECT COUNT(*) FROM ($latest) l WHERE l.st = 'pending' AND l.timestamp < NOW() - INTERVAL '3 days'"), 0, 0);
+
+$msg = $_SESSION['ivr_msg'] ?? null;
+unset($_SESSION['ivr_msg']);
+$url = fn(array $o) => 'ivr_dashboard.php?' . http_build_query(array_filter(array_merge(['tab' => $tab, 'q' => $q, 'from' => $_GET['from'] ?? '', 'to' => $to], $o), fn($v) => $v !== '' && $v !== null));
+?>
 <!DOCTYPE html>
 <html lang="en">
 
@@ -132,438 +138,254 @@ if (!$result) {
     <script async src="https://www.googletagmanager.com/gtag/js?id=AW-11316670180"></script>
     <script>
         window.dataLayer = window.dataLayer || [];
-
-        function gtag() {
-            dataLayer.push(arguments);
-        }
+        function gtag() { dataLayer.push(arguments); }
         gtag('js', new Date());
-
         gtag('config', 'AW-11316670180');
     </script>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <?php include 'includes/meta.php' ?>
-
-    <!-- Favicons -->
     <link href="../img/favicon.ico" rel="icon">
-    <!-- Vendor CSS Files -->
-    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.2.3/dist/css/bootstrap.min.css" rel="stylesheet" integrity="sha384-rbsA2VBKQhggwzxH7pPCaAqO46MgnOM80zW1RWuH61DGLwZJEdK2Kadq2F9CUG65" crossorigin="anonymous">
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.2.3/dist/css/bootstrap.min.css" rel="stylesheet">
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css">
-
-    <!-- Template Main CSS File -->
     <link href="../assets_new/css/style.css?v=1.1.0" rel="stylesheet">
-
+    <link href="../assets_new/css/rssi-modern.css?v=1.0.0" rel="stylesheet">
     <script src="https://cdn.jsdelivr.net/gh/manucaralmo/GlowCookies@3.0.1/src/glowCookies.min.js"></script>
     <script>
-        glowCookies.start('en', {
-            analytics: 'G-S25QWTFJ2S',
-            policyLink: 'https://www.rssi.in/disclaimer'
-        });
+        glowCookies.start('en', { analytics: 'G-S25QWTFJ2S', policyLink: 'https://www.rssi.in/disclaimer' });
     </script>
-
-    <!-- CSS Library Files -->
-    <link rel="stylesheet" href="https://cdn.datatables.net/2.1.4/css/dataTables.bootstrap5.css">
-    <!-- JavaScript Library Files -->
-    <script src="https://code.jquery.com/jquery-3.7.1.min.js"></script>
-    <script src="https://cdn.datatables.net/2.1.4/js/dataTables.js"></script>
-    <script src="https://cdn.datatables.net/2.1.4/js/dataTables.bootstrap5.js"></script>
-
-    <!-- Add to head -->
-    <link rel="stylesheet" type="text/css" href="https://cdn.jsdelivr.net/npm/daterangepicker/daterangepicker.css" />
-    <script src="https://cdn.jsdelivr.net/momentjs/latest/moment.min.js"></script>
-    <script src="https://cdn.jsdelivr.net/npm/daterangepicker/daterangepicker.min.js"></script>
-
     <style>
-        .status-pending {
-            color: orange;
-            font-weight: bold;
-        }
-
-        .status-approved {
-            color: green;
-            font-weight: bold;
-        }
-
-        .status-rejected {
-            color: red;
-            font-weight: bold;
-        }
-
-        .filter-section {
-            /* background: #f8f9fa; */
-            padding: 20px;
-            border-radius: 8px;
-            margin-bottom: 20px;
-        }
-
-        .no-data-message {
-            text-align: center;
-            padding: 40px 20px;
-        }
-
-        .no-data-message i {
-            font-size: 48px;
-            margin-bottom: 15px;
-            color: #6c757d;
-        }
-
-        .no-data-message h4 {
-            margin-bottom: 10px;
-            color: #495057;
-        }
-
-        .no-data-message p {
-            color: #6c757d;
-        }
+        .iv-card { background: #fff; border: 1px solid var(--rm-line); border-radius: var(--rm-radius); }
+        .iv-tabs { display: flex; gap: 4px; padding: 10px 14px 0; border-bottom: 1px solid var(--rm-line); flex-wrap: wrap; }
+        .iv-tab { padding: 8px 12px; font-weight: 600; font-size: .88rem; color: var(--rm-sub); border-bottom: 2px solid transparent; margin-bottom: -1px; text-decoration: none; }
+        .iv-tab.on { color: var(--rm-brand); border-bottom-color: var(--rm-brand); }
+        .iv-tab .n { font-weight: 500; background: #f1f3f7; border-radius: 10px; padding: 0 7px; font-size: .74rem; margin-left: 4px; color: var(--rm-sub); }
+        .iv-tab.on .n { background: var(--rm-brand-soft); color: var(--rm-brand); }
+        .iv-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 10px 14px; border-bottom: 1px solid var(--rm-line); }
+        .iv-bar .form-control { width: auto; }
+        table.iv-t { width: 100%; border-collapse: collapse; font-size: .87rem; }
+        table.iv-t th { font-size: .7rem; text-transform: uppercase; letter-spacing: .04em; color: var(--rm-sub); font-weight: 600; background: #fafbfc; padding: 8px 12px; border-bottom: 1px solid var(--rm-line); white-space: nowrap; }
+        table.iv-t td { padding: 10px 12px; border-bottom: 1px solid var(--rm-line); vertical-align: middle; }
+        table.iv-t tr:hover td { background: #fafcff; }
+        .iv-ph { width: 38px; height: 38px; border-radius: 50%; object-fit: cover; background: #eef2f8; display: inline-flex; align-items: center; justify-content: center; color: #8a94a6; flex: none; }
+        .iv-sub { font-size: .76rem; color: var(--rm-sub); }
+        .iv-mono { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: .8rem; }
+        .iv-video { position: relative; width: 100%; aspect-ratio: 16 / 10; background: #0f172a; border-radius: 12px; overflow: hidden; }
+        .iv-video iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
+        .iv-video .none { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: #94a3b8; }
+        .iv-choice { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+        .iv-choice input { display: none; }
+        .iv-choice label { border: 1px solid var(--rm-line); border-radius: 10px; padding: 9px; text-align: center; cursor: pointer; font-weight: 600; font-size: .86rem; margin: 0; }
+        .iv-choice input:checked + label.a { background: #e6f4ea; border-color: #34a853; color: #146c2e; }
+        .iv-choice input:checked + label.r { background: #fde8e8; border-color: #e35d5d; color: #a61b1b; }
+        .iv-choice input:checked + label.p { background: #fff4d6; border-color: #e0b341; color: #7a5600; }
+        .iv-take { border: 1px solid var(--rm-line); border-radius: 10px; padding: 8px 10px; font-size: .82rem; display: flex; justify-content: space-between; gap: 8px; align-items: center; margin-bottom: 6px; cursor: pointer; }
+        .iv-take.on { border-color: var(--rm-brand); background: var(--rm-brand-soft); }
+        .offcanvas.iv-panel { width: min(760px, 100vw); }
     </style>
 </head>
 
-<body>
+<body class="rm">
     <?php include 'includes/header.php'; ?>
     <?php include 'inactive_session_expire_check.php'; ?>
 
     <main id="main" class="main">
-
         <div class="pagetitle">
-            <h1>Virtual Response Center - Dashboard</h1>
+            <h1><?php echo getPageTitle(); ?></h1>
             <?php echo generateDynamicBreadcrumb(); ?>
         </div>
 
-        <section class="section dashboard">
-            <div class="row">
-                <div class="col-12">
-                    <div class="card">
-                        <div class="card-body">
-                            <br>
+        <section class="section">
+            <?php if ($msg): ?><div class="alert alert-<?= $msg[0] === 'ok' ? 'success' : 'danger' ?> alert-dismissible fade show"><?= $h($msg[1]) ?><button type="button" class="btn-close" data-bs-dismiss="alert"></button></div><?php endif; ?>
 
-                            <?php if (isset($success_message)): ?>
-                                <div class="alert alert-success alert-dismissible fade show" role="alert">
-                                    <?php echo $success_message; ?>
-                                    <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button>
-                                    <script>
-                                        if (window.history.replaceState) {
-                                            window.history.replaceState(null, null, window.location.href);
-                                        }
-                                    </script>
-                                </div>
-                            <?php endif; ?>
+            <div class="rm-stats mb-3">
+                <a class="rm-stat hl text-decoration-none" href="<?= $h($url(['tab' => 'waiting', 'page' => ''])) ?>"><i class="bi bi-camera-video"></i>
+                    <div class="k">Waiting for review</div>
+                    <div class="v" style="<?= (int)($c['waiting'] ?? 0) ? 'color:#b45309' : '' ?>"><?= (int)($c['waiting'] ?? 0) ?></div>
+                    <div class="n"><?= $late ? $late . ' waiting more than 3 days' : 'oldest shown first' ?></div>
+                </a>
+                <a class="rm-stat text-decoration-none" href="<?= $h($url(['tab' => 'approved', 'page' => ''])) ?>"><i class="bi bi-check2-circle"></i>
+                    <div class="k">Approved</div><div class="v"><?= (int)($c['approved'] ?? 0) ?></div><div class="n"><?= $from ? 'since ' . date('d M Y', strtotime($from)) : 'all time' ?></div>
+                </a>
+                <a class="rm-stat text-decoration-none" href="<?= $h($url(['tab' => 'rejected', 'page' => ''])) ?>"><i class="bi bi-x-circle"></i>
+                    <div class="k">Rejected</div><div class="v"><?= (int)($c['rejected'] ?? 0) ?></div><div class="n"><?= $from ? 'since ' . date('d M Y', strtotime($from)) : 'all time' ?></div>
+                </a>
+                <a class="rm-stat text-decoration-none" href="<?= $h($url(['tab' => 'all', 'page' => ''])) ?>"><i class="bi bi-collection-play"></i>
+                    <div class="k">Applications</div><div class="v"><?= (int)($c['total'] ?? 0) ?></div><div class="n">with a recording</div>
+                </a>
+            </div>
 
-                            <?php if (isset($error_message)): ?>
-                                <div class="alert alert-danger alert-dismissible fade show" role="alert">
-                                    <?php echo $error_message; ?>
-                                    <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button>
-                                </div>
-                            <?php endif; ?>
-
-                            <!-- Filter Section -->
-                            <div class="filter-section">
-                                <form method="GET" action="" id="filterForm">
-                                    <div class="row">
-                                        <div class="col-md-3">
-                                            <label for="search_id" class="form-label">Search by ID / Application Number</label>
-                                            <input type="text" class="form-control" id="search_id" name="search_id"
-                                                value="<?php echo isset($_GET['search_id']) ? htmlspecialchars($_GET['search_id']) : ''; ?>"
-                                                placeholder="Enter ID or Application Number..."
-                                                disabled>
-                                        </div>
-                                        <div class="col-md-3">
-                                            <label for="date_range" class="form-label">Date Range</label>
-                                            <input type="text" class="form-control" id="date_range" name="date_range"
-                                                value="<?php echo isset($_GET['date_range']) ? htmlspecialchars($_GET['date_range']) : ''; ?>"
-                                                placeholder="Select date range">
-                                        </div>
-                                        <div class="col-md-3">
-                                            <label for="status_filter" class="form-label">Status</label>
-                                            <select class="form-select" id="status_filter" name="status_filter">
-                                                <option value="all">All Status</option>
-                                                <option value="pending" <?php echo (isset($_GET['status_filter']) && $_GET['status_filter'] == 'pending') ? 'selected' : ''; ?>>Pending</option>
-                                                <option value="approved" <?php echo (isset($_GET['status_filter']) && $_GET['status_filter'] == 'approved') ? 'selected' : ''; ?>>Approved</option>
-                                                <option value="rejected" <?php echo (isset($_GET['status_filter']) && $_GET['status_filter'] == 'rejected') ? 'selected' : ''; ?>>Rejected</option>
-                                            </select>
-                                        </div>
-                                        <div class="col-md-1 d-flex align-items-end">
-                                            <button type="submit" class="btn btn-primary w-100">Search</button>
-                                        </div>
-                                    </div>
-
-                                    <div class="row mt-3">
-                                        <div class="col-12">
-                                            <div class="form-check">
-                                                <input class="form-check-input" type="checkbox" id="toggleSearchCheckbox" name="search_by_id" value="1"
-                                                    <?php echo (isset($_GET['search_by_id']) && $_GET['search_by_id'] == '1') ? 'checked' : ''; ?>>
-                                                <label class="form-check-label" for="toggleSearchCheckbox">
-                                                    Search by ID/Application Number
-                                                </label>
-                                            </div>
-                                        </div>
-                                    </div>
-
-                                    <?php if (isset($_GET['search_id']) || isset($_GET['date_range']) || isset($_GET['status_filter'])): ?>
-                                        <div class="row mt-3">
-                                            <div class="col-12">
-                                                <a href="?" class="btn btn-secondary btn-sm">Clear All Filters</a>
-                                            </div>
-                                        </div>
-                                    <?php endif; ?>
-                                </form>
-                            </div>
-
-                            <?php if (pg_num_rows($result) > 0): ?>
-                                <div class="table-responsive">
-                                    <table id="vrcTable" class="table">
-                                        <thead>
-                                            <tr>
-                                                <th>ID</th>
-                                                <th>Submitted on</th>
-                                                <th>Application Number</th>
-                                                <th>Name</th>
-                                                <th>Video</th>
-                                                <th>Status</th>
-                                                <th>Reviewed By</th>
-                                                <th>Reviewed On</th>
-                                                <th>Remarks</th>
-                                                <th>Action</th>
-                                            </tr>
-                                        </thead>
-                                        <tbody>
-                                            <?php while ($row = pg_fetch_assoc($result)): ?>
-                                                <?php
-                                                $status_class = '';
-                                                if ($row['status'] == 'pending') $status_class = 'status-pending';
-                                                elseif ($row['status'] == 'approved') $status_class = 'status-approved';
-                                                elseif ($row['status'] == 'rejected') $status_class = 'status-rejected';
-                                                ?>
-                                                <tr>
-                                                    <td><?php echo htmlspecialchars($row['id']); ?></td>
-                                                    <td><?php echo htmlspecialchars($row['timestamp']); ?></td>
-                                                    <td><?php echo htmlspecialchars($row['application_number']); ?></td>
-                                                    <td><?php echo htmlspecialchars($row['name']); ?></td>
-                                                    <td>
-                                                        <?php if (!empty($row['drive_file_link'])): ?>
-
-                                                            <?php
-                                                            $drive_url = $row['drive_file_link'];
-                                                            $file_id = null;
-
-                                                            if (preg_match('/\/file\/d\/([a-zA-Z0-9_-]+)/', $drive_url, $matches)) {
-                                                                $file_id = $matches[1];
-                                                            }
-                                                            ?>
-
-                                                            <?php if ($file_id): ?>
-
-                                                                <div class="video-container">
-                                                                    <iframe
-                                                                        src="https://drive.google.com/file/d/<?php echo htmlspecialchars($file_id); ?>/preview"
-                                                                        width="480"
-                                                                        height="360"
-                                                                        allow="autoplay"
-                                                                        frameborder="0">
-                                                                    </iframe>
-                                                                </div>
-
-                                                            <?php else: ?>
-
-                                                                <span class="text-muted">Invalid Drive link</span>
-
-                                                            <?php endif; ?>
-
-                                                        <?php else: ?>
-
-                                                            <span class="text-muted">No Video</span>
-
-                                                        <?php endif; ?>
-                                                    </td>
-                                                    <td class="<?php echo $status_class; ?>"><?php echo htmlspecialchars($row['status'] ?? '-'); ?></td>
-                                                    <td><?php echo htmlspecialchars($row['reviewed_by'] ?? '-'); ?></td>
-                                                    <td><?php echo htmlspecialchars($row['reviewed_on'] ?? '-'); ?></td>
-                                                    <td><?php echo htmlspecialchars($row['remarks'] ?? '-'); ?></td>
-                                                    <td>
-                                                        <button type="button" class="btn btn-sm btn-primary" data-bs-toggle="modal" data-bs-target="#statusModal"
-                                                            data-id="<?php echo htmlspecialchars($row['id']); ?>"
-                                                            data-status="<?php echo htmlspecialchars($row['status'] ?? 'pending'); ?>"
-                                                            data-remarks="<?php echo htmlspecialchars($row['remarks'] ?? ''); ?>">
-                                                            Update Status
-                                                        </button>
-                                                    </td>
-                                                </tr>
-                                            <?php endwhile; ?>
-                                        </tbody>
-                                    </table>
-                                </div>
-                            <?php else: ?>
-                                <?php if (!$has_filters): ?>
-                                    <!-- No filters applied and no data found - Show "no pending interviews" message -->
-                                    <div class="no-data-message">
-                                        <i class="bi bi-check-circle"></i>
-                                        <h4>No Pending Interviews</h4>
-                                        <p>All interviews have been reviewed. Great job!</p>
-                                        <p class="text-muted">To view all interviews, use the filters above.</p>
-                                    </div>
-                                <?php else: ?>
-                                    <!-- Filters applied but no data found - Show "no results for filters" message -->
-                                    <div class="no-data-message">
-                                        <i class="bi bi-search"></i>
-                                        <h4>No Interviews Found</h4>
-                                        <p>No interviews match your search criteria.</p>
-                                        <p class="text-muted">Try adjusting your filters or clearing them to see more results.</p>
-                                        <a href="?" class="btn btn-primary btn-sm mt-3">Clear All Filters</a>
-                                    </div>
-                                <?php endif; ?>
-                            <?php endif; ?>
-
-                        </div>
-                    </div>
+            <div class="iv-card">
+                <div class="iv-tabs">
+                    <?php foreach (['waiting' => ['Waiting', 'waiting'], 'approved' => ['Approved', 'approved'], 'rejected' => ['Rejected', 'rejected'], 'all' => ['All', 'total']] as $k => [$label, $ck]): ?>
+                        <a class="iv-tab <?= $tab === $k ? 'on' : '' ?>" href="<?= $h($url(['tab' => $k, 'page' => '', 'from' => ''])) ?>"><?= $label ?><span class="n"><?= (int)($c[$ck] ?? 0) ?></span></a>
+                    <?php endforeach; ?>
                 </div>
+                <form method="get" class="iv-bar">
+                    <input type="hidden" name="tab" value="<?= $h($tab) ?>">
+                    <div class="input-group input-group-sm" style="max-width:340px"><span class="input-group-text bg-white"><i class="bi bi-search"></i></span>
+                        <input type="search" class="form-control" name="q" value="<?= $h($q) ?>" placeholder="Name, application number, email or ID"></div>
+                    <span class="iv-sub ms-2">Recorded</span>
+                    <input type="date" class="form-control form-control-sm" name="from" value="<?= $h($from) ?>" aria-label="From">
+                    <span class="iv-sub">to</span>
+                    <input type="date" class="form-control form-control-sm" name="to" value="<?= $h($to) ?>" aria-label="To">
+                    <button class="btn btn-sm btn-primary">Show</button>
+                    <?php if ($q !== '' || !empty($_GET['from']) || $to): ?><a class="btn btn-sm btn-light" href="ivr_dashboard.php?tab=<?= $h($tab) ?>">Clear</a><?php endif; ?>
+                    <span class="iv-sub ms-auto"><?= $total ?> application<?= $total === 1 ? '' : 's' ?><?= $tab === 'waiting' ? ' · oldest first' : '' ?></span>
+                </form>
+
+                <?php if (!$rows): ?>
+                    <div class="rm-empty py-5"><i class="bi <?= $tab === 'waiting' && $q === '' ? 'bi-check2-circle' : 'bi-search' ?>"></i>
+                        <?= $tab === 'waiting' && $q === '' && !$from && !$to ? 'No interviews are waiting for review.' : 'No interviews match these filters.' ?></div>
+                <?php else: ?>
+                    <div class="table-responsive">
+                        <table class="iv-t">
+                            <thead><tr><th>Applicant</th><th>Recorded</th><th>Status</th><th>Reviewed</th><th>Remarks</th><th></th></tr></thead>
+                            <tbody>
+                                <?php foreach ($rows as $r):
+                                    $d = ['id' => (int)$r['id'], 'app' => $r['application_number'], 'name' => $r['applicant_name'] ?: '—', 'email' => $r['email'], 'phone' => $r['telephone'],
+                                        'post' => $r['post_select'], 'appst' => $r['application_status'], 'status' => $r['st'], 'remarks' => $r['remarks'], 'video' => $driveId($r['drive_file_link']),
+                                        'when' => $r['timestamp'] ? date('d M Y, h:i A', strtotime($r['timestamp'])) : '', 'takes' => (int)$r['takes'],
+                                        'reviewer' => $r['reviewer'], 'reviewed' => $r['reviewed_on'] ? date('d M Y', strtotime($r['reviewed_on'])) : '']; ?>
+                                    <tr data-d="<?= $h(json_encode($d)) ?>">
+                                        <td><div class="d-flex align-items-center gap-2">
+                                            <?php if ($r['applicant_photo']): ?><img class="iv-ph" src="<?= $h($r['applicant_photo']) ?>" alt="" loading="lazy" onerror="this.outerHTML='<span class=&quot;iv-ph&quot;><i class=&quot;bi bi-person&quot;></i></span>'"><?php else: ?><span class="iv-ph"><i class="bi bi-person"></i></span><?php endif; ?>
+                                            <div><div class="fw-semibold"><?= $h($r['applicant_name'] ?: '—') ?></div><div class="iv-sub"><span class="iv-mono"><?= $h($r['application_number']) ?></span><?= $r['post_select'] ? ' · ' . $h($r['post_select']) : '' ?></div></div></div></td>
+                                        <td style="white-space:nowrap"><?= $r['timestamp'] ? date('d M Y', strtotime($r['timestamp'])) : '—' ?><div class="iv-sub"><?= $r['timestamp'] ? date('h:i A', strtotime($r['timestamp'])) : '' ?><?= (int)$r['takes'] > 1 ? ' · ' . (int)$r['takes'] . ' recordings' : '' ?></div></td>
+                                        <td><span class="rm-pill <?= $tone[$r['st']] ?? 'muted' ?>"><?= $h($STATUSES[$r['st']] ?? ucfirst($r['st'])) ?></span></td>
+                                        <td><?php if ($r['reviewed_on']): ?><?= $h($r['reviewer'] ?: '—') ?><div class="iv-sub"><?= date('d M Y', strtotime($r['reviewed_on'])) ?></div><?php else: ?><span class="iv-sub">—</span><?php endif; ?></td>
+                                        <td class="iv-sub" style="max-width:260px"><?= $h(mb_strimwidth((string)$r['remarks'], 0, 90, '…')) ?: '—' ?></td>
+                                        <td class="text-end"><button type="button" class="btn btn-sm <?= $r['st'] === 'pending' ? 'btn-primary' : 'btn-light' ?> js-review"><i class="bi <?= $r['st'] === 'pending' ? 'bi-play-circle' : 'bi-lock' ?>"></i> <?= $r['st'] === 'pending' ? 'Review' : 'View' ?></button></td>
+                                    </tr>
+                                <?php endforeach; ?>
+                            </tbody>
+                        </table>
+                    </div>
+                    <?php if ($total > $PER): $pages = (int)ceil($total / $PER); ?>
+                        <div class="d-flex justify-content-between align-items-center p-3">
+                            <span class="iv-sub"><?= ($page - 1) * $PER + 1 ?>–<?= min($total, $page * $PER) ?> of <?= $total ?></span>
+                            <span class="d-flex gap-1">
+                                <?php if ($page > 1): ?><a class="btn btn-light btn-sm" href="<?= $h($url(['page' => $page - 1])) ?>">‹ Previous</a><?php endif; ?>
+                                <?php if ($page < $pages): ?><a class="btn btn-light btn-sm" href="<?= $h($url(['page' => $page + 1])) ?>">Next ›</a><?php endif; ?>
+                            </span>
+                        </div>
+                    <?php endif; ?>
+                <?php endif; ?>
             </div>
         </section>
-
     </main>
 
-    <!-- Status Update Modal -->
-    <div class="modal fade" id="statusModal" tabindex="-1" aria-labelledby="statusModalLabel" aria-hidden="true">
-        <div class="modal-dialog">
-            <div class="modal-content">
-                <form method="POST" action="">
-                    <div class="modal-header">
-                        <h5 class="modal-title" id="statusModalLabel">Update Interview Status</h5>
-                        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
-                    </div>
-                    <div class="modal-body">
+    <!-- Review panel -->
+    <div class="offcanvas offcanvas-end iv-panel" tabindex="-1" id="rvPanel" aria-labelledby="rvTitle">
+        <div class="offcanvas-header border-bottom">
+            <div><h5 class="offcanvas-title mb-0" id="rvTitle"></h5><div class="iv-sub" id="rvSub"></div></div>
+            <button type="button" class="btn-close" data-bs-dismiss="offcanvas"></button>
+        </div>
+        <div class="offcanvas-body">
+            <div class="iv-video mb-3" id="rvVideo"></div>
+            <div class="row g-3">
+                <div class="col-md-7">
+                    <div id="rvLocked" hidden></div>
+                    <?php if ($isAdmin): ?>
+                        <form method="post" id="reopenForm" action="<?= $h($_SERVER['REQUEST_URI']) ?>" hidden class="mt-2">
+                            <input type="hidden" name="action" value="reopen"><input type="hidden" name="id" id="roId">
+                            <label class="form-label small fw-semibold mb-1" for="roReason">Why reopen? *</label>
+                            <textarea class="form-control mb-2" name="reason" id="roReason" rows="2" required maxlength="500" placeholder="e.g. Approved by mistake"></textarea>
+                            <div class="d-flex gap-2"><button class="btn btn-sm btn-warning">Reopen for review</button><button type="button" class="btn btn-sm btn-light" id="roCancel">Cancel</button></div>
+                        </form>
+                    <?php endif; ?>
+                    <form method="post" id="rvForm" action="<?= $h($_SERVER['REQUEST_URI']) ?>">
                         <input type="hidden" name="action" value="update_status">
-                        <input type="hidden" name="id" id="modal_id">
-
-                        <div class="mb-3">
-                            <label for="status" class="form-label">Status</label>
-                            <select class="form-select" id="status" name="status" required>
-                                <option value="pending">Pending</option>
-                                <option value="approved">Approve</option>
-                                <option value="rejected">Reject</option>
-                            </select>
+                        <input type="hidden" name="id" id="rvId">
+                        <label class="form-label small fw-semibold mb-1">Decision</label>
+                        <div class="iv-choice mb-3">
+                            <input type="radio" name="status" id="st_a" value="approved"><label for="st_a" class="a"><i class="bi bi-check-lg"></i> Approve</label>
+                            <input type="radio" name="status" id="st_r" value="rejected"><label for="st_r" class="r"><i class="bi bi-x-lg"></i> Reject</label>
+                            <input type="radio" name="status" id="st_p" value="pending"><label for="st_p" class="p"><i class="bi bi-hourglass"></i> Keep waiting</label>
                         </div>
-
-                        <div class="mb-3">
-                            <label for="remarks" class="form-label">Remarks</label>
-                            <textarea class="form-control" id="remarks" name="remarks" rows="3" placeholder="Add your remarks here..."></textarea>
-                        </div>
-                    </div>
-                    <div class="modal-footer">
-                        <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Close</button>
-                        <button type="submit" class="btn btn-primary">Save Changes</button>
-                    </div>
-                </form>
+                        <label class="form-label small fw-semibold mb-1" for="rvRemarks">Remarks <span class="iv-sub" id="rvReq">(optional)</span></label>
+                        <textarea class="form-control mb-3" name="remarks" id="rvRemarks" rows="3" maxlength="1000" placeholder="e.g. Clear communication, good subject knowledge"></textarea>
+                        <button class="btn btn-primary w-100" id="rvSave"><i class="bi bi-check2"></i> Save review</button>
+                    </form>
+                </div>
+                <div class="col-md-5">
+                    <div class="small fw-semibold mb-1">Applicant</div>
+                    <div class="iv-sub mb-3" id="rvInfo"></div>
+                    <div class="small fw-semibold mb-1">Recordings</div>
+                    <div id="rvTakes" class="iv-sub">Loading…</div>
+                </div>
             </div>
         </div>
     </div>
 
     <a href="#" class="back-to-top d-flex align-items-center justify-content-center"><i class="bi bi-arrow-up-short"></i></a>
-
-    <!-- Vendor JS Files -->
-    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.2.3/dist/js/bootstrap.bundle.min.js" integrity="sha384-kenU1KFdBIe4zVF0s0G1M5b4hcpxyD9F7jL+jjXkk+Q2h455rYXK/7HAuoJl+0I4" crossorigin="anonymous"></script>
-
-    <!-- Template Main JS File -->
+    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.2.3/dist/js/bootstrap.bundle.min.js"></script>
     <script src="../assets_new/js/main.js"></script>
-
     <script>
-        $(document).ready(function() {
-            // Initialize DataTables
-            <?php if (pg_num_rows($result) > 0) : ?>
-                $('#vrcTable').DataTable({
-                    "order": [
-                        [1, "desc"]
-                    ],
-                    "pageLength": 25,
-                    "lengthMenu": [
-                        [10, 25, 50, 100, -1],
-                        [10, 25, 50, 100, "All"]
-                    ],
-                    "responsive": true
-                });
-            <?php endif; ?>
-
-            // Initialize Date Range Picker
-            $('#date_range').daterangepicker({
-                autoUpdateInput: false,
-                locale: {
-                    cancelLabel: 'Clear',
-                    format: 'YYYY-MM-DD'
-                },
-                startDate: moment().subtract(1, 'month'),
-                endDate: moment()
+        (function () {
+            const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+            const ST = <?= json_encode($STATUSES) ?>, TONE = <?= json_encode($tone) ?>;
+            const panelEl = document.getElementById('rvPanel'), panel = new bootstrap.Offcanvas(panelEl);
+            const form = document.getElementById('rvForm');
+            const video = id => document.getElementById('rvVideo').innerHTML = id
+                ? `<iframe src="https://drive.google.com/file/d/${encodeURIComponent(id)}/preview" allow="autoplay; fullscreen" allowfullscreen></iframe>`
+                : '<div class="none"><span><i class="bi bi-camera-video-off"></i> No video link for this recording</span></div>';
+            const IS_ADMIN = <?= json_encode($isAdmin) ?>;
+            const locked = document.getElementById('rvLocked'), reopen = document.getElementById('reopenForm');
+            // latest: is this the applicant's latest recording; t: {status, reviewer, reviewed, remarks}
+            const show = (id, t, latest) => {
+                const decided = t.status && t.status !== 'pending';
+                form.hidden = decided || !latest;
+                if (reopen) reopen.hidden = true;
+                locked.hidden = !form.hidden;
+                if (form.hidden) {
+                    locked.innerHTML = `<div class="alert ${t.status === 'approved' ? 'alert-success' : t.status === 'rejected' ? 'alert-danger' : 'alert-light'} mb-0">
+                        <div class="fw-semibold"><i class="bi bi-lock"></i> ${decided ? esc(ST[t.status]) + (t.reviewer ? ' by ' + esc(t.reviewer) : '') + (t.reviewed ? ' on ' + esc(t.reviewed) : '') : 'Older recording'}</div>
+                        ${t.remarks ? `<div class="small mt-1"><i>“${esc(t.remarks)}”</i></div>` : ''}
+                        <div class="small mt-1 text-muted">${latest ? 'This decision is locked. It opens again when the applicant records a new video.' : 'The applicant recorded again after this one, so only the latest recording can be reviewed.'}</div>
+                        ${IS_ADMIN && latest && decided ? '<button type="button" class="btn btn-link btn-sm p-0 mt-1" id="roOpen">Reopen (Admin)</button>' : ''}</div>`;
+                    const o = document.getElementById('roOpen');
+                    if (o) o.onclick = () => { reopen.hidden = false; document.getElementById('roId').value = id; document.getElementById('roReason').value = ''; document.getElementById('roReason').focus(); };
+                } else pick(id, t.status, t.remarks);
+            };
+            document.getElementById('roCancel')?.addEventListener('click', () => reopen.hidden = true);
+            const pick = (id, status, remarks) => {
+                document.getElementById('rvId').value = id;
+                form.querySelectorAll('[name=status]').forEach(r => r.checked = r.value === (status === 'pending' ? '' : status));
+                document.getElementById('rvRemarks').value = remarks || '';
+                reqSync();
+            };
+            const reqSync = () => {
+                const rej = form.querySelector('[name=status]:checked')?.value === 'rejected';
+                document.getElementById('rvReq').textContent = rej ? '(needed for a rejection)' : '(optional)';
+                document.getElementById('rvRemarks').required = rej;
+            };
+            form.addEventListener('change', reqSync);
+            form.addEventListener('submit', e => {
+                if (!form.querySelector('[name=status]:checked')) { e.preventDefault(); alert('Please choose Approve, Reject or Keep waiting.'); return; }
+                const b = document.getElementById('rvSave'); b.disabled = true; b.innerHTML = '<span class="spinner-border spinner-border-sm"></span> Saving…';
             });
+            panelEl.addEventListener('hidden.bs.offcanvas', () => document.getElementById('rvVideo').innerHTML = '');
 
-            $('#date_range').on('apply.daterangepicker', function(ev, picker) {
-                $(this).val(picker.startDate.format('YYYY-MM-DD') + ' to ' + picker.endDate.format('YYYY-MM-DD'));
-            });
-
-            $('#date_range').on('cancel.daterangepicker', function(ev, picker) {
-                $(this).val('');
-            });
-
-            // Handle checkbox toggle - Enable/Disable fields based on checkbox state
-            function toggleSearchFields() {
-                var isIdSearchMode = $('#toggleSearchCheckbox').is(':checked');
-
-                if (isIdSearchMode) {
-                    // ID Search Mode: Enable ID field, Disable Date Range and Status fields
-                    $('#search_id').prop('disabled', false);
-                    $('#date_range').prop('disabled', true);
-                    $('#status_filter').prop('disabled', true);
-                    // Clear date and status values when switching to ID mode
-                    $('#date_range').val('');
-                    $('#status_filter').val('all');
-                } else {
-                    // Date Range Mode: Disable ID field, Enable Date Range and Status fields
-                    $('#search_id').prop('disabled', true);
-                    $('#date_range').prop('disabled', false);
-                    $('#status_filter').prop('disabled', false);
-                    // Set default date range if empty
-                    if (!$('#date_range').val()) {
-                        var startDate = moment().subtract(1, 'month');
-                        var endDate = moment();
-                        $('#date_range').val(startDate.format('YYYY-MM-DD') + ' to ' + endDate.format('YYYY-MM-DD'));
-                    }
-                    // Clear ID value when switching to date mode
-                    $('#search_id').val('');
-                }
-            }
-
-            // Initial toggle on page load
-            toggleSearchFields();
-
-            // Toggle when checkbox changes
-            $('#toggleSearchCheckbox').change(function() {
-                toggleSearchFields();
-            });
-
-            // Clear appropriate fields when submitting based on mode
-            $('#filterForm').on('submit', function() {
-                if (!$('#toggleSearchCheckbox').is(':checked')) {
-                    // If in date mode, clear ID field before submit
-                    $('#search_id').val('');
-                } else {
-                    // If in ID mode, clear date field before submit
-                    $('#date_range').val('');
-                    // Also reset status to 'all' when in ID mode
-                    $('#status_filter').val('all');
-                }
-            });
-
-            // Populate modal with data
-            $('#statusModal').on('show.bs.modal', function(event) {
-                var button = $(event.relatedTarget);
-                var id = button.data('id');
-                var currentStatus = button.data('status');
-                var currentRemarks = button.data('remarks');
-
-                var modal = $(this);
-                modal.find('#modal_id').val(id);
-                modal.find('#status').val(currentStatus);
-                modal.find('#remarks').val(currentRemarks);
-            });
-        });
+            document.querySelectorAll('.js-review').forEach(b => b.addEventListener('click', () => {
+                const d = JSON.parse(b.closest('tr').dataset.d);
+                document.getElementById('rvTitle').textContent = d.name;
+                document.getElementById('rvSub').innerHTML = `<span class="iv-mono">${esc(d.app)}</span> · recorded ${esc(d.when)}`;
+                document.getElementById('rvInfo').innerHTML = [d.post && `Applied for: ${esc(d.post)}`, d.email && `<i class="bi bi-envelope"></i> ${esc(d.email)}`, d.phone && `<i class="bi bi-telephone"></i> ${esc(d.phone)}`, d.appst && `Application: ${esc(d.appst)}`].filter(Boolean).join('<br>') || '—';
+                video(d.video); show(d.id, d, true);
+                const box = document.getElementById('rvTakes'); box.textContent = 'Loading…';
+                panel.show();
+                fetch('ivr_dashboard.php?ajax=history&app=' + encodeURIComponent(d.app)).then(r => r.json()).then(list => {
+                    box.innerHTML = list.map((t, i) => `<div class="iv-take ${t.id === d.id ? 'on' : ''}" data-i="${i}"><span><b>${esc(t.when)}</b>${i === 0 ? ' <span class="rm-pill info">latest</span>' : ''}<br>${t.reviewer ? 'by ' + esc(t.reviewer) + (t.reviewed ? ', ' + esc(t.reviewed) : '') : 'not reviewed'}${t.remarks ? '<br><i>“' + esc(t.remarks) + '”</i>' : ''}</span><span class="rm-pill ${TONE[t.status] || 'muted'}">${esc(ST[t.status] || t.status)}</span></div>`).join('') || '—';
+                    box.querySelectorAll('.iv-take').forEach(el => el.onclick = () => {
+                        const t = list[+el.dataset.i];
+                        box.querySelectorAll('.iv-take').forEach(x => x.classList.toggle('on', x === el));
+                        video(t.video); show(t.id, t, +el.dataset.i === 0);
+                    });
+                }).catch(() => box.textContent = 'Could not load the recordings.');
+            }));
+        })();
     </script>
-
 </body>
 
 </html>

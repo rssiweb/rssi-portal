@@ -1,4 +1,10 @@
 <?php
+/*
+ * ID Card Order Management – collect ID card requests in batches, then Admin places the order with the vendor.
+ *   Open batches (status Pending) on the left; the chosen batch on the right. Anyone can add people to a Public
+ *   batch; Restricted batches are only for their creator and Admin. Admin places the order (vendor, date, remarks)
+ *   and can export the batch. Data and rules live in id_process_order.php (unchanged API).
+ */
 require_once __DIR__ . "/../../bootstrap.php";
 include("../../util/login_util.php");
 
@@ -9,1049 +15,358 @@ if (!isLoggedIn("aid")) {
     exit;
 }
 validation();
+
+$isAdmin = $role === 'Admin';
+$h = fn($v) => htmlspecialchars((string)($v ?? ''), ENT_QUOTES, 'UTF-8');
+$st = pg_fetch_assoc(pg_query_params($con, "SELECT
+        (SELECT COUNT(*) FROM id_card_batches WHERE status = 'Pending' AND (batch_type = 'Public' OR created_by = $1 OR $2)) AS open_batches,
+        (SELECT COUNT(*) FROM id_card_orders o JOIN id_card_batches b ON b.batch_id = o.batch_id WHERE o.status = 'Pending' AND (b.batch_type = 'Public' OR b.created_by = $1 OR $2)) AS waiting,
+        (SELECT COUNT(*) FROM id_card_orders WHERE status = 'Ordered') AS ordered,
+        (SELECT COUNT(*) FROM id_card_orders WHERE status = 'Delivered' AND delivered_date >= date_trunc('month', CURRENT_DATE)) AS delivered_month", [$associatenumber, $isAdmin ? 't' : 'f'])) ?: [];
 ?>
 <!DOCTYPE html>
 <html lang="en">
 
 <head>
-    <meta charset="UTF-8">
+    <!-- Google tag (gtag.js) -->
+    <script async src="https://www.googletagmanager.com/gtag/js?id=AW-11316670180"></script>
+    <script>
+        window.dataLayer = window.dataLayer || [];
+        function gtag() { dataLayer.push(arguments); }
+        gtag('js', new Date());
+        gtag('config', 'AW-11316670180');
+    </script>
+    <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <?php include 'includes/meta.php' ?>
-
-    <!-- Favicons -->
     <link href="../img/favicon.ico" rel="icon">
-    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
-    <!-- Template Main CSS File -->
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.2.3/dist/css/bootstrap.min.css" rel="stylesheet">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css">
     <link href="../assets_new/css/style.css?v=1.1.0" rel="stylesheet">
-    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.10.0/font/bootstrap-icons.css">
-    <link href="https://cdn.jsdelivr.net/npm/select2@4.1.0-rc.0/dist/css/select2.min.css" rel="stylesheet">
-    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/flatpickr/dist/flatpickr.min.css">
+    <link href="../assets_new/css/rssi-modern.css?v=1.0.0" rel="stylesheet">
+    <link href="https://cdn.jsdelivr.net/npm/select2@4.0.13/dist/css/select2.min.css" rel="stylesheet" />
+    <link href="https://cdn.jsdelivr.net/npm/select2-bootstrap-5-theme@1.3.0/dist/select2-bootstrap-5-theme.min.css" rel="stylesheet" />
+    <script src="https://cdn.jsdelivr.net/gh/manucaralmo/GlowCookies@3.0.1/src/glowCookies.min.js"></script>
+    <script>
+        glowCookies.start('en', { analytics: 'G-S25QWTFJ2S', policyLink: 'https://www.rssi.in/disclaimer' });
+    </script>
     <style>
-        :root {
-            --primary-color: #4e73df;
-            --secondary-color: #858796;
-            --success-color: #1cc88a;
-            --info-color: #36b9cc;
-            --warning-color: #f6c23e;
-            --danger-color: #e74a3b;
-        }
-
-        .card-batch {
-            transition: all 0.3s ease;
-            border-left: 4px solid var(--primary-color);
-            cursor: pointer;
-        }
-
-        .card-batch:hover {
-            transform: translateY(-5px);
-            box-shadow: 0 0.5rem 1rem rgba(0, 0, 0, 0.15);
-        }
-
-        .card-batch.active {
-            border-left: 4px solid var(--success-color);
-            background-color: rgba(28, 200, 138, 0.05);
-        }
-
-        .badge-public {
-            background-color: var(--primary-color);
-        }
-
-        .badge-restricted {
-            background-color: var(--secondary-color);
-        }
-
-        .badge-pending {
-            background-color: var(--warning-color);
-        }
-
-        .badge-ordered {
-            background-color: var(--success-color);
-        }
-
-        .student-photo {
-            width: 40px;
-            height: 40px;
-            object-fit: cover;
-            border-radius: 50%;
-        }
-
-        .batch-actions {
-            position: sticky;
-            bottom: 0;
-            background: white;
-            padding: 1rem;
-            border-top: 1px solid #eee;
-            z-index: 10;
-        }
-
-        .search-container {
-            position: sticky;
-            top: 0;
-            background: white;
-            z-index: 10;
-            padding: 1rem 0;
-            border-bottom: 1px solid #eee;
-        }
-
-        .table-responsive {
-            max-height: 500px;
-            overflow-y: auto;
-        }
-
-        .batch-header {
-            position: sticky;
-            top: 0;
-            background: white;
-            z-index: 10;
-            padding: 1rem 0;
-            border-bottom: 1px solid #eee;
-        }
-
-        .empty-state {
-            text-align: center;
-            padding: 3rem;
-            color: #6c757d;
-        }
-
-        .empty-state i {
-            font-size: 3rem;
-            margin-bottom: 1rem;
-            color: #dee2e6;
-        }
+        .ic-top { display: flex; justify-content: space-between; align-items: flex-end; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }
+        .ic-grid { display: grid; grid-template-columns: 300px minmax(0, 1fr); gap: 16px; align-items: start; }
+        @media (max-width: 1100px) { .ic-grid { grid-template-columns: 1fr; } }
+        .ic-card { background: #fff; border: 1px solid var(--rm-line); border-radius: var(--rm-radius); }
+        .ic-list { padding: 10px; display: flex; flex-direction: column; gap: 8px; max-height: calc(100vh - 260px); overflow: auto; }
+        .ic-b { border: 1px solid var(--rm-line); border-radius: 12px; padding: 10px 12px; cursor: pointer; background: #fff; transition: border-color .12s, box-shadow .12s; }
+        .ic-b:hover { border-color: #b9c8ee; }
+        .ic-b.on { border-color: var(--rm-brand); box-shadow: 0 0 0 1px var(--rm-brand) inset; background: #fafcff; }
+        .ic-b .nm { font-weight: 650; }
+        .ic-b .cnt { font-weight: 700; color: var(--rm-brand); }
+        .ic-sub { font-size: .77rem; color: var(--rm-sub); }
+        .ic-head { padding: 14px 16px; border-bottom: 1px solid var(--rm-line); display: flex; justify-content: space-between; gap: 10px; flex-wrap: wrap; align-items: center; }
+        table.ic-t { width: 100%; border-collapse: collapse; font-size: .85rem; }
+        table.ic-t th { font-size: .7rem; text-transform: uppercase; letter-spacing: .04em; color: var(--rm-sub); font-weight: 600; background: #fafbfc; padding: 8px 10px; border-bottom: 1px solid var(--rm-line); white-space: nowrap; }
+        table.ic-t td { padding: 9px 10px; border-bottom: 1px solid var(--rm-line); vertical-align: middle; }
+        table.ic-t tr.sel td { background: #f3f7ff; }
+        .ic-ph { width: 36px; height: 44px; border-radius: 6px; object-fit: cover; background: #eef2f8; display: inline-flex; align-items: center; justify-content: center; color: #9aa3b2; flex: none; }
+        .ic-bar { position: sticky; bottom: 12px; z-index: 20; display: flex; justify-content: space-between; align-items: center; gap: 10px; background: #1f2937; color: #fff; border-radius: 12px; padding: 10px 14px; margin: 12px; box-shadow: 0 10px 30px rgba(15, 23, 42, .25); flex-wrap: wrap; }
+        .ic-type { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+        .ic-type input { display: none; }
+        .ic-type label { border: 1px solid var(--rm-line); border-radius: 10px; padding: 10px; cursor: pointer; margin: 0; }
+        .ic-type input:checked + label { border-color: var(--rm-brand); background: var(--rm-brand-soft); }
+        .ic-type b { display: block; }
+        .modal .select2-container { width: 100% !important; }
     </style>
 </head>
 
-<body>
+<body class="rm">
     <?php include 'includes/header.php'; ?>
     <?php include 'inactive_session_expire_check.php'; ?>
 
     <main id="main" class="main">
-
-        <div class="pagetitle">
-            <h1><?php echo getPageTitle(); ?></h1>
-            <?php echo generateDynamicBreadcrumb(); ?>
-        </div><!-- End Page Title -->
+        <div class="ic-top">
+            <div class="pagetitle mb-0">
+                <h1><?php echo getPageTitle(); ?></h1>
+                <?php echo generateDynamicBreadcrumb(); ?>
+            </div>
+            <div class="d-flex gap-2"><a class="btn btn-light btn-sm" href="id_history.php"><i class="bi bi-clock-history"></i> Order history</a><button class="btn btn-primary btn-sm" id="newBatchBtn"><i class="bi bi-plus-lg"></i> New batch</button></div>
+        </div>
 
         <section class="section">
-            <div class="row">
-                <div class="col-lg-4">
-                    <div class="card">
-                        <div class="card-header d-flex justify-content-between align-items-center">
-                            <h5 class="card-title mb-0">Open Batches</h5>
-                            <button id="create-new-batch" class="btn btn-sm btn-primary">
-                                <i class="bi bi-plus-lg"></i> New Batch
-                            </button>
-                        </div>
-                        <div class="card-body p-0">
-                            <div class="list-group list-group-flush" id="batch-list">
-                                <div class="text-center py-5">
-                                    <div class="spinner-border text-primary" role="status">
-                                        <span class="visually-hidden">Loading...</span>
-                                    </div>
-                                </div>
-                            </div>
-                        </div>
-                    </div>
-                </div>
+            <div id="alertBox"></div>
+            <div class="rm-stats mb-3">
+                <div class="rm-stat hl"><i class="bi bi-collection"></i><div class="k">Open batches</div><div class="v" id="stOpen"><?= (int)($st['open_batches'] ?? 0) ?></div><div class="n">collecting requests</div></div>
+                <div class="rm-stat"><i class="bi bi-person-vcard"></i><div class="k">Cards waiting to be ordered</div><div class="v" id="stWait"><?= (int)($st['waiting'] ?? 0) ?></div><div class="n">in open batches</div></div>
+                <a class="rm-stat text-decoration-none" href="id_history.php?status=Ordered"><i class="bi bi-truck"></i><div class="k">With the vendor</div><div class="v"><?= (int)($st['ordered'] ?? 0) ?></div><div class="n">ordered, not delivered yet</div></a>
+                <a class="rm-stat text-decoration-none" href="id_history.php?status=Delivered"><i class="bi bi-check2-circle"></i><div class="k">Delivered this month</div><div class="v"><?= (int)($st['delivered_month'] ?? 0) ?></div><div class="n">cards handed over</div></a>
+            </div>
 
-                <div class="col-lg-8">
-                    <div class="card">
-                        <div class="card-header">
-                            <h5 class="card-title mb-0" id="current-batch-title">Select a Batch</h5>
-                        </div>
-                        <div class="card-body" id="batch-details-container">
-                            <div class="empty-state">
-                                <i class="bi bi-folder2-open"></i>
-                                <h5>No batch selected</h5>
-                                <p>Please select a batch from the list or create a new one</p>
-                            </div>
-                        </div>
-                    </div>
+            <div class="ic-grid">
+                <div class="ic-card">
+                    <div class="ic-head"><b>Open batches</b><span class="ic-sub" id="batchCount"></span></div>
+                    <div class="ic-list" id="batchList"><div class="text-center py-4"><span class="spinner-border spinner-border-sm text-primary"></span></div></div>
+                </div>
+                <div class="ic-card" id="batchPane">
+                    <div class="rm-empty py-5"><i class="bi bi-person-vcard"></i>Choose a batch on the left, or start a new one.</div>
                 </div>
             </div>
         </section>
-
-        <!-- Create Batch Modal -->
-        <div class="modal fade" id="createBatchModal" tabindex="-1" aria-hidden="true">
-            <div class="modal-dialog">
-                <div class="modal-content">
-                    <div class="modal-header">
-                        <h5 class="modal-title">Create New Batch</h5>
-                        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
-                    </div>
-                    <div class="modal-body">
-                        <form id="batch-form">
-                            <div class="mb-3">
-                                <label class="form-label">Batch Name (Optional)</label>
-                                <input type="text" class="form-control" id="batch-name" placeholder="e.g. January 2023 Batch">
-                            </div>
-                            <div class="mb-3">
-                                <label class="form-label">Batch Type</label>
-                                <div class="form-check">
-                                    <input class="form-check-input" type="radio" name="batch-type" id="batch-type-public" value="Public" checked>
-                                    <label class="form-check-label" for="batch-type-public">
-                                        Public (Visible to all users)
-                                    </label>
-                                </div>
-                                <div class="form-check">
-                                    <input class="form-check-input" type="radio" name="batch-type" id="batch-type-restricted" value="Restricted">
-                                    <label class="form-check-label" for="batch-type-restricted">
-                                        Restricted (Only visible to you and admins)
-                                    </label>
-                                </div>
-                            </div>
-                        </form>
-                    </div>
-                    <div class="modal-footer">
-                        <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
-                        <button type="button" class="btn btn-primary" id="confirm-create-batch">
-                            Create Batch
-                        </button>
-                    </div>
-                </div>
-            </div>
-        </div>
-
-        <!-- Add Students Modal -->
-        <div class="modal fade" id="addStudentsModal" tabindex="-1" aria-hidden="true">
-            <div class="modal-dialog modal-lg">
-                <div class="modal-content">
-                    <div class="modal-header">
-                        <h5 class="modal-title">Add Students to Batch</h5>
-                        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
-                    </div>
-                    <div class="modal-body">
-                        <div class="row g-3">
-                            <div class="col-md-6">
-                                <label class="form-label">Search Student/Associate</label>
-                                <select name="student_ids[]" id="student-select" class="form-control select2" multiple="multiple"></select>
-                            </div>
-                            <div class="col-md-3">
-                                <label class="form-label">Order Type</label>
-                                <select id="order-type" class="form-select">
-                                    <option value="New">New</option>
-                                    <option value="Reissue">Reissue</option>
-                                </select>
-                            </div>
-                            <div class="col-md-3" id="payment-status-container">
-                                <label class="form-label">Payment Status</label>
-                                <select id="payment-status" class="form-select">
-                                    <option value="">Select Status</option>
-                                    <option value="Paid">Paid</option>
-                                    <option value="Unpaid">Unpaid</option>
-                                    <option value="Partial">Partial Payment</option>
-                                    <option value="Waived">Fee Waived</option>
-                                </select>
-                            </div>
-                            <div class="col-12">
-                                <label class="form-label">Remarks</label>
-                                <textarea id="order-remarks" class="form-control" rows="2"></textarea>
-                            </div>
-                        </div>
-                    </div>
-                    <div class="modal-footer">
-                        <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
-                        <button type="button" class="btn btn-primary" id="add-to-batch">
-                            <span class="spinner-border spinner-border-sm d-none" id="add-spinner"></span>
-                            Add to Batch
-                        </button>
-                    </div>
-                </div>
-            </div>
-        </div>
-
-        <!-- Order Confirmation Modal -->
-        <div class="modal fade" id="orderConfirmationModal" tabindex="-1" aria-hidden="true">
-            <div class="modal-dialog">
-                <div class="modal-content">
-                    <div class="modal-header bg-warning text-white">
-                        <h5 class="modal-title">Confirm Order Placement</h5>
-                        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
-                    </div>
-                    <div class="modal-body">
-                        <p>You are about to place orders for the selected batches. This action cannot be undone.</p>
-                        <div class="mb-3">
-                            <label class="form-label">Vendor Name</label>
-                            <input type="text" class="form-control" id="vendor-name" required>
-                        </div>
-                        <div class="mb-3">
-                            <label class="form-label">Admin Remarks</label>
-                            <textarea class="form-control" id="admin-remarks" rows="2"></textarea>
-                        </div>
-                        <div class="mb-3">
-                            <label class="form-label">Order Date & Time</label>
-                            <input type="datetime-local" class="form-control" id="order-date-time" required>
-                        </div>
-                    </div>
-                    <div class="modal-footer">
-                        <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
-                        <button type="button" class="btn btn-warning text-white" id="confirm-place-orders">
-                            <span class="spinner-border spinner-border-sm d-none" id="order-spinner"></span>
-                            Confirm Order Placement
-                        </button>
-                    </div>
-                </div>
-            </div>
-        </div>
-
-        <!-- Edit Order Modal -->
-        <div class="modal fade" id="editOrderModal" tabindex="-1" aria-hidden="true">
-            <div class="modal-dialog">
-                <div class="modal-content">
-                    <div class="modal-header">
-                        <h5 class="modal-title">Edit Order Details</h5>
-                        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
-                    </div>
-                    <div class="modal-body">
-                        <form id="edit-order-form">
-                            <input type="hidden" id="edit-order-id">
-                            <div class="mb-3">
-                                <h6>Student: <span id="edit-student-name"></span> (<span id="edit-student-id"></span>)</h6>
-                            </div>
-                            <div class="mb-3">
-                                <label class="form-label">Order Type</label>
-                                <select id="edit-order-type" class="form-select" required>
-                                    <option value="New">New</option>
-                                    <option value="Reissue">Reissue</option>
-                                </select>
-                            </div>
-                            <div class="mb-3">
-                                <label class="form-label">Payment Status</label>
-                                <select id="edit-payment-status" class="form-select">
-                                    <option value="">Select Status</option>
-                                    <option value="Paid">Paid</option>
-                                    <option value="Unpaid">Unpaid</option>
-                                    <option value="Partial">Partial Payment</option>
-                                    <option value="Waived">Fee Waived</option>
-                                </select>
-                            </div>
-                            <div class="mb-3">
-                                <label class="form-label">Payment ID</label>
-                                <input type="text" id="edit-payment-id" class="form-control" placeholder="Enter Payment ID if applicable">
-                            </div>
-                            <div class="mb-3">
-                                <label class="form-label">Remarks</label>
-                                <textarea id="edit-remarks" class="form-control" rows="3"></textarea>
-                            </div>
-                        </form>
-                    </div>
-                    <div class="modal-footer">
-                        <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
-                        <button type="button" class="btn btn-primary" id="save-order-changes">
-                            <span class="spinner-border spinner-border-sm d-none" id="save-spinner"></span>
-                            Save Changes
-                        </button>
-                    </div>
-                </div>
-            </div>
-        </div>
-
     </main>
 
-    <a href="#" class="back-to-top d-flex align-items-center justify-content-center"><i class="bi bi-arrow-up-short"></i></a>
-    <!-- Bootstrap 5.3 JS Bundle with Popper -->
-    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
-    <!-- Template Main JS File -->
-    <script src="../assets_new/js/main.js"></script>
-
-    <!-- jQuery -->
-    <script src="https://code.jquery.com/jquery-3.6.0.min.js"></script>
-    <!-- Select2 JS -->
-    <script src="https://cdn.jsdelivr.net/npm/select2@4.1.0-rc.0/dist/js/select2.min.js"></script>
-    <!-- Flatpickr -->
-    <script src="https://cdn.jsdelivr.net/npm/flatpickr"></script>
-
-    <script>
-        document.addEventListener("DOMContentLoaded", function() {
-            const orderType = document.getElementById("edit-order-type");
-            const paymentStatus = document.getElementById("edit-payment-status");
-            const paymentId = document.getElementById("edit-payment-id");
-
-            // Function to handle enabling/disabling based on conditions
-            function updateFieldStates() {
-                const orderTypeValue = orderType.value;
-                const paymentStatusValue = paymentStatus.value;
-
-                if (orderTypeValue === "New") {
-                    // For New orders
-                    paymentStatus.value = "";
-                    paymentStatus.disabled = true;
-                    paymentStatus.required = false;
-
-                    paymentId.value = "";
-                    paymentId.disabled = true;
-                    paymentId.required = false;
-
-                } else if (orderTypeValue === "Reissue") {
-                    // For Reissue orders
-                    paymentStatus.disabled = false;
-                    paymentStatus.required = true;
-
-                    if (paymentStatusValue === "Paid") {
-                        paymentId.disabled = false;
-                        paymentId.required = true;
-                    } else {
-                        paymentId.value = "";
-                        paymentId.disabled = true;
-                        paymentId.required = false;
-                    }
-                }
-            }
-
-            // Event listeners
-            orderType.addEventListener("change", updateFieldStates);
-            paymentStatus.addEventListener("change", updateFieldStates);
-
-            // Initialize on modal show (Bootstrap 5 event)
-            const editOrderModal = document.getElementById("editOrderModal");
-            editOrderModal.addEventListener("shown.bs.modal", function() {
-                updateFieldStates();
-            });
-        });
-    </script>
-
-    <script>
-        $(document).ready(function() {
-            let currentBatchId = null;
-            let addedStudentIds = [];
-            let hasOpenPublicBatch = false;
-            const batchModal = new bootstrap.Modal('#createBatchModal');
-            const addStudentsModal = new bootstrap.Modal('#addStudentsModal');
-            const orderConfirmationModal = new bootstrap.Modal('#orderConfirmationModal');
-            let selectedBatches = [];
-
-            // Initialize Select2 when the modal is shown
-            $('#addStudentsModal').on('shown.bs.modal', function() {
-                $('#student-select').select2({
-                    ajax: {
-                        url: 'search_beneficiaries.php',
-                        dataType: 'json',
-                        delay: 500,
-                        data: function(params) {
-                            return {
-                                q: params.term,
-                                isStockout: true
-                            };
-                        },
-                        processResults: function(data) {
-                            return {
-                                results: data.results
-                            };
-                        },
-                        cache: true
-                    },
-                    minimumInputLength: 2,
-                    placeholder: 'Search by ID or Name',
-                    width: '100%',
-                    dropdownParent: $('#addStudentsModal') // This is crucial for proper dropdown positioning
-                });
-            });
-
-            // Destroy Select2 when modal is hidden to prevent issues
-            $('#addStudentsModal').on('hidden.bs.modal', function() {
-                $('#student-select').select2('destroy');
-            });
-
-            // Toggle payment status field based on order type
-            function togglePaymentStatus() {
-                if ($('#order-type').val() === 'Reissue') {
-                    $('#payment-status-container').show();
-                    $('#payment-status').prop('required', true);
-                } else {
-                    $('#payment-status-container').hide();
-                    $('#payment-status').prop('required', false);
-                }
-            }
-
-            // Initialize toggle
-            togglePaymentStatus();
-            $('#order-type').change(togglePaymentStatus);
-
-            // Load all open batches
-            function loadOpenBatches() {
-                $('#batch-list').html('<div class="text-center py-5"><div class="spinner-border text-primary" role="status"><span class="visually-hidden">Loading...</span></div></div>');
-
-                $.get('id_process_order.php', {
-                    action: 'get_open_batches'
-                }, function(response) {
-                    $('#batch-list').empty();
-
-                    if (response.success) {
-                        hasOpenPublicBatch = response.data.some(batch => batch.batch_type === 'Public');
-
-                        if (response.count > 0) {
-                            response.data.forEach(batch => {
-                                const isRestricted = batch.batch_type === 'Restricted';
-                                const isAdmin = <?= $role === 'Admin' ? 'true' : 'false' ?>;
-                                const isCreator = batch.created_by === '<?= $associatenumber ?>';
-
-                                // Show batch only if: public OR (restricted AND (creator OR admin))
-                                if (!isRestricted || isCreator || isAdmin) {
-                                    const batchItem = `
-                            <div class="list-group-item list-group-item-action batch-item ${batch.batch_id === currentBatchId ? 'active' : ''}" 
-                                 data-batch-id="${batch.batch_id}" 
-                                 data-batch-type="${batch.batch_type}"
-                                 data-created-by="${batch.created_by}">
-                                <div class="d-flex w-100 justify-content-between">
-                                    <h6 class="mb-1">${batch.batch_name || 'ID Card Batch'}</h6>
-                                    <span class="badge ${batch.batch_type === 'Public' ? 'bg-primary' : 'bg-secondary'}">
-                                        ${batch.batch_type}
-                                    </span>
-                                </div>
-                                <div class="d-flex justify-content-between mt-1">
-                                <small class="text-muted">
-                                    ${batch.batch_id}
-                                </small>
-                                </div>
-                                <small class="text-muted">
-                                    Created: ${new Date(batch.created_date).toLocaleString()}
-                                </small>
-                                <div class="d-flex justify-content-between mt-1">
-                                    <span class="small">
-                                        <i class="bi bi-person"></i> ${batch.created_by_name}
-                                    </span>
-                                    <span class="badge bg-warning text-dark">
-                                        ${batch.item_count} items
-                                    </span>
-                                </div>
-                            </div>
-                        `;
-                                    $('#batch-list').append(batchItem);
-                                }
-                            });
-                        } else {
-                            $('#batch-list').html(`
-                    <div class="text-center py-4 text-muted">
-                        <i class="bi bi-inbox" style="font-size: 2rem;"></i>
-                        <p class="mt-2">No open batches found</p>
+    <!-- New batch -->
+    <div class="modal fade" id="batchModal" tabindex="-1" aria-hidden="true">
+        <div class="modal-dialog modal-dialog-centered">
+            <div class="modal-content">
+                <div class="modal-header"><h5 class="modal-title">New batch</h5><button type="button" class="btn-close" data-bs-dismiss="modal"></button></div>
+                <div class="modal-body">
+                    <label class="form-label small fw-semibold" for="bName">Name <span class="ic-sub">(optional)</span></label>
+                    <input class="form-control mb-3" id="bName" maxlength="100" placeholder="e.g. January – new admissions">
+                    <label class="form-label small fw-semibold">Who can add to it</label>
+                    <div class="ic-type">
+                        <input type="radio" name="bType" id="tPub" value="Public" checked><label for="tPub"><b><i class="bi bi-people"></i> Public</b><span class="ic-sub">Anyone can add people to it</span></label>
+                        <input type="radio" name="bType" id="tRes" value="Restricted"><label for="tRes"><b><i class="bi bi-lock"></i> Restricted</b><span class="ic-sub">Only you and Admin</span></label>
                     </div>
-                `);
-                        }
-                    } else {
-                        $('#batch-list').html(`
-                <div class="alert alert-danger">
-                    <i class="bi bi-exclamation-triangle"></i> Failed to load batches
+                    <div class="alert alert-warning py-2 small mt-3 mb-0" id="pubWarn" hidden>There is already an open public batch. Adding to it is usually better than starting another.</div>
                 </div>
-            `);
-                    }
-                }, 'json');
-            }
+                <div class="modal-footer"><button class="btn btn-light" data-bs-dismiss="modal">Cancel</button><button class="btn btn-primary" id="bCreate">Create batch</button></div>
+            </div>
+        </div>
+    </div>
 
-            // Load batch details
-            function loadBatchDetails(batchId) {
-                currentBatchId = batchId;
-                $('.batch-item').removeClass('active');
-                $(`.batch-item[data-batch-id="${batchId}"]`).addClass('active');
-
-                $('#batch-details-container').html(`
-                    <div class="text-center py-5">
-                        <div class="spinner-border text-primary" role="status">
-                            <span class="visually-hidden">Loading...</span>
-                        </div>
+    <!-- Add people -->
+    <div class="modal fade" id="addModal" tabindex="-1" aria-hidden="true">
+        <div class="modal-dialog modal-dialog-centered">
+            <div class="modal-content">
+                <div class="modal-header"><h5 class="modal-title">Add to the batch</h5><button type="button" class="btn-close" data-bs-dismiss="modal"></button></div>
+                <div class="modal-body">
+                    <label class="form-label small fw-semibold">Students or associates *</label>
+                    <select id="addWho" multiple></select>
+                    <div class="ic-sub mt-1 mb-3">You can pick several. People already in this batch, or waiting in another batch, are skipped.</div>
+                    <label class="form-label small fw-semibold">Card</label>
+                    <div class="ic-type mb-3">
+                        <input type="radio" name="aType" id="aNew" value="New" checked><label for="aNew"><b>New</b><span class="ic-sub">First ID card</span></label>
+                        <input type="radio" name="aType" id="aRe" value="Reissue"><label for="aRe"><b>Reissue</b><span class="ic-sub">Lost or damaged card</span></label>
                     </div>
-                `);
-
-                $.get('id_process_order.php', {
-                    action: 'get_batch_details',
-                    batch_id: batchId
-                }, function(response) {
-                    if (response.success) {
-                        const batch = response.batch;
-                        const items = response.items;
-                        const isAdmin = <?= $role === 'Admin' ? 'true' : 'false' ?>;
-                        const isCreator = batch.created_by === '<?= $associatenumber ?>';
-                        const canEdit = batch.status === 'Pending' && (isCreator || isAdmin);
-
-                        $('#current-batch-title').html(`
-                            ${batch.batch_name || 'ID Card Batch'} 
-                            <span class="badge ${batch.batch_type === 'Public' ? 'bg-primary' : 'bg-secondary'}">
-                                ${batch.batch_type}
-                            </span>
-                            <span class="badge ${batch.status === 'Pending' ? 'bg-warning text-dark' : 'bg-success'}">
-                                ${batch.status}
-                            </span>
-                        `);
-
-                        let batchDetails = `
-    <div class="batch-header d-flex justify-content-between align-items-center">
-        <div>
-            <span class="text-muted">Created by ${batch.created_by_name} on ${new Date(batch.created_date).toLocaleString()}</span>
-        </div>
-        <div>
-            <button class="btn btn-sm btn-primary" id="add-students-btn">
-                <i class="bi bi-plus-lg"></i> Add Students
-            </button>
+                    <div class="mb-3" id="aPayBox" hidden><label class="form-label small fw-semibold" for="aPay">Payment *</label>
+                        <select class="form-select" id="aPay"><option value="">Choose</option><option>Paid</option><option>Unpaid</option><option>Partial Payment</option><option>Fee Waived</option></select></div>
+                    <label class="form-label small fw-semibold" for="aRemarks">Remarks</label>
+                    <textarea class="form-control" id="aRemarks" rows="2" maxlength="500"></textarea>
+                </div>
+                <div class="modal-footer"><button class="btn btn-light" data-bs-dismiss="modal">Cancel</button><button class="btn btn-primary" id="aGo"><i class="bi bi-plus-lg"></i> Add</button></div>
+            </div>
         </div>
     </div>
-    <div class="table-responsive mt-3">
-        <table class="table table-hover align-middle" id="batch-items-table">
-            <thead class="table-light">
-                <tr>
-                    <th style="width: 40px;">
-                        <input type="checkbox" class="form-check-input" id="select-all-items">
-                    </th>
-                    <th>Photo</th>
-                    <th>ID</th>
-                    <th>Name</th>
-                    <th>Status</th>
-                    <th>Type</th>
-                    <th>Payment</th>
-                    <th>Payment Id</th>
-                    <th>Remarks</th>
-                    <th>Last Issued</th>
-                    <th>Times Issued</th>
-                    <th>Requested By</th>
-                    <th>Date</th>
-                    ${canEdit ? '<th>Actions</th>' : ''}
-                </tr>
-            </thead>
-            <tbody>
-`;
 
-                        if (items.length > 0) {
-                            addedStudentIds = [];
-                            items.forEach(item => {
-                                addedStudentIds.push(item.student_id);
-
-                                batchDetails += `
-        <tr data-item-id="${item.id}">
-            <td>
-                <input type="checkbox" class="form-check-input item-checkbox" value="${item.id}">
-            </td>
-            <td>
-                <img src="${item.photourl || 'default_photo.jpg'}" class="student-photo"/>
-            </td>
-            <td>${item.student_id}</td>
-                                        <td>${item.studentname}</td>
-                                        <td>${item.filterstatus}</td>
-                                        <td>
-                                            <span class="badge ${item.order_type === 'New' ? 'bg-primary' : 'bg-secondary'}">
-                                                ${item.order_type}
-                                            </span>
-                                        </td>
-                                        <td>${item.payment_status || '-'}</td>
-                                        <td>${item.payment_id || '-'}</td>
-                                        <td>${item.remarks || '-'}</td>
-                                        <td>${item.last_issued ? new Date(item.last_issued).toLocaleDateString('en-GB') : '-'}</td>
-                                        <td>${item.times_issued || '-'}</td>
-                                        <td>${item.order_placed_by_name}</td>
-                                        <td>${item.order_date ? new Date(item.order_date).toLocaleDateString('en-GB') : '-'}</td>
-                                        ${canEdit ? `
-                                        <td>
-                                            <div class="btn-group btn-group-sm">
-                                                <button class="btn btn-outline-primary edit-order-btn" data-id="${item.id}">
-                                                    <i class="bi bi-pencil"></i>
-                                                </button>
-                                                <button class="btn btn-outline-danger remove-item" data-id="${item.id}">
-                                                    <i class="bi bi-trash"></i>
-                                                </button>
-                                            </div>
-                                        </td>
-                                        ` : ''}
-                                    </tr>
-                                `;
-                            });
-                        } else {
-                            batchDetails += `
-        <tr>
-            <td colspan="${canEdit ? 14 : 13}" class="text-center py-4 text-muted">
-                <i class="bi bi-inbox"></i> No items in this batch
-            </td>
-        </tr>
-    `;
-                        }
-
-                        batchDetails += `
-                                    </tbody>
-                                </table>
-                            </div>
-                        `;
-
-                        // Add batch actions for admin
-                        if (isAdmin) {
-                            batchDetails += `
-    <div class="batch-actions d-flex justify-content-between align-items-center mt-3">
-        <div>
-            <span class="text-muted"><span id="selected-count">0</span> of ${items.length} selected</span>
-        </div>
-        <div>
-            ${items.length > 0 && batch.status === 'Pending' ? `
-            <button class="btn btn-sm btn-success" id="place-order-btn" data-batch-id="${batch.batch_id}">
-                <i class="bi bi-send-check"></i> Place Order for All
-            </button>
-            ` : ''}
-            <button class="btn btn-sm btn-secondary ms-2" id="export-batch-btn" data-batch-id="${batch.batch_id}">
-                <i class="bi bi-download"></i> <span id="export-btn-label">Export All</span>
-            </button>
+    <!-- Edit one -->
+    <div class="modal fade" id="editModal" tabindex="-1" aria-hidden="true">
+        <div class="modal-dialog modal-dialog-centered">
+            <div class="modal-content">
+                <div class="modal-header"><div><h5 class="modal-title mb-0">Edit</h5><div class="ic-sub" id="eWho"></div></div><button type="button" class="btn-close" data-bs-dismiss="modal"></button></div>
+                <div class="modal-body">
+                    <input type="hidden" id="eId">
+                    <div class="row g-2 mb-2">
+                        <div class="col-6"><label class="form-label small fw-semibold" for="eType">Card</label><select class="form-select" id="eType"><option>New</option><option>Reissue</option></select></div>
+                        <div class="col-6"><label class="form-label small fw-semibold" for="ePay">Payment</label><select class="form-select" id="ePay"><option value="">—</option><option>Paid</option><option>Unpaid</option><option>Partial Payment</option><option>Fee Waived</option></select></div>
+                    </div>
+                    <div class="mb-2"><label class="form-label small fw-semibold" for="ePid">Payment ID</label><input class="form-control" id="ePid" maxlength="60"></div>
+                    <label class="form-label small fw-semibold" for="eRemarks">Remarks</label><textarea class="form-control" id="eRemarks" rows="2" maxlength="500"></textarea>
+                </div>
+                <div class="modal-footer"><button class="btn btn-light" data-bs-dismiss="modal">Cancel</button><button class="btn btn-primary" id="eGo">Save</button></div>
+            </div>
         </div>
     </div>
-    `;
-                        }
 
-                        $('#batch-details-container').html(batchDetails);
+    <!-- Place order (Admin) -->
+    <div class="modal fade" id="orderModal" tabindex="-1" aria-hidden="true">
+        <div class="modal-dialog modal-dialog-centered">
+            <div class="modal-content">
+                <div class="modal-header"><div><h5 class="modal-title mb-0">Place the order</h5><div class="ic-sub" id="oWhat"></div></div><button type="button" class="btn-close" data-bs-dismiss="modal"></button></div>
+                <div class="modal-body">
+                    <div class="mb-2"><label class="form-label small fw-semibold" for="oVendor">Vendor *</label><input class="form-control" id="oVendor" maxlength="120" list="vendorList"><datalist id="vendorList"></datalist></div>
+                    <div class="mb-2"><label class="form-label small fw-semibold" for="oDate">Ordered on *</label><input type="datetime-local" class="form-control" id="oDate"></div>
+                    <label class="form-label small fw-semibold" for="oRemarks">Remarks for the order</label><textarea class="form-control" id="oRemarks" rows="2" maxlength="500"></textarea>
+                    <div class="ic-sub mt-2">All cards in the batch move to <b>Ordered</b>. You'll find them in Order history to mark as delivered.</div>
+                </div>
+                <div class="modal-footer"><button class="btn btn-light" data-bs-dismiss="modal">Cancel</button><button class="btn btn-success" id="oGo"><i class="bi bi-send-check"></i> Place order</button></div>
+            </div>
+        </div>
+    </div>
 
-                        // Set up event handlers
-                        $('#add-students-btn').click(function() {
-                            addStudentsModal.show();
-                        });
+    <a href="#" class="back-to-top d-flex align-items-center justify-content-center"><i class="bi bi-arrow-up-short"></i></a>
+    <script src="https://code.jquery.com/jquery-3.7.1.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.2.3/dist/js/bootstrap.bundle.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/select2@4.0.13/dist/js/select2.min.js"></script>
+    <script src="../assets_new/js/main.js"></script>
+    <script>
+        (function () {
+            const API = 'id_process_order.php', ME = <?= json_encode($associatenumber) ?>, IS_ADMIN = <?= json_encode($isAdmin) ?>;
+            const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+            const dt = s => s ? new Date(String(s).replace(' ', 'T')).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }) : '—';
+            const get = p => fetch(API + '?' + new URLSearchParams(p)).then(r => r.json());
+            const post = p => fetch(API, { method: 'POST', body: new URLSearchParams(p) }).then(r => r.json());
+            const say = (m, t = 'success') => { const b = document.getElementById('alertBox'); b.innerHTML = `<div class="alert alert-${t} alert-dismissible fade show" style="white-space:pre-line">${esc(m)}<button type="button" class="btn-close" data-bs-dismiss="alert"></button></div>`; if (t === 'success') setTimeout(() => b.innerHTML = '', 6000); };
+            const M = id => new bootstrap.Modal(document.getElementById(id));
+            const batchModal = M('batchModal'), addModal = M('addModal'), editModal = M('editModal'), orderModal = M('orderModal');
+            let batches = [], cur = new URLSearchParams(location.search).get('batch'), curData = null;
 
-                        /* ===== Selection logic ===== */
-                        function updateSelectionUI() {
-                            const total = $('.item-checkbox').length;
-                            const checked = $('.item-checkbox:checked').length;
-
-                            $('#selected-count').text(checked);
-
-                            // Sync "Select All" checkbox state
-                            $('#select-all-items').prop('checked', total > 0 && checked === total);
-                            $('#select-all-items').prop('indeterminate', checked > 0 && checked < total);
-
-                            // Update the single Export button's label dynamically
-                            if (checked > 0) {
-                                $('#export-btn-label').text(`Export Selected (${checked})`);
-                            } else {
-                                $('#export-btn-label').text('Export All');
-                            }
-                        }
-
-                        // Select All checkbox
-                        $(document).off('change', '#select-all-items').on('change', '#select-all-items', function() {
-                            const isChecked = $(this).prop('checked');
-                            $('.item-checkbox').prop('checked', isChecked);
-                            updateSelectionUI();
-                        });
-
-                        // Individual checkbox
-                        $(document).off('change', '.item-checkbox').on('change', '.item-checkbox', function() {
-                            updateSelectionUI();
-                        });
-
-                        // Initialize UI (in case checkboxes were previously checked)
-                        updateSelectionUI();
-                        /* ===== End selection logic ===== */
-
-                        $('.remove-item').click(function() {
-                            const itemId = $(this).data('id');
-                            if (confirm('Are you sure you want to remove this item from the batch?')) {
-                                const btn = $(this);
-                                btn.html('<span class="spinner-border spinner-border-sm"></span>');
-                                btn.prop('disabled', true);
-
-                                $.post('id_process_order.php', {
-                                    action: 'remove_item',
-                                    id: itemId
-                                }, function(response) {
-                                    if (response.success) {
-                                        loadBatchDetails(currentBatchId);
-                                        loadOpenBatches();
-                                    } else {
-                                        alert(response.message);
-                                        btn.html('<i class="bi bi-trash"></i>');
-                                        btn.prop('disabled', false);
-                                    }
-                                }, 'json');
-                            }
-                        });
-
-                        // Top of your script (with other modal declarations)
-                        const editOrderModal = new bootstrap.Modal('#editOrderModal');
-                        let currentEditOrderId = null; // Track currently edited order
-
-                        // Ensure handler is only bound once
-                        $(document).off('click', '.edit-order-btn').on('click', '.edit-order-btn', function() {
-                            const orderId = $(this).data('id');
-                            const btn = $(this);
-                            const row = btn.closest('tr');
-
-                            btn.html('<span class="spinner-border spinner-border-sm"></span>')
-                                .prop('disabled', true);
-
-                            $.get('id_process_order.php', {
-                                    action: 'get_order_details',
-                                    id: orderId
-                                })
-                                .done(function(response) {
-                                    if (response.success) {
-                                        currentEditOrderId = orderId;
-                                        $('#edit-student-name').text(row.find('td:eq(2)').text());
-                                        $('#edit-student-id').text(row.find('td:eq(1)').text());
-                                        $('#edit-order-id').val(orderId);
-                                        $('#edit-order-type').val(response.data.order_type);
-                                        $('#edit-payment-status').val(response.data.payment_status || '');
-                                        $('#edit-remarks').val(response.data.remarks || '');
-
-                                        editOrderModal.show();
-                                    } else {
-                                        alert(response.message);
-                                    }
-                                })
-                                .always(function() {
-                                    btn.html('<i class="bi bi-pencil"></i>').prop('disabled', false);
-                                });
-                        });
-
-                        // Save handler – only bound once
-                        $(document).off('click', '#save-order-changes').on('click', '#save-order-changes', function() {
-                            const btn = $(this);
-                            btn.prop('disabled', true);
-                            $('#save-spinner').removeClass('d-none');
-
-                            const orderType = $('#edit-order-type').val();
-                            const paymentStatus = $('#edit-payment-status').val();
-                            const paymentId = $('#edit-payment-id').val().trim();
-
-                            // Validation logic
-                            if (orderType === 'Reissue') {
-                                if (!paymentStatus) {
-                                    alert('Please select a Payment Status for Reissue orders.');
-                                    btn.prop('disabled', false);
-                                    $('#save-spinner').addClass('d-none');
-                                    return;
-                                }
-
-                                if ((paymentStatus === 'Paid' || paymentStatus === 'Partial') && !paymentId) {
-                                    alert('Please enter a Payment ID for Paid status.');
-                                    btn.prop('disabled', false);
-                                    $('#save-spinner').addClass('d-none');
-                                    return;
-                                }
-                            }
-
-                            $.post('id_process_order.php', {
-                                    action: 'update_order',
-                                    id: $('#edit-order-id').val(),
-                                    order_type: $('#edit-order-type').val(),
-                                    payment_status: $('#edit-payment-status').val(),
-                                    payment_id: $('#edit-payment-id').val().trim(),
-                                    remarks: $('#edit-remarks').val()
-                                })
-                                .done(function(response) {
-                                    if (response.success) {
-                                        editOrderModal.hide();
-                                        loadBatchDetails(currentBatchId);
-                                        loadOpenBatches();
-                                    } else {
-                                        alert(response.message);
-                                    }
-                                })
-                                .always(function() {
-                                    btn.prop('disabled', false);
-                                    $('#save-spinner').addClass('d-none');
-                                });
-                        });
-
-                        // Cleanup form on modal hide
-                        $('#editOrderModal').on('hidden.bs.modal', function() {
-                            $(this).find('form')[0].reset();
-                            currentEditOrderId = null;
-                        });
-
-                        if (isAdmin) {
-                            // Place order button click
-                            $('#place-order-btn').click(function() {
-                                selectedBatches = [$(this).data('batch-id')];
-                                orderConfirmationModal.show();
-                            });
-
-                            $('#export-batch-btn').click(function() {
-                                const batchId = $(this).data('batch-id');
-                                const selectedIds = $('.item-checkbox:checked').map(function() {
-                                    return $(this).val();
-                                }).get();
-
-                                let url = 'id_export_batch.php?batch_id=' + encodeURIComponent(batchId);
-
-                                // If any items are selected, export only those
-                                if (selectedIds.length > 0) {
-                                    url += '&ids=' + encodeURIComponent(selectedIds.join(','));
-                                }
-
-                                window.location.href = url;
-                            });
-                        }
-                    } else {
-                        $('#batch-details-container').html(`
-                            <div class="alert alert-danger">
-                                <i class="bi bi-exclamation-triangle"></i> ${response.message || 'Failed to load batch details'}
-                            </div>
-                        `);
-                    }
-                }, 'json');
+            // ---------- Batch list ----------
+            function loadList() {
+                return get({ action: 'get_open_batches' }).then(d => {
+                    batches = (d.data || []).filter(b => b.batch_type !== 'Restricted' || b.created_by === ME || IS_ADMIN);
+                    document.getElementById('batchCount').textContent = batches.length ? batches.length + ' open' : '';
+                    document.getElementById('stOpen').textContent = batches.length;
+                    document.getElementById('stWait').textContent = batches.reduce((n, b) => n + (+b.item_count || 0), 0);
+                    document.getElementById('batchList').innerHTML = batches.length ? batches.map(b => `<div class="ic-b ${b.batch_id === cur ? 'on' : ''}" data-id="${esc(b.batch_id)}">
+                        <div class="d-flex justify-content-between gap-2"><span class="nm">${esc(b.batch_name || 'ID card batch')}</span><span class="rm-pill ${b.batch_type === 'Public' ? 'info' : 'muted'}">${b.batch_type === 'Public' ? 'Public' : '<i class="bi bi-lock"></i> Restricted'}</span></div>
+                        <div class="ic-sub">${esc(b.batch_id)}</div>
+                        <div class="d-flex justify-content-between mt-1"><span class="ic-sub"><i class="bi bi-person"></i> ${esc(b.created_by_name)} · ${dt(b.created_date)}</span><span class="cnt">${+b.item_count} <span class="ic-sub">card${+b.item_count === 1 ? '' : 's'}</span></span></div></div>`).join('')
+                        : '<div class="rm-empty py-4"><i class="bi bi-inbox"></i>No open batches. Start a new one.</div>';
+                    if (!cur && batches.length) cur = batches[0].batch_id;
+                }).catch(() => document.getElementById('batchList').innerHTML = '<div class="text-danger small p-2">Could not load the batches.</div>');
             }
+            document.getElementById('batchList').addEventListener('click', e => { const b = e.target.closest('.ic-b'); if (b) open(b.dataset.id); });
 
-            // Create new batch
-            $('#create-new-batch').click(function() {
-                $('#public-batch-warning').addClass('d-none');
-                $('#batch-form')[0].reset();
-                batchModal.show();
+            // ---------- One batch ----------
+            function open(id) {
+                cur = id;
+                document.querySelectorAll('.ic-b').forEach(x => x.classList.toggle('on', x.dataset.id === id));
+                const u = new URL(location.href); u.searchParams.set('batch', id); history.replaceState(null, '', u);
+                const pane = document.getElementById('batchPane');
+                pane.innerHTML = '<div class="text-center py-5"><span class="spinner-border text-primary"></span></div>';
+                get({ action: 'get_batch_details', batch_id: id }).then(d => {
+                    if (!d.success) { pane.innerHTML = `<div class="rm-empty py-5"><i class="bi bi-exclamation-circle"></i>${esc(d.message || 'Batch not found')}</div>`; return; }
+                    curData = d; draw();
+                }).catch(() => pane.innerHTML = '<div class="rm-empty py-5"><i class="bi bi-wifi-off"></i>Could not load the batch.</div>');
+            }
+            function draw() {
+                const { batch: b, items } = curData, pane = document.getElementById('batchPane');
+                const canAdd = b.status === 'Pending';                                   // anyone who can see an open batch can add to it
+                const canEdit = b.status === 'Pending' && (b.created_by === ME || IS_ADMIN);   // edit / remove: batch creator or Admin
+                const reissues = items.filter(i => i.order_type === 'Reissue').length;
+                pane.innerHTML = `<div class="ic-head"><div><div class="d-flex gap-2 align-items-center flex-wrap"><b style="font-size:1.05rem">${esc(b.batch_name || 'ID card batch')}</b>
+                        <span class="rm-pill ${b.batch_type === 'Public' ? 'info' : 'muted'}">${esc(b.batch_type)}</span><span class="rm-pill ${b.status === 'Pending' ? 'wait' : 'ok'}">${b.status === 'Pending' ? 'Collecting' : esc(b.status)}</span></div>
+                        <div class="ic-sub">${esc(b.batch_id)} · started by ${esc(b.created_by_name)} on ${dt(b.created_date)} · ${items.length} card${items.length === 1 ? '' : 's'}${reissues ? ` (${reissues} reissue)` : ''}</div></div>
+                        ${canAdd ? '<button class="btn btn-sm btn-primary" id="addBtn"><i class="bi bi-person-plus"></i> Add people</button>' : ''}</div>
+                    ${items.length ? `<div class="table-responsive"><table class="ic-t"><thead><tr>${IS_ADMIN ? '<th style="width:32px"><input type="checkbox" class="form-check-input" id="selAll"></th>' : ''}<th>Person</th><th>Card</th><th>Payment</th><th>Remarks</th><th>Issued before</th><th>Requested</th>${canEdit ? '<th></th>' : ''}</tr></thead><tbody>
+                        ${items.map(i => `<tr data-id="${i.id}">
+                            ${IS_ADMIN ? `<td><input type="checkbox" class="form-check-input pick" value="${i.id}"></td>` : ''}
+                            <td><div class="d-flex gap-2 align-items-center">${i.photourl ? `<img class="ic-ph" src="${esc(i.photourl)}" alt="" loading="lazy" onerror="this.outerHTML='<span class=&quot;ic-ph&quot;><i class=&quot;bi bi-person&quot;></i></span>'">` : '<span class="ic-ph"><i class="bi bi-person"></i></span>'}
+                                <div><b>${esc(i.studentname || '—')}</b><div class="ic-sub">${esc(i.student_id)}${i.class ? ' · ' + esc(i.class) : ''}${i.filterstatus && i.filterstatus !== 'Active' ? ` · <span class="text-danger">${esc(i.filterstatus)}</span>` : ''}</div></div></div></td>
+                            <td><span class="rm-pill ${i.order_type === 'New' ? 'info' : 'muted'}">${esc(i.order_type)}</span></td>
+                            <td>${esc(i.payment_status || '—')}${i.payment_id ? `<div class="ic-sub">${esc(i.payment_id)}</div>` : ''}</td>
+                            <td class="ic-sub" style="max-width:200px">${esc(i.remarks || '—')}</td>
+                            <td>${+i.times_issued ? `${+i.times_issued}×<div class="ic-sub">last ${dt(i.last_issued)}</div>` : '<span class="ic-sub">never</span>'}</td>
+                            <td>${esc(i.order_placed_by_name)}<div class="ic-sub">${dt(i.order_date)}</div></td>
+                            ${canEdit ? `<td class="text-end" style="white-space:nowrap"><button class="btn btn-sm btn-light js-edit" title="Edit"><i class="bi bi-pencil"></i></button> <button class="btn btn-sm btn-light js-rm" title="Remove"><i class="bi bi-trash"></i></button></td>` : ''}
+                        </tr>`).join('')}</tbody></table></div>`
+                        : `<div class="rm-empty py-5"><i class="bi bi-person-vcard"></i>No one in this batch yet.${canAdd ? '<div class="mt-2"><button class="btn btn-sm btn-primary" id="addBtn2"><i class="bi bi-person-plus"></i> Add people</button></div>' : ''}</div>`}
+                    ${IS_ADMIN && items.length ? `<div class="ic-bar"><span id="selInfo">${items.length} card${items.length === 1 ? '' : 's'} in this batch</span><span class="d-flex gap-2">
+                        <button class="btn btn-sm btn-outline-light" id="expBtn"><i class="bi bi-download"></i> <span id="expLabel">Export all</span></button>
+                        ${b.status === 'Pending' ? '<button class="btn btn-sm btn-success" id="placeBtn"><i class="bi bi-send-check"></i> Place order</button>' : ''}</span></div>` : ''}`;
+                ['addBtn', 'addBtn2'].forEach(x => document.getElementById(x)?.addEventListener('click', openAdd));
+                const picks = () => [...pane.querySelectorAll('.pick:checked')].map(c => c.value);
+                const sync = () => {
+                    const n = picks().length;
+                    pane.querySelectorAll('.pick').forEach(c => c.closest('tr').classList.toggle('sel', c.checked));
+                    const lab = document.getElementById('expLabel'); if (lab) lab.textContent = n ? `Export ${n} selected` : 'Export all';
+                    const info = document.getElementById('selInfo'); if (info) info.textContent = n ? `${n} of ${items.length} selected` : `${items.length} card${items.length === 1 ? '' : 's'} in this batch`;
+                };
+                document.getElementById('selAll')?.addEventListener('change', e => { pane.querySelectorAll('.pick').forEach(c => c.checked = e.target.checked); sync(); });
+                pane.addEventListener('change', e => { if (e.target.classList.contains('pick')) sync(); });
+                document.getElementById('expBtn')?.addEventListener('click', () => { const ids = picks(); location.href = 'id_export_batch.php?batch_id=' + encodeURIComponent(b.batch_id) + (ids.length ? '&ids=' + ids.join(',') : ''); });
+                document.getElementById('placeBtn')?.addEventListener('click', () => {
+                    document.getElementById('oWhat').textContent = `${b.batch_name || b.batch_id} · ${items.length} card${items.length === 1 ? '' : 's'}`;
+                    const now = new Date(); now.setMinutes(now.getMinutes() - now.getTimezoneOffset());
+                    document.getElementById('oDate').value = now.toISOString().slice(0, 16);
+                    try { const v = JSON.parse(localStorage.getItem('icVendors') || '[]'); document.getElementById('vendorList').innerHTML = v.map(x => `<option value="${esc(x)}">`).join(''); if (v[0]) document.getElementById('oVendor').value = v[0]; } catch (e) {}
+                    orderModal.show();
+                });
+                pane.querySelectorAll('.js-edit').forEach(btn => btn.onclick = () => {
+                    const i = items.find(x => x.id == btn.closest('tr').dataset.id);
+                    document.getElementById('eId').value = i.id; document.getElementById('eWho').textContent = `${i.studentname} · ${i.student_id}`;
+                    document.getElementById('eType').value = i.order_type; document.getElementById('ePay').value = i.payment_status || '';
+                    document.getElementById('ePid').value = i.payment_id || ''; document.getElementById('eRemarks').value = i.remarks || '';
+                    editRules(); editModal.show();
+                });
+                pane.querySelectorAll('.js-rm').forEach(btn => btn.onclick = () => {
+                    const i = items.find(x => x.id == btn.closest('tr').dataset.id);
+                    if (!confirm(`Remove ${i.studentname} (${i.student_id}) from this batch?`)) return;
+                    post({ action: 'remove_item', id: i.id }).then(d => { if (d.success) { say('Removed.'); refresh(); } else say(d.message || 'Could not remove.', 'danger'); });
+                });
+            }
+            const refresh = () => loadList().then(() => cur && open(cur));
+
+            // ---------- New batch ----------
+            document.getElementById('newBatchBtn').onclick = () => { document.getElementById('bName').value = ''; document.getElementById('tPub').checked = true; pubWarn(); batchModal.show(); };
+            const pubWarn = () => document.getElementById('pubWarn').hidden = !(document.getElementById('tPub').checked && batches.some(b => b.batch_type === 'Public'));
+            document.querySelectorAll('[name=bType]').forEach(r => r.onchange = pubWarn);
+            document.getElementById('bCreate').onclick = function () {
+                const type = document.querySelector('[name=bType]:checked').value;
+                this.disabled = true;
+                post({ action: 'create_batch', batch_name: document.getElementById('bName').value.trim(), batch_type: type, created_by: ME }).then(d => {
+                    this.disabled = false;
+                    if (!d.success) return alert(d.message || 'Could not create the batch.');
+                    batchModal.hide(); cur = d.batch_id; refresh(); say('Batch started. Add people to it.');
+                }).catch(() => { this.disabled = false; alert('Could not create the batch.'); });
+            };
+
+            // ---------- Add people ----------
+            $('#addWho').select2({
+                ajax: { url: 'search_beneficiaries.php', dataType: 'json', delay: 400, data: p => ({ q: p.term, isStockout: true }), processResults: d => ({ results: d.results || [] }), cache: true },
+                minimumInputLength: 2, placeholder: 'Type a name or ID', theme: 'bootstrap-5', width: '100%', dropdownParent: $('#addModal')
             });
+            const payRule = () => { const re = document.getElementById('aRe').checked; document.getElementById('aPayBox').hidden = !re; if (!re) document.getElementById('aPay').value = ''; };
+            document.querySelectorAll('[name=aType]').forEach(r => r.onchange = payRule);
+            function openAdd() { $('#addWho').val(null).trigger('change'); document.getElementById('aNew').checked = true; document.getElementById('aRemarks').value = ''; payRule(); addModal.show(); }
+            document.getElementById('aGo').onclick = async function () {
+                const ids = $('#addWho').val() || [], type = document.querySelector('[name=aType]:checked').value, pay = document.getElementById('aPay').value;
+                if (!ids.length) return alert('Please choose at least one person.');
+                if (type === 'Reissue' && !pay) return alert('Please choose the payment for a reissue.');
+                const inBatch = new Set((curData?.items || []).map(i => i.student_id));
+                const fresh = ids.filter(i => !inBatch.has(i)), skipped = ids.filter(i => inBatch.has(i));
+                this.disabled = true; this.innerHTML = '<span class="spinner-border spinner-border-sm"></span> Adding…';
+                const res = await Promise.all(fresh.map(id => post({ action: 'add', batch_id: cur, student_id: id, order_type: type, payment_status: pay, remarks: document.getElementById('aRemarks').value.trim() }).catch(() => ({ success: false, message: 'Network error', student_id: id }))));
+                this.disabled = false; this.innerHTML = '<i class="bi bi-plus-lg"></i> Add';
+                const ok = res.filter(r => r.success).length, bad = res.filter(r => !r.success);
+                addModal.hide(); refresh();
+                let m = `Added ${ok} of ${ids.length}.`;
+                if (skipped.length) m += `\nAlready in this batch: ${skipped.join(', ')}`;
+                bad.forEach(r => m += `\n${r.student_id || ''}: ${r.message}`);
+                say(m, bad.length || skipped.length ? 'warning' : 'success');
+            };
 
-            $('#confirm-create-batch').click(function() {
-                const batchName = $('#batch-name').val();
-                const batchType = $('input[name="batch-type"]:checked').val();
+            // ---------- Edit ----------
+            function editRules() {
+                const re = document.getElementById('eType').value === 'Reissue', pay = document.getElementById('ePay'), pid = document.getElementById('ePid');
+                pay.disabled = !re; if (!re) pay.value = '';
+                pid.disabled = !(re && pay.value === 'Paid'); if (pid.disabled) pid.value = '';
+            }
+            ['eType', 'ePay'].forEach(id => document.getElementById(id).onchange = editRules);
+            document.getElementById('eGo').onclick = () => {
+                const t = document.getElementById('eType').value, p = document.getElementById('ePay').value, pid = document.getElementById('ePid').value.trim();
+                if (t === 'Reissue' && !p) return alert('Please choose the payment for a reissue.');
+                if (t === 'Reissue' && p === 'Paid' && !pid) return alert('Please enter the payment ID.');
+                post({ action: 'update_order', id: document.getElementById('eId').value, order_type: t, payment_status: p, payment_id: pid, remarks: document.getElementById('eRemarks').value.trim() })
+                    .then(d => { if (d.success) { editModal.hide(); say('Saved.'); open(cur); } else alert(d.message || 'Could not save.'); });
+            };
 
-                const btn = $(this);
-                btn.html('<span class="spinner-border spinner-border-sm"></span> Creating...');
-                btn.prop('disabled', true);
+            // ---------- Place order (Admin) ----------
+            document.getElementById('oGo').onclick = function () {
+                const v = document.getElementById('oVendor').value.trim(), dte = document.getElementById('oDate').value;
+                if (!v) return alert('Please enter the vendor.');
+                if (!dte) return alert('Please choose when it was ordered.');
+                this.disabled = true;
+                post({ action: 'place_orders', batch_ids: JSON.stringify([cur]), vendor_name: v, order_date: dte.replace('T', ' ') + ':00', admin_remarks: document.getElementById('oRemarks').value.trim() }).then(d => {
+                    this.disabled = false;
+                    if (!d.success) return alert(d.message || 'Could not place the order.');
+                    try { const list = JSON.parse(localStorage.getItem('icVendors') || '[]').filter(x => x !== v); list.unshift(v); localStorage.setItem('icVendors', JSON.stringify(list.slice(0, 8))); } catch (e) {}
+                    orderModal.hide(); say(`Order placed with ${v}. Track it in Order history.`); cur = null; history.replaceState(null, '', 'icom.php');
+                    document.getElementById('batchPane').innerHTML = `<div class="rm-empty py-5"><i class="bi bi-truck"></i>Order placed. <a href="id_history.php?status=Ordered">Open Order history</a></div>`;
+                    loadList();
+                }).catch(() => { this.disabled = false; alert('Could not place the order.'); });
+            };
 
-                // Check if trying to create public batch when one exists
-                if (batchType === 'Public' && hasOpenPublicBatch) {
-                    if (!confirm('There is already an open public batch. Are you sure you want to create another public batch?')) {
-                        btn.html('Create Batch');
-                        btn.prop('disabled', false);
-                        return;
-                    }
-                }
-
-                $.post('id_process_order.php', {
-                        action: 'create_batch',
-                        batch_name: batchName,
-                        batch_type: batchType,
-                        created_by: '<?= $associatenumber ?>'
-                    }, function(response) {
-                        if (response.success) {
-                            batchModal.hide();
-                            currentBatchId = response.batch_id;
-                            loadOpenBatches();
-                            loadBatchDetails(response.batch_id);
-                        } else {
-                            alert(response.message);
-                            btn.html('Create Batch');
-                            btn.prop('disabled', false);
-                        }
-                    }, 'json')
-                    .fail(() => {
-                        alert('An error occurred while creating the batch');
-                        btn.html('Create Batch');
-                        btn.prop('disabled', false);
-                    });
-            });
-
-            // Add students to batch
-            $('#add-to-batch').click(function() {
-                const selectedValues = $('#student-select').val();
-                if (!selectedValues || selectedValues.length === 0) {
-                    alert('Please select at least one student');
-                    return;
-                }
-
-                if ($('#order-type').val() === 'Reissue' && !$('#payment-status').val()) {
-                    alert('Payment status is required for Reissue orders');
-                    return;
-                }
-
-                const duplicates = selectedValues.filter(id => addedStudentIds.includes(id));
-                if (duplicates.length > 0) {
-                    alert(`These profiles are already in the batch: ${duplicates.join(', ')}`);
-                    return;
-                }
-
-                const btn = $(this);
-                const spinner = $('#add-spinner');
-                btn.prop('disabled', true);
-                spinner.removeClass('d-none');
-
-                const promises = selectedValues.map(studentId =>
-                    $.post('id_process_order.php', {
-                        action: 'add',
-                        batch_id: currentBatchId,
-                        student_id: studentId,
-                        order_type: $('#order-type').val(),
-                        payment_status: $('#payment-status').val(),
-                        remarks: $('#order-remarks').val()
-                    })
-                );
-
-                Promise.all(promises)
-                    .then(responses => {
-                        const failed = responses.filter(r => !r.success);
-                        const pendingOrders = responses.filter(r => !r.success && r.existing_batch);
-
-                        if (failed.length > 0) {
-                            let errorMessage = `Failed to add ${failed.length} items. Successfully added ${selectedValues.length - failed.length} items.`;
-
-                            // If there are pending orders in other batches
-                            if (pendingOrders.length > 0) {
-                                errorMessage += '\n\nSome students have existing orders in other batches:';
-                                pendingOrders.forEach(order => {
-                                    errorMessage += `\n- ${order.student_id}: ${order.message}`;
-                                });
-
-                                errorMessage += '\n\nWould you like to view these batches?';
-
-                                if (confirm(errorMessage)) {
-                                    // Open the first batch with pending orders
-                                    loadBatchDetails(pendingOrders[0].existing_batch);
-                                }
-                            } else {
-                                alert(errorMessage);
-                            }
-                        } else {
-                            alert(`Successfully added ${selectedValues.length} items to the batch.`);
-                            $('#student-select').val(null).trigger('change');
-                            $('#order-remarks').val('');
-                        }
-
-                        loadBatchDetails(currentBatchId);
-                        loadOpenBatches();
-                        addStudentsModal.hide();
-                    })
-                    .catch(error => {
-                        console.error('Error:', error);
-                        alert('An error occurred while adding items to the batch: ' + error.message);
-                    })
-                    .finally(() => {
-                        btn.prop('disabled', false);
-                        spinner.addClass('d-none');
-                    });
-            });
-
-            // Place orders (admin)
-            $('#confirm-place-orders').click(function() {
-                const vendorName = $('#vendor-name').val();
-                if (!vendorName) {
-                    alert('Please enter vendor name');
-                    return;
-                }
-
-                const btn = $(this);
-                const spinner = $('#order-spinner');
-                btn.prop('disabled', true);
-                spinner.removeClass('d-none');
-
-                $.post('id_process_order.php', {
-                        action: 'place_orders',
-                        batch_ids: JSON.stringify(selectedBatches),
-                        vendor_name: vendorName,
-                        remarks: $('#admin-remarks').val(),
-                        order_date: $('#order-date-time').val()
-                    }, function(response) {
-                        if (response.success) {
-                            // Show success message and reload after OK
-                            alert('Order placed successfully for Batch: ' + response.batch_id);
-                            location.reload();
-                        } else {
-                            alert('Error: ' + response.message);
-                        }
-                    }, 'json')
-                    .fail(function(xhr, status, error) {
-                        alert('Request failed: ' + error);
-                    })
-                    .always(() => {
-                        btn.prop('disabled', false);
-                        spinner.addClass('d-none');
-                    });
-            });
-
-            // Batch item click handler
-            $(document).on('click', '.batch-item', function() {
-                const batchId = $(this).data('batch-id');
-                loadBatchDetails(batchId);
-            });
-
-            // Initial load
-            loadOpenBatches();
-        });
+            loadList().then(() => cur ? open(cur) : null);
+        })();
     </script>
 </body>
 

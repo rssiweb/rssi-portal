@@ -129,6 +129,9 @@ if ($isAdmin) {
         .la-days.neg { color: var(--rm-bad); }
         .la-chips { display: flex; gap: 8px; flex-wrap: wrap; font-size: .84rem; color: var(--rm-sub); }
         .la-chips b { color: var(--rm-ink); }
+        .lv-nav { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 14px; }
+        .lv-nav a { padding: 6px 12px; border-radius: 999px; border: 1px solid var(--rm-line); background: #fff; color: #3c4b6b; font-size: .84rem; font-weight: 600; text-decoration: none; }
+        .lv-nav a.on { background: var(--rm-brand-soft); border-color: #b9cbf3; color: var(--rm-brand); }
     </style>
 </head>
 
@@ -143,6 +146,14 @@ if ($isAdmin) {
         </div>
 
         <section class="section">
+            <?php if ($isAdmin): $lvq = $appid !== '' ? '?' . http_build_query(['who' => $appid, 'lyear' => $fyear]) : ''; ?>
+                <div class="lv-nav">
+                    <a href="leave_admin.php<?= $h($lvq) ?>"><i class="bi bi-calendar-plus"></i> Apply on behalf</a>
+                    <a class="on" href="leaveallo.php"><i class="bi bi-gift"></i> Allocation</a>
+                    <a href="leaveadjustment.php<?= $h($lvq) ?>"><i class="bi bi-sliders"></i> Adjustment</a>
+                    <a href="leave_approval.php"><i class="bi bi-check2-square"></i> Approvals</a>
+                </div>
+            <?php endif; ?>
             <?php if ($flash): ?>
                 <div class="alert alert-success alert-dismissible d-flex gap-2 align-items-start">
                     <i class="bi bi-check2-circle fs-5"></i>

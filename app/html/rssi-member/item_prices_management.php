@@ -1,6 +1,7 @@
 <?php
 require_once __DIR__ . "/../../bootstrap.php";
 include("../../util/login_util.php");
+include("../../util/stock_util.php");
 
 if (!isLoggedIn("aid")) {
     $_SESSION["login_redirect"] = $_SERVER["PHP_SELF"];
@@ -428,6 +429,16 @@ if (!empty($item_ids)) {
     );
     $filter_items_display = pg_fetch_all($r) ?: [];
 }
+$priceStats = ['active' => 0, 'future' => 0, 'expired' => 0, 'noprice' => 0];
+$r = @pg_query($con, "SELECT
+        COUNT(*) FILTER (WHERE effective_start_date <= CURRENT_DATE AND (effective_end_date IS NULL OR effective_end_date >= CURRENT_DATE)) AS active,
+        COUNT(*) FILTER (WHERE effective_start_date > CURRENT_DATE) AS future,
+        COUNT(*) FILTER (WHERE effective_end_date < CURRENT_DATE) AS expired,
+        (SELECT COUNT(*) FROM stock_item si WHERE COALESCE(si.is_active, TRUE)
+            AND NOT EXISTS (SELECT 1 FROM stock_item_price p WHERE p.item_id = si.item_id AND p.effective_start_date <= CURRENT_DATE AND (p.effective_end_date IS NULL OR p.effective_end_date >= CURRENT_DATE))) AS noprice
+    FROM stock_item_price");
+if ($r && ($row = pg_fetch_assoc($r))) $priceStats = array_map('intval', $row);
+$formOpen = !empty($price_data) || !empty($error) || isset($_GET['new']);
 ?>
 <!doctype html>
 <html lang="en">
@@ -453,53 +464,20 @@ if (!empty($item_ids)) {
     <link href="https://cdn.jsdelivr.net/npm/select2@4.1.0-rc.0/dist/css/select2.min.css" rel="stylesheet" />
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/sweetalert2@11/dist/sweetalert2.min.css">
     <link href="../assets_new/css/style.css?v=1.1.0" rel="stylesheet">
+    <link href="../assets_new/css/rssi-modern.css?v=1.0.0" rel="stylesheet">
+    <?= st_css() ?>
 
     <style>
-        .filter-card {
-            background: #fff;
-            border-radius: 8px;
-            padding: 15px;
-            margin-bottom: 15px;
-            box-shadow: 0 2px 4px rgba(0, 0, 0, .1);
-        }
-
-        .badge-active {
-            background-color: #198754;
-        }
-
-        .badge-inactive {
-            background-color: #6c757d;
-        }
-
-        .badge-future {
-            background-color: #ffc107;
-            color: #000;
-        }
-
-        .badge-expired {
-            background-color: #dc3545;
-        }
-
-        .table-responsive {
-            max-height: 600px;
-            overflow-y: auto;
-        }
-
-        .current-price {
-            background-color: #e8f5e9;
-        }
-
-        .select2-container {
-            width: 100% !important;
-        }
-
-        #filter_item_id+.select2-container .select2-selection--multiple {
-            min-height: 38px;
-        }
+        .table-responsive { max-height: 640px; overflow-y: auto; }
+        .current-price td { background: #f1faf3; }
+        .select2-container { width: 100% !important; }
+        #filter_item_id + .select2-container .select2-selection--multiple { min-height: 38px; }
+        .ip-form .form-label { font-size: .8rem; font-weight: 600; color: var(--rm-sub, #64748b); margin-bottom: .25rem; }
+        .ip-quick a { margin-right: .35rem; }
     </style>
 </head>
 
-<body>
+<body class="rm">
     <?php include 'includes/header.php'; ?>
     <?php include 'inactive_session_expire_check.php'; ?>
 
@@ -510,6 +488,13 @@ if (!empty($item_ids)) {
         </div>
 
         <section class="section dashboard">
+            <?= st_nav('item_prices_management.php') ?>
+            <div class="rm-stats mb-3">
+                <a class="rm-stat hl text-decoration-none" href="?status=active"><div class="k">Prices in use today</div><div class="v"><?= $priceStats['active'] ?></div><div class="n">click to list them</div></a>
+                <a class="rm-stat text-decoration-none" href="?status=future"><div class="k">Starting later</div><div class="v"><?= $priceStats['future'] ?></div><div class="n">future prices</div></a>
+                <a class="rm-stat text-decoration-none" href="?status=inactive"><div class="k">Ended</div><div class="v"><?= $priceStats['expired'] ?></div><div class="n">old prices kept for history</div></a>
+                <div class="rm-stat"><div class="k">Active items without a price</div><div class="v<?= $priceStats['noprice'] ? ' text-warning' : '' ?>"><?= $priceStats['noprice'] ?></div><div class="n">no price in use today</div></div>
+            </div>
             <div class="row">
 
                 <?php if ($message): ?>
@@ -527,10 +512,15 @@ if (!empty($item_ids)) {
                 <?php endif; ?>
 
                 <!-- Price form -->
-                <div class="col-12">
-                    <div class="card">
-                        <div class="card-body">
-                            <h5 class="card-title">
+                <div class="col-12 mb-3">
+                    <div class="st-card">
+                        <button type="button" class="btn w-100 text-start d-flex align-items-center gap-2 px-3 py-2<?= $formOpen ? '' : ' collapsed' ?>" data-bs-toggle="collapse" data-bs-target="#priceFormBox" aria-expanded="<?= $formOpen ? 'true' : 'false' ?>">
+                            <span class="btn btn-primary btn-sm rounded-circle" style="width:30px;height:30px;padding:0"><i class="bi bi-plus-lg"></i></span>
+                            <b><?= !empty($price_data) ? 'New price version' : 'Add a price' ?></b><span class="st-sub ms-auto">set what an item costs from a date</span><i class="bi bi-chevron-down"></i>
+                        </button>
+                        <div class="collapse<?= $formOpen ? ' show' : '' ?>" id="priceFormBox">
+                        <div class="st-pad ip-form pt-0">
+                            <h6 class="fw-bold mt-2">
                                 <?php if (!empty($price_data) && $edit_source_id): ?>
                                     New Price Version
                                 <?php else: ?>
@@ -539,7 +529,7 @@ if (!empty($item_ids)) {
                                 <?php if (!empty($item_details)): ?>
                                     for: <strong><?= htmlspecialchars($item_details['item_name']) ?></strong>
                                 <?php endif; ?>
-                            </h5>
+                            </h6>
 
                             <?php if ($edit_source_id): ?>
                                 <div class="alert alert-info py-2">
@@ -695,13 +685,15 @@ if (!empty($item_ids)) {
                                 </div>
                             </form>
                         </div>
+                        </div>
                     </div>
                 </div>
 
                 <!-- Filters -->
-                <div class="col-12">
-                    <div class="filter-card">
-                        <h5 class="card-title">Filter Prices</h5>
+                <div class="col-12 mb-3">
+                    <div class="st-card st-pad">
+                        <div class="d-flex flex-wrap align-items-center gap-2 mb-2"><b>Find prices</b>
+                            <span class="ip-quick ms-2 small"><a href="?status=active">In use today</a><a href="?status=future">Starting later</a><a href="?status=inactive">Ended</a><a href="?status=all">All</a></span></div>
                         <form method="GET" action="" class="row g-3" id="filter-form">
                             <div class="col-md-4">
                                 <label class="form-label">Item(s)</label>
@@ -751,7 +743,7 @@ if (!empty($item_ids)) {
 
                             <div class="col-md-2">
                                 <label class="form-label d-block">&nbsp;</label>
-                                <div class="btn-group" role="group">
+                                <div class="d-flex gap-2 flex-nowrap">
                                     <button type="submit" class="btn btn-primary">
                                         <i class="bi bi-funnel"></i> Apply
                                     </button>
@@ -766,10 +758,10 @@ if (!empty($item_ids)) {
 
                 <!-- Price list -->
                 <div class="col-12">
-                    <div class="card">
-                        <div class="card-body">
+                    <div class="st-card">
+                        <div class="st-pad">
                             <div class="d-flex justify-content-between align-items-center mb-3">
-                                <h5 class="card-title mb-0">Price History</h5>
+                                <h6 class="fw-bold mb-0">Prices<?= count($prices) ? ' <span class="st-sub fw-normal">(' . count($prices) . ($hasFilter && count($prices) >= 200 ? ', showing the latest 200' : '') . ')</span>' : '' ?></h6>
 
                                 <?php if (count($prices) > 0): ?>
                                     <button type="button" class="btn btn-sm btn-outline-success" id="export-prices-btn">
@@ -780,7 +772,7 @@ if (!empty($item_ids)) {
 
                             <?php if (count($prices) > 0): ?>
                                 <div class="table-responsive">
-                                    <table class="table table-hover">
+                                    <table class="st-t">
                                         <thead>
                                             <tr>
                                                 <th>Item</th>
@@ -816,9 +808,9 @@ if (!empty($item_ids)) {
                                                     </td>
                                                     <td>
                                                         <?php if ($isDynamic): ?>
-                                                            <span class="badge bg-info text-dark">Dynamic</span>
+                                                            <span class="rm-pill info">Varies</span>
                                                         <?php else: ?>
-                                                            <span class="badge bg-secondary">Fixed</span>
+                                                            <span class="rm-pill muted">Fixed</span>
                                                         <?php endif; ?>
                                                     </td>
                                                     <td>
@@ -841,20 +833,16 @@ if (!empty($item_ids)) {
                                                     </td>
                                                     <td>
                                                         <?php
-                                                        $badge = 'badge-inactive';
-                                                        if ($price['price_status'] === 'Active') $badge = 'badge-active';
-                                                        elseif ($price['price_status'] === 'Future') $badge = 'badge-future';
-                                                        elseif ($price['price_status'] === 'Expired') $badge = 'badge-expired';
+                                                        $badge = ['Active' => 'ok', 'Future' => 'wait', 'Expired' => 'muted'][$price['price_status']] ?? 'muted';
+                                                        $label = ['Active' => 'In use', 'Future' => 'Starts later', 'Expired' => 'Ended'][$price['price_status']] ?? $price['price_status'];
                                                         ?>
-                                                        <span class="badge <?= $badge ?>">
-                                                            <?= htmlspecialchars($price['price_status']) ?>
-                                                        </span>
+                                                        <span class="rm-pill <?= $badge ?>"><?= htmlspecialchars($label) ?></span>
                                                     </td>
                                                     <td>
                                                         <div class="action-buttons d-flex gap-1 flex-wrap">
                                                             <a href="?edit=<?= $price['price_id'] ?>"
-                                                                class="btn btn-sm btn-outline-primary"
-                                                                title="Create new price version">
+                                                                class="btn btn-sm btn-light"
+                                                                title="New version of this price">
                                                                 <i class="bi bi-plus-square"></i>
                                                             </a>
                                                             <?php if ($price['price_status'] === 'Active'): ?>
@@ -862,7 +850,7 @@ if (!empty($item_ids)) {
                                                                     onsubmit="return confirm('Deactivate this price?');">
                                                                     <input type="hidden" name="action" value="deactivate_current">
                                                                     <input type="hidden" name="price_id" value="<?= $price['price_id'] ?>">
-                                                                    <button type="submit" class="btn btn-sm btn-outline-warning" title="Deactivate">
+                                                                    <button type="submit" class="btn btn-sm btn-light" title="End this price today">
                                                                         <i class="bi bi-calendar-x"></i>
                                                                     </button>
                                                                 </form>
@@ -871,7 +859,7 @@ if (!empty($item_ids)) {
                                                                 onsubmit="return confirm('Delete this price record?');">
                                                                 <input type="hidden" name="action" value="delete">
                                                                 <input type="hidden" name="price_id" value="<?= $price['price_id'] ?>">
-                                                                <button type="submit" class="btn btn-sm btn-outline-danger" title="Delete">
+                                                                <button type="submit" class="btn btn-sm btn-light text-danger" title="Delete">
                                                                     <i class="bi bi-trash"></i>
                                                                 </button>
                                                             </form>
@@ -887,10 +875,10 @@ if (!empty($item_ids)) {
                                     Showing <?= count($prices) ?> price records
                                 </div>
                             <?php else: ?>
-                                <div class="alert alert-info">
+                                <div class="rm-empty py-4">
                                     <?php if (!$hasFilter): ?>
-                                        <i class="bi bi-funnel"></i>
-                                        Please select at least one filter (Item, Unit, or Status) and click <strong>Apply</strong> to view price records.
+                                        <i class="bi bi-tags"></i>
+                                        Pick an item, a unit or a status above, or use a quick link: <a href="?status=active">prices in use today</a>.
                                     <?php else: ?>
                                         No price records found.
                                         Try changing your filters or <a href="item_prices_management.php">clear all filters</a>.
@@ -1549,4 +1537,4 @@ if (!empty($item_ids)) {
     </script>
 </body>
 
-</html>
+</html>

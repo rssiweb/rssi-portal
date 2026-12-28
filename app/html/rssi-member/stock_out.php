@@ -1,9 +1,13 @@
 <?php
+/*
+ * Stock Out – record items given out to one or more people (students, associates, beneficiaries).
+ *   Build a bag of items (one by one, or from a saved item group), choose who received them, save.
+ *   One stock_out row per item per person (as before). Quantity is per person; the total given out
+ *   (quantity × people) cannot be more than what is in stock.
+ */
 require_once __DIR__ . "/../../bootstrap.php";
-
-// Include necessary files and check login status
 include("../../util/login_util.php");
-include("../../util/drive.php");
+include("../../util/stock_util.php");
 
 if (!isLoggedIn("aid")) {
     $_SESSION["login_redirect"] = $_SERVER["PHP_SELF"];
@@ -11,58 +15,61 @@ if (!isLoggedIn("aid")) {
     header("Location: index.php");
     exit;
 }
-
 validation();
+require_once __DIR__ . '/config/menu_config.php';
 
-if ($_POST) {
-    $date = $_POST['date'];
-    $items_distributed = $_POST['item_distributed']; // Array of item IDs
-    $units = $_POST['unit']; // Array of unit IDs
-    $quantities_distributed = $_POST['quantity_distributed']; // Array of quantities
-    $description = htmlspecialchars($_POST['description'], ENT_QUOTES, 'UTF-8');
-    $distributed_by = $associatenumber;
-    $timestamp = date('Y-m-d H:i:s');
+$h = fn($v) => htmlspecialchars((string)($v ?? ''), ENT_QUOTES, 'UTF-8');
 
-    $success = true;
-
-    // Check if any items and recipients are selected
-    if (!empty($items_distributed) && !empty($_POST['distributed_to'])) {
-        // Loop through each item
-        foreach ($items_distributed as $index => $item_distributed) {
-            $unit = $units[$index];
-            $quantity_distributed = $quantities_distributed[$index];
-
-            // Loop through each recipient for this item
-            foreach ($_POST['distributed_to'] as $distributed_to) {
-                // Generate a unique transaction_out_id for each row
-
-                $query = "INSERT INTO stock_out (date, item_distributed, unit, description, quantity_distributed, distributed_to, distributed_by, timestamp)
-                          VALUES ('$date', '$item_distributed', '$unit', '$description', '$quantity_distributed', '$distributed_to', '$distributed_by', '$timestamp')";
-
-                $result = pg_query($con, $query);
-
-                if (!$result) {
-                    $success = false;
-                    break 2; // Exit both loops on error
-                }
-            }
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    $date = preg_match('/^\d{4}-\d{2}-\d{2}$/', $_POST['date'] ?? '') ? $_POST['date'] : '';
+    $desc = htmlspecialchars(trim((string)($_POST['description'] ?? '')), ENT_QUOTES, 'UTF-8');   // stored escaped, as before
+    $people = array_values(array_unique(array_filter(array_map(fn($v) => trim((string)$v), (array)($_POST['distributed_to'] ?? [])), 'strlen')));
+    $items = [];
+    foreach ((array)($_POST['item_distributed'] ?? []) as $i => $item) {
+        $item = (int)$item; $unit = (int)($_POST['unit'][$i] ?? 0); $qty = (string)($_POST['quantity_distributed'][$i] ?? '');
+        if ($item && $unit && is_numeric($qty) && (float)$qty > 0) $items[] = [$item, $unit, (float)$qty];
+    }
+    $err = !$date ? 'Please choose the date.' : (!$people ? 'Please choose who received the items.' : (!$items ? 'Please add at least one item.' : ''));
+    if (!$err) {
+        foreach ($items as [$item, $unit, $qty]) {
+            $lv = st_levels($con, 'i.item_id = $1 AND u.unit_id = $2', [$item, $unit]);
+            $have = $lv ? (float)$lv[0]['in_stock'] : 0;
+            if ($qty * count($people) > $have + 1e-9) { $err = 'Not enough ' . ($lv[0]['item_name'] ?? 'stock') . ': ' . st_num($qty * count($people)) . ' needed, ' . st_num($have) . ' in stock.'; break; }
         }
     }
+    if (!$err) {
+        pg_query($con, 'BEGIN');
+        $ts = date('Y-m-d H:i:s');
+        $ok = true;
+        foreach ($items as [$item, $unit, $qty]) foreach ($people as $p) {
+            if (!pg_query_params($con, "INSERT INTO stock_out (date, item_distributed, unit, description, quantity_distributed, distributed_to, distributed_by, timestamp) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+                [$date, $item, $unit, $desc, $qty, $p, $associatenumber, $ts])) { $ok = false; break 2; }
+        }
+        pg_query($con, $ok ? 'COMMIT' : 'ROLLBACK');
+        $_SESSION['st_msg'] = $ok ? ['ok', 'Saved: ' . count($items) . ' item' . (count($items) === 1 ? '' : 's') . ' given to ' . count($people) . ' ' . (count($people) === 1 ? 'person' : 'people') . '.'] : ['bad', 'Could not save. Nothing was recorded. Please try again.'];
+    } else $_SESSION['st_msg'] = ['bad', $err];
+    header('Location: stock_out.php');
+    exit;
 }
 
-// Fetch units for dropdowns
-$unit_query = "SELECT unit_id, unit_name FROM stock_item_unit";
-$unit_result = pg_query($con, $unit_query);
-$units = [];
-
-while ($row = pg_fetch_assoc($unit_result)) {
-    $units[] = [
-        'id' => $row['unit_id'],
-        'text' => $row['unit_name']
-    ];
+$msg = $_SESSION['st_msg'] ?? null;
+unset($_SESSION['st_msg']);
+$recent = pg_fetch_all(pg_query($con, "SELECT d.timestamp, d.date, d.description, i.item_name, u.unit_name, d.quantity_distributed, d.distributed_to,
+        COALESCE(m.fullname, s.studentname, h.name) AS to_name, b.fullname AS by_name
+    FROM (SELECT * FROM stock_out ORDER BY timestamp DESC NULLS LAST LIMIT 60) d JOIN stock_item i ON i.item_id = d.item_distributed LEFT JOIN stock_item_unit u ON u.unit_id = d.unit
+    LEFT JOIN rssimyaccount_members m ON m.associatenumber = d.distributed_to LEFT JOIN rssimyprofile_student s ON s.student_id = d.distributed_to
+    LEFT JOIN public_health_records h ON h.id::text = d.distributed_to LEFT JOIN rssimyaccount_members b ON b.associatenumber = d.distributed_by
+    ORDER BY d.timestamp DESC NULLS LAST")) ?: [];
+// group the recent rows by one save (same time + person who saved)
+$saves = [];
+foreach ($recent as $r) {
+    $k = $r['timestamp'] . '|' . $r['by_name'];
+    $saves[$k] = $saves[$k] ?? ['when' => $r['timestamp'], 'date' => $r['date'], 'by' => $r['by_name'], 'desc' => $r['description'], 'items' => [], 'people' => []];
+    $saves[$k]['items'][$r['item_name'] . ' ' . st_num($r['quantity_distributed']) . ' ' . $r['unit_name']] = true;
+    $saves[$k]['people'][$r['to_name'] ?: $r['distributed_to']] = true;
 }
+$saves = array_slice(array_values($saves), 0, 12);
 ?>
-
 <!doctype html>
 <html lang="en">
 
@@ -71,746 +78,198 @@ while ($row = pg_fetch_assoc($unit_result)) {
     <script async src="https://www.googletagmanager.com/gtag/js?id=AW-11316670180"></script>
     <script>
         window.dataLayer = window.dataLayer || [];
-
-        function gtag() {
-            dataLayer.push(arguments);
-        }
+        function gtag() { dataLayer.push(arguments); }
         gtag('js', new Date());
         gtag('config', 'AW-11316670180');
     </script>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <?php include 'includes/meta.php' ?>
-
     <link href="../img/favicon.ico" rel="icon">
     <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.2.3/dist/css/bootstrap.min.css" rel="stylesheet">
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css">
-    <link href="https://cdn.jsdelivr.net/npm/select2@4.0.13/dist/css/select2.min.css" rel="stylesheet" />
     <link href="../assets_new/css/style.css?v=1.1.0" rel="stylesheet">
-    <script src="https://code.jquery.com/jquery-3.7.1.min.js"></script>
-    <script src="https://cdn.jsdelivr.net/npm/select2@4.0.13/dist/js/select2.min.js"></script>
+    <link href="../assets_new/css/rssi-modern.css?v=1.0.0" rel="stylesheet">
+    <link href="https://cdn.jsdelivr.net/npm/select2@4.0.13/dist/css/select2.min.css" rel="stylesheet" />
+    <link href="https://cdn.jsdelivr.net/npm/select2-bootstrap-5-theme@1.3.0/dist/select2-bootstrap-5-theme.min.css" rel="stylesheet" />
+    <script src="https://cdn.jsdelivr.net/gh/manucaralmo/GlowCookies@3.0.1/src/glowCookies.min.js"></script>
+    <script>
+        glowCookies.start('en', { analytics: 'G-S25QWTFJ2S', policyLink: 'https://www.rssi.in/disclaimer' });
+    </script>
+    <?= st_css() ?>
     <style>
-        .bag-container {
-            border: 1px solid #dee2e6;
-            border-radius: 5px;
-            padding: 15px;
-            margin-bottom: 20px;
-        }
-
-        .empty-bag-message {
-            color: #6c757d;
-            text-align: center;
-            padding: 20px;
-        }
+        .so-step { display: flex; gap: 10px; align-items: center; font-weight: 650; margin: 6px 0 10px; }
+        .so-step span { width: 24px; height: 24px; border-radius: 50%; background: var(--rm-brand-soft); color: var(--rm-brand); display: inline-flex; align-items: center; justify-content: center; font-size: .8rem; }
+        .so-add { display: grid; grid-template-columns: minmax(0, 1fr) 120px auto; gap: 8px; align-items: end; }
+        @media (max-width: 760px) { .so-add { grid-template-columns: 1fr; } }
+        .so-bag { border: 1px dashed #cfd8e6; border-radius: 12px; min-height: 70px; }
+        .so-bag .row-i { display: grid; grid-template-columns: minmax(0, 1fr) 110px 70px 36px; gap: 8px; align-items: center; padding: 8px 12px; border-bottom: 1px solid #eef1f5; }
+        .so-bag .row-i:last-child { border-bottom: 0; }
+        .so-bag .row-i.bad { background: #fff7f7; }
+        .so-save { position: sticky; bottom: 12px; z-index: 10; display: flex; justify-content: space-between; align-items: center; gap: 10px; background: #1f2937; color: #fff; border-radius: 12px; padding: 10px 14px; margin-top: 14px; box-shadow: 0 10px 30px rgba(15, 23, 42, .25); flex-wrap: wrap; }
+        .so-hist { padding: 10px 14px; border-bottom: 1px solid #eef1f5; font-size: .84rem; }
+        .so-hist:last-child { border-bottom: 0; }
     </style>
 </head>
 
-<body>
+<body class="rm">
     <?php include 'includes/header.php'; ?>
     <?php include 'inactive_session_expire_check.php'; ?>
+
     <main id="main" class="main">
         <div class="pagetitle">
             <h1><?php echo getPageTitle(); ?></h1>
             <?php echo generateDynamicBreadcrumb(); ?>
-        </div><!-- End Page Title -->
-        <section class="section dashboard">
-            <div class="row">
-                <div class="col-12">
-                    <div class="card">
-                        <div class="card-body">
-                            <br>
-                            <?php if ($_POST && !$success) { ?>
-                                <div class="alert alert-danger alert-dismissible" role="alert" style="text-align: -webkit-center;">
-                                    <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button>
-                                    <i class="bi bi-exclamation-triangle"></i>
-                                    <span>Error: Something went wrong.</span>
-                                </div>
-                            <?php } elseif ($_POST && $success) { ?>
-                                <div class="alert alert-success alert-dismissible" role="alert" style="text-align: -webkit-center;">
-                                    <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button>
-                                    <i class="bi bi-check2-circle"></i>
-                                    <span>Stock items successfully distributed.</span>
-                                </div>
-                                <script>
-                                    if (window.history.replaceState) {
-                                        window.history.replaceState(null, null, window.location.href);
-                                    }
-                                </script>
-                            <?php } ?>
-                            <div class="container my-5">
-                                <div class="row justify-content-center">
-                                    <div class="col-lg-8">
-                                        <form method="POST" id="distributionForm">
-                                            <!-- Date -->
-                                            <div class="mb-3">
-                                                <label for="date" class="form-label">Date</label>
-                                                <input type="date" class="form-control" id="date" name="date" required>
-                                            </div>
+        </div>
 
-                                            <!-- Distributed To -->
-                                            <div class="mb-3">
-                                                <label for="distributed_to" class="form-label">Distributed To</label>
-                                                <select id="distributed_to" name="distributed_to[]" class="form-control" multiple="multiple" required></select>
-                                            </div>
+        <section class="section">
+            <?= st_nav('stock_out.php') ?>
+            <?php if ($msg): ?><div class="alert alert-<?= $msg[0] === 'ok' ? 'success' : 'danger' ?> alert-dismissible fade show"><?= $h($msg[1]) ?><button type="button" class="btn-close" data-bs-dismiss="alert"></button></div><?php endif; ?>
 
-                                            <!-- Description -->
-                                            <div class="mb-3">
-                                                <label for="description" class="form-label">Description (Optional)</label>
-                                                <textarea class="form-control" id="description" name="description" rows="3"></textarea>
-                                            </div>
-
-                                            <hr class="my-4">
-
-                                            <h5 class="mb-3">Items to Distribute</h5>
-
-                                            <!-- New Item Form -->
-                                            <div class="row g-3 mb-4">
-                                                <div class="col-md-5">
-                                                    <label for="new_item" class="form-label">Item</label>
-                                                    <select id="new_item" class="form-control">
-
-                                                    </select>
-                                                </div>
-                                                <div class="col-md-3">
-                                                    <label for="new_unit" class="form-label">Unit</label>
-                                                    <input type="text" id="new_unit" class="form-control" readonly>
-                                                    <input type="hidden" id="new_unit_id">
-                                                </div>
-                                                <div class="col-md-3">
-                                                    <label for="new_quantity" class="form-label">Quantity</label>
-                                                    <input type="number" step="any" class="form-control" id="new_quantity" min="0.01">
-                                                </div>
-                                                <div class="col-md-1 d-flex align-items-end">
-                                                    <button type="button" class="btn btn-primary" id="addItemBtn">Add</button>
-                                                </div>
-                                            </div>
-
-                                            <!-- Add this below the "Items to Distribute" section -->
-                                            <div class="mb-3">
-                                                <label for="select_group" class="form-label">Or select from predefined groups</label>
-                                                <div class="row g-2 align-items-center">
-                                                    <div class="col-6">
-                                                        <select id="select_group" class="form-select form-select-sm">
-                                                            <option value="">Select Group</option>
-                                                        </select>
-                                                    </div>
-                                                    <div class="col-6">
-                                                        <button id="extractItemsBtn" class="btn btn-primary" disabled>
-                                                            Extract Items
-                                                        </button>
-                                                    </div>
-                                                    <!-- <div class="col-2">
-                                                        <a href="group_management.php" target="_blank" title="Create a new group">Learn about Groups (create, use, and manage)</a>
-                                                    </div> -->
-                                                </div>
-                                            </div>
-
-                                            <!-- Items Bag -->
-                                            <h5 class="mb-3">Items Bag</h5>
-                                            <div class="bag-container">
-                                                <div id="itemsBag">
-                                                    <div class="empty-bag-message">No items added yet</div>
-                                                </div>
-                                            </div>
-
-                                            <div class="text-center mt-4">
-                                                <button type="submit" class="btn btn-primary">Distribute Items</button>
-                                            </div>
-                                        </form>
-                                    </div>
-                                </div>
-                            </div>
-                        </div>
+            <div class="st-grid">
+                <form method="post" class="st-card st-pad" id="outForm" autocomplete="off">
+                    <div class="so-step"><span>1</span> What is given out</div>
+                    <div class="so-add mb-2">
+                        <div><label class="form-label">Item</label><select id="newItem"></select></div>
+                        <div><label class="form-label" for="newQty">Quantity <span class="fw-normal" id="newUnit"></span></label><input type="number" step="any" min="0.01" class="form-control" id="newQty" placeholder="0"></div>
+                        <button type="button" class="btn btn-primary" id="addItem"><i class="bi bi-plus-lg"></i> Add</button>
                     </div>
+                    <div class="st-sub mb-2">or use a saved group: <select id="grp" style="width:240px"></select> <a href="group_management.php" class="ms-1">manage groups</a></div>
+                    <div class="so-bag mb-3" id="bag"></div>
+
+                    <div class="so-step"><span>2</span> Who received it</div>
+                    <select id="to" name="distributed_to[]" multiple></select>
+                    <div class="st-sub mt-1 mb-3">The quantity above is for each person. Choose several people to give the same items to each.</div>
+
+                    <div class="so-step"><span>3</span> When</div>
+                    <div class="row g-2">
+                        <div class="col-md-4"><label class="form-label" for="date">Date *</label><input type="date" class="form-control" id="date" name="date" value="<?= date('Y-m-d') ?>" max="<?= date('Y-m-d') ?>" required></div>
+                        <div class="col-md-8"><label class="form-label" for="description">Notes</label><input class="form-control" id="description" name="description" maxlength="500" placeholder="e.g. Monthly ration kit"></div>
+                    </div>
+                    <div id="hidden"></div>
+                    <div class="so-save"><span id="sumTxt">Add items to the bag</span><button class="btn btn-success btn-sm" id="saveBtn"><i class="bi bi-check2"></i> Save stock out</button></div>
+                </form>
+
+                <div class="st-card">
+                    <div class="st-head"><h6>Recently given out</h6><a class="st-sub" href="inventory-insights.php?view=stock_distribution">All records</a></div>
+                    <?php if (!$saves): ?><div class="rm-empty py-4"><i class="bi bi-inbox"></i>Nothing recorded yet.</div><?php else: ?>
+                        <div style="max-height:640px;overflow:auto">
+                            <?php foreach ($saves as $s): $pp = array_keys($s['people']); ?>
+                                <div class="so-hist"><div class="d-flex justify-content-between gap-2"><b><?= $h(count($pp) === 1 ? $pp[0] : count($pp) . ' people') ?></b><span class="st-sub"><?= $s['date'] ? date('d M Y', strtotime($s['date'])) : '' ?></span></div>
+                                    <div class="st-sub"><?= $h(implode(' · ', array_keys($s['items']))) ?></div>
+                                    <div class="st-sub"><?= $s['by'] ? 'by ' . $h($s['by']) : '' ?><?= $s['desc'] ? ' · ' . $h(html_entity_decode($s['desc'])) : '' ?></div></div>
+                            <?php endforeach; ?>
+                        </div>
+                    <?php endif; ?>
                 </div>
             </div>
         </section>
     </main>
 
+    <!-- Group review -->
+    <div class="modal fade" id="grpModal" tabindex="-1" aria-hidden="true">
+        <div class="modal-dialog modal-dialog-centered modal-lg">
+            <div class="modal-content">
+                <div class="modal-header"><div><h5 class="modal-title mb-0" id="grpTitle">Group</h5><div class="st-sub">Check the quantities, then add them to the bag.</div></div><button type="button" class="btn-close" data-bs-dismiss="modal"></button></div>
+                <div class="modal-body p-0" id="grpBody"></div>
+                <div class="modal-footer"><button class="btn btn-light" data-bs-dismiss="modal">Cancel</button><button class="btn btn-primary" id="grpAdd">Add to bag</button></div>
+            </div>
+        </div>
+    </div>
+
+    <a href="#" class="back-to-top d-flex align-items-center justify-content-center"><i class="bi bi-arrow-up-short"></i></a>
+    <script src="https://code.jquery.com/jquery-3.7.1.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.2.3/dist/js/bootstrap.bundle.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/select2@4.0.13/dist/js/select2.min.js"></script>
     <script src="../assets_new/js/main.js"></script>
-
     <script>
-        // GLOBAL bag shared by all components
-        let itemsBag = [];
+        (function () {
+            const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+            const num = n => String(Math.round(n * 100) / 100);
+            let bag = [];   // {item, unit, name, unitName, qty, stock}
+            const people = () => ($('#to').val() || []).length || 1;
 
-        // SHARED function to update the bag display
-        function updateBagDisplay() {
-            const bagContainer = $('#itemsBag');
-            bagContainer.empty();
+            $('#newItem').select2({
+                ajax: { url: 'search_products.php', dataType: 'json', delay: 250, data: p => ({ search: p.term, for_stock_management: true }),
+                    processResults: d => ({ results: (d.products || d.results || []).map(i => ({ id: (i.id || i.item_id) + '|' + i.unit_id, item: i.id || i.item_id, unit: i.unit_id, name: i.name || i.item_name, unitName: i.unit_name || '', stock: +i.in_stock || 0,
+                        text: `${i.name || i.item_name} – ${i.unit_name || ''} (${+i.in_stock || 0} in stock)`, disabled: (+i.in_stock || 0) <= 0 })) }), cache: true },
+                minimumInputLength: 2, placeholder: 'Search an item in stock', theme: 'bootstrap-5', width: '100%'
+            }).on('select2:select', e => { document.getElementById('newUnit').textContent = e.params.data.unitName ? '(' + e.params.data.unitName + ')' : ''; document.getElementById('newQty').focus(); });
+            $('#to').select2({
+                ajax: { url: 'search_beneficiaries.php', dataType: 'json', delay: 250, data: p => ({ q: p.term, isStockout: true }), processResults: d => ({ results: d.results || [] }), cache: true },
+                minimumInputLength: 2, placeholder: 'Search students, associates or beneficiaries', theme: 'bootstrap-5', width: '100%'
+            }).on('change', draw);
+            $('#grp').select2({
+                ajax: { url: 'search_groups.php', dataType: 'json', delay: 250, data: p => ({ q: p.term || '' }), processResults: d => ({ results: d.results || [] }), cache: true },
+                placeholder: 'Choose a group', allowClear: true, theme: 'bootstrap-5', width: '240px', minimumInputLength: 0
+            }).on('select2:select', e => openGroup(e.params.data));
 
-            const itemCount = itemsBag.length;
-            bagContainer.append(`<div class="bag-header mb-2">Items in Bag (${itemCount})</div>`);
-
-            if (itemCount === 0) {
-                bagContainer.append('<div class="empty-bag-message">No items added yet</div>');
-                return;
+            function add(it, qty) {
+                const ex = bag.find(b => b.item == it.item && b.unit == it.unit);
+                if (ex) { ex.qty = Math.round((ex.qty + qty) * 100) / 100; ex.stock = it.stock; } else bag.push({ ...it, qty });
+                draw();
             }
+            document.getElementById('addItem').onclick = () => {
+                const d = $('#newItem').select2('data')[0], q = +document.getElementById('newQty').value;
+                if (!d || !d.item) return alert('Please choose the item.');
+                if (!(q > 0)) return alert('Please enter the quantity.');
+                add({ item: d.item, unit: d.unit, name: d.name, unitName: d.unitName, stock: d.stock }, q);
+                $('#newItem').val(null).trigger('change'); document.getElementById('newQty').value = ''; document.getElementById('newUnit').textContent = '';
+            };
+            document.getElementById('newQty').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); document.getElementById('addItem').click(); } });
 
-            const itemsContainer = $('<div class="items-container"></div>');
-            bagContainer.append(itemsContainer);
-
-            itemsBag.forEach((item, index) => {
-                const itemRow = `
-                <div class="item-row" data-item-id="${item.id}">
-                    <div class="d-flex justify-content-between align-items-center py-2 ${index !== itemsBag.length - 1 ? 'border-bottom' : ''}">
-                        <div class="item-info">
-                            ${item.displayText} - ${item.quantity} ${item.unitName}
-                            <input type="hidden" name="item_distributed[]" value="${item.itemId}">
-                            <input type="hidden" name="unit[]" value="${item.unitId}">
-                            <input type="hidden" name="quantity_distributed[]" value="${item.quantity}">
-                        </div>
-                        <button type="button" class="btn btn-outline-danger btn-sm remove-item-btn" 
-                                data-item-id="${item.id}">
-                            <i class="bi bi-trash"></i>
-                        </button>
-                    </div>
-                </div>
-            `;
-                itemsContainer.append(itemRow);
-            });
-        }
-
-        $(document).ready(function() {
-            // Set today's date by default
-            $('#date').val(new Date().toISOString().split('T')[0]);
-
-            // Initialize Select2 for beneficiaries
-            $('#distributed_to').select2({
-                ajax: {
-                    url: 'search_beneficiaries.php',
-                    dataType: 'json',
-                    delay: 250,
-                    data: params => ({
-                        q: params.term,
-                        isStockout: true
-                    }),
-                    processResults: data => ({
-                        results: data.results
-                    }),
-                    cache: true
-                },
-                minimumInputLength: 2,
-                placeholder: 'Select beneficiary(s)',
-                allowClear: true,
-                multiple: true
-            });
-
-            // Initialize Select2 for item selection
-            $('#new_item').select2({
-                ajax: {
-                    url: 'search_products.php',
-                    dataType: 'json',
-                    delay: 250,
-                    data: params => ({
-                        search: params.term,
-                        for_stock_management: true
-                    }),
-                    processResults: data => {
-                        const items = data.products || data.results || [];
-                        return {
-                            results: $.map(items, item => ({
-                                id: item.id || item.item_id,
-                                text: (item.name || item.item_name) + ' - ' + (item.unit_name || '') + ' (' + (item.in_stock || 0) + ' in stock)',
-                                unitId: item.unit_id,
-                                unitName: item.unit_name,
-                                inStock: item.in_stock,
-                                disabled: item.soldOut || (item.in_stock <= 0)
-                            }))
-                        };
-                    },
-                    cache: true
-                },
-                minimumInputLength: 2,
-                placeholder: 'Select an item',
-                templateResult: item => {
-                    if (item.loading) return item.text;
-                    const $container = $('<div>' + item.text + '</div>');
-                    if (item.disabled) $container.addClass('text-muted');
-                    return $container;
-                }
-            });
-
-            // When an item is selected
-            $('#new_item').on('change', function() {
-                const selectedItem = $(this).select2('data')[0];
-                if (selectedItem) {
-                    $('#new_unit').val(selectedItem.unitName);
-                    $('#new_unit_id').val(selectedItem.unitId);
-                    $('#new_quantity').val('');
-                    $('#new_quantity').attr('max', selectedItem.inStock);
-                }
-            });
-
-            // Add selected item to the bag
-            $('#addItemBtn').on('click', function() {
-                const selectedItem = $('#new_item').select2('data')[0];
-                const quantity = parseFloat($('#new_quantity').val());
-
-                // Basic validation
-                if (!selectedItem) {
-                    alert('Please select an item');
-                    return;
-                }
-
-                if (!quantity || isNaN(quantity)) {
-                    alert('Please enter a valid quantity');
-                    return;
-                }
-
-                if (quantity <= 0) {
-                    alert('Quantity must be greater than zero');
-                    return;
-                }
-
-                if (quantity > selectedItem.inStock) {
-                    alert(`Cannot add more than ${selectedItem.inStock} (available stock)`);
-                    $('#new_quantity').val(selectedItem.inStock);
-                    return;
-                }
-
-                // Check if item already exists in bag
-                const existingItemIndex = itemsBag.findIndex(item =>
-                    item.itemId == selectedItem.id && item.unitId == selectedItem.unitId
-                );
-
-                if (existingItemIndex !== -1) {
-                    const newQuantity = itemsBag[existingItemIndex].quantity + quantity;
-
-                    if (newQuantity > selectedItem.inStock) {
-                        alert(`Total quantity (${newQuantity}) cannot exceed available stock (${selectedItem.inStock})`);
-                        return;
-                    }
-
-                    const confirmUpdate = confirm(
-                        `The item "${selectedItem.text.split(' -')[0]}" already exists in your bag.\n\n` +
-                        `Do you want to update the quantity to ${newQuantity}?`
-                    );
-
-                    if (confirmUpdate) {
-                        itemsBag[existingItemIndex].quantity = newQuantity;
-                    } else {
-                        return; // user cancelled update
-                    }
-                } else {
-                    // Add new item
-                    const itemUniqueId = 'item_' + Date.now() + '_' + Math.floor(Math.random() * 1000);
-                    itemsBag.push({
-                        id: itemUniqueId,
-                        itemId: selectedItem.id,
-                        displayText: selectedItem.text.split(' -')[0],
-                        quantity: quantity,
-                        unitName: selectedItem.unitName,
-                        unitId: selectedItem.unitId,
-                        maxStock: selectedItem.inStock
-                    });
-                }
-
-                updateBagDisplay();
-                // Reset all related inputs
-                $('#new_item').val('').trigger('change');
-                $('#new_quantity').val('');
-                $('#new_unit').val('');
-                $('#new_unit_id').val('');
-            });
-
-            // Remove item from bag
-            $(document).on('click', '.remove-item-btn', function() {
-                const itemId = $(this).data('item-id');
-                itemsBag = itemsBag.filter(item => item.id !== itemId);
-                updateBagDisplay();
-            });
-
-            // Form submission validation
-            $('#distributionForm').on('submit', function(e) {
-                if (itemsBag.length === 0) {
-                    alert('Please add at least one item to distribute');
-                    e.preventDefault();
-                    return false;
-                }
-            });
-
-            // GROUP SELECTION HANDLING
-            const groupSelect = $('#select_group').select2({
-                ajax: {
-                    url: 'search_groups.php',
-                    dataType: 'json',
-                    delay: 250,
-                    data: params => ({
-                        q: params.term
-                    }),
-                    processResults: data => ({
-                        results: data.results
-                    }),
-                    cache: true
-                },
-                minimumInputLength: 2,
-                placeholder: 'Select a group',
-                allowClear: true
-            });
-
-            $('#extractItemsBtn').prop('disabled', true);
-            groupSelect.on('change', function() {
-                $('#extractItemsBtn').prop('disabled', !$(this).val());
-            });
-
-            // Add "See Available Groups" button next to Extract button
-            const extractBtn = $('#extractItemsBtn');
-            extractBtn.after(`
-            <button type="button" class="btn btn-outline-primary ms-2" id="viewGroupsBtn">
-            See Available Groups
-            </button>
-        `);
-
-            // View Groups Modal
-            $('#viewGroupsBtn').on('click', function() {
-                const modalHTML = `
-                <div class="modal fade" id="groupsListModal" tabindex="-1" aria-labelledby="groupsListModalLabel" aria-hidden="true">
-                    <div class="modal-dialog modal-lg">
-                        <div class="modal-content">
-                            <div class="modal-header">
-                                <h5 class="modal-title" id="groupsListModalLabel">Available Groups</h5>
-                                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
-                            </div>
-                            <div class="modal-body">
-                                <div class="d-flex justify-content-center align-items-center" style="height: 100px;">
-                                    <div class="spinner-border text-primary" role="status">
-                                        <span class="visually-hidden">Loading...</span>
-                                    </div>
-                                    <span class="ms-3">Loading groups...</span>
-                                </div>
-                            </div>
-                            <div class="modal-footer">
-                                <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Close</button>
-                            </div>
-                        </div>
-                    </div>
-                </div>`;
-
-                if ($('#groupsListModal').length) $('#groupsListModal').remove();
-                $('body').append(modalHTML);
-
-                const modal = new bootstrap.Modal(document.getElementById('groupsListModal'));
-                modal.show();
-
-                // Load all groups without search term
-                $.ajax({
-                    url: 'search_groups.php',
-                    dataType: 'json',
-                    data: {
-                        q: ''
-                    }, // Empty search term to get all groups
-                    success: function(data) {
-                        if (data.results.length === 0) {
-                            $('#groupsListModal .modal-body').html('<div class="alert alert-info">No groups found.</div>');
-                            return;
-                        }
-
-                        const tableHTML = `
-                        <div class="table-responsive">
-                            <table class="table table-hover">
-                                <thead>
-                                    <tr>
-                                        <th>Name</th>
-                                        <th>Description</th>
-                                        <th>Action</th>
-                                    </tr>
-                                </thead>
-                                <tbody>
-                                    ${data.results.map(group => `
-                                        <tr>
-                                            <td>${group.text || 'N/A'}</td>
-                                            <td>${group.description || 'No description'}</td>
-                                            <td>
-                                                <button type="button" class="btn btn-sm btn-primary select-group-btn" 
-                                                    data-group-id="${group.id}" 
-                                                    data-group-name="${group.text}">
-                                                    <i class="bi bi-check-lg"></i> Select
-                                                </button>
-                                            </td>
-                                        </tr>
-                                    `).join('')}
-                                </tbody>
-                            </table>
-                        </div>
-                            Want to create a new group or manage existing ones? 
-                            <a href="group_management.php" title="Create or manage groups">
-                                Click here
-                            </a>
-                        `;
-                        $('#groupsListModal .modal-body').html(tableHTML);
-                    },
-                    error: function() {
-                        $('#groupsListModal .modal-body').html('<div class="alert alert-danger">Failed to load groups. Please try again.</div>');
-                    }
-                });
-            });
-
-            // Handle group selection from modal
-            $(document).on('click', '.select-group-btn', function() {
-                const groupId = $(this).data('group-id');
-                const groupName = $(this).data('group-name');
-
-                // Set the selected group in the select2
-                const newOption = new Option(groupName, groupId, true, true);
-                groupSelect.append(newOption).trigger('change');
-
-                // Close the modal
-                bootstrap.Modal.getInstance(document.getElementById('groupsListModal')).hide();
-            });
-
-            // Extract group items
-            $('#extractItemsBtn').on('click', function() {
-                const groupId = $('#select_group').val();
-                if (!groupId) return;
-
-                const loadingSpinner = `
-                <div class="d-flex justify-content-center align-items-center" style="height: 100px;">
-                    <div class="spinner-border text-primary" role="status">
-                        <span class="visually-hidden">Loading...</span>
-                    </div>
-                    <span class="ms-3">Loading group items...</span>
-                </div>`;
-
-                const modalHTML = `
-                <div class="modal fade" id="groupItemsModal" tabindex="-1" aria-labelledby="groupItemsModalLabel" aria-hidden="true">
-                    <div class="modal-dialog modal-lg">
-                        <div class="modal-content">
-                            <div class="modal-header">
-                                <h5 class="modal-title" id="groupItemsModalLabel">Review Group Items</h5>
-                                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
-                            </div>
-                            <div class="modal-body">${loadingSpinner}</div>
-                            <div class="modal-footer">
-                                <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
-                                <button type="button" class="btn btn-primary" id="confirmAddGroupToBag" disabled>Add to Bag</button>
-                            </div>
-                        </div>
-                    </div>
-                </div>`;
-
-                if ($('#groupItemsModal').length) $('#groupItemsModal').remove();
-                $('body').append(modalHTML);
-
-                const modal = new bootstrap.Modal(document.getElementById('groupItemsModal'));
-                modal.show();
-
-                $.get('get_group_items.php', {
-                        group_id: groupId,
-                        with_stock: true
-                    })
-                    .done(data => {
-                        let outOfStockCount = 0;
-                        let totalItems = data.length;
-
-                        const tableRows = data.map(item => {
-                            const isOutOfStock = item.in_stock <= 0;
-                            if (isOutOfStock) outOfStockCount++;
-
-                            return `
-                            <tr data-item-id="${item.item_id}" data-unit-id="${item.unit_id}" data-out-of-stock="${isOutOfStock}" data-max-stock="${item.in_stock}">
-                                <td>
-                                    ${item.item_name}
-                                    ${isOutOfStock ? '<span class="text-danger ms-2">(Out of stock)</span>' : ''}
-                                </td>
-                                <td>
-                                    <input type="text" class="form-control" value="${item.unit_name}" readonly>
-                                    <input type="hidden" class="unit-id" value="${item.unit_id}">
-                                </td>
-                                <td>
-                                    <input type="number" step="0.01" class="form-control quantity-input" 
-                                           value="${item.quantity}" min="1" max="${item.in_stock}"
-                                           ${isOutOfStock ? 'disabled' : ''} required>
-                                    <div class="invalid-feedback">Please enter a valid quantity</div>
-                                </td>
-                                <td>
-                                    <button type="button" class="btn btn-sm btn-outline-danger remove-group-item">
-                                        <i class="bi bi-trash"></i>
-                                    </button>
-                                </td>
-                            </tr>`;
-                        }).join('');
-
-                        const allOutOfStock = outOfStockCount === totalItems;
-                        const someOutOfStock = outOfStockCount > 0;
-
-                        const table = `
-                        <div class="table-responsive">
-                            <table class="table">
-                                <thead>
-                                    <tr>
-                                        <th>Item</th>
-                                        <th>Unit</th>
-                                        <th>Quantity</th>
-                                        <th>Action</th>
-                                    </tr>
-                                </thead>
-                                <tbody id="groupItemsTableBody">
-                                    ${tableRows}
-                                </tbody>
-                            </table>
-                        </div>
-                        <div id="outOfStockAlert" class="alert alert-warning" ${someOutOfStock ? '' : 'style="display:none"'}>
-                            ${outOfStockCount} item(s) are out of stock. Please remove them or restock before adding to bag.
-                        </div>
-                        ${allOutOfStock ? `
-                        <div class="alert alert-danger">
-                            All items in this group are out of stock. Cannot add to bag.
-                        </div>
-                        ` : ''}`;
-
-                        $('#groupItemsModal .modal-body').html(table);
-                        validateGroupItems(); // Initial validation
-                    })
-                    .fail(() => {
-                        $('#groupItemsModal .modal-body').html(`<div class="alert alert-danger">Failed to load group items. Please try again.</div>`);
-                    });
-            });
-
-            // Validate inputs in real-time and enable/disable Add button accordingly
-            function validateGroupItems() {
-                let hasErrors = false;
-                let hasValidItems = false;
-                let outOfStockCount = 0;
-
-                $('#groupItemsTableBody tr').each(function() {
-                    const $row = $(this);
-                    const isOutOfStock = $row.data('out-of-stock') === true;
-                    const quantityInput = $row.find('.quantity-input');
-                    const feedback = $row.find('.invalid-feedback');
-
-                    if (isOutOfStock) {
-                        outOfStockCount++;
-                        return true; // continue to next item
-                    }
-
-                    const quantity = parseFloat(quantityInput.val());
-                    const maxQuantity = parseFloat(quantityInput.attr('max'));
-                    const itemName = $row.find('td:first').text().replace('(Out of stock)', '').trim();
-
-                    if (isNaN(quantity)) {
-                        feedback.text('Please enter a valid quantity').show();
-                        hasErrors = true;
-                    } else if (quantity < 0.01) {
-                        feedback.text('Quantity must be greater than zero').show();
-                        hasErrors = true;
-                    } else if (quantity > maxQuantity) {
-                        alert(`Cannot add more than ${maxQuantity} for "${itemName}" (available stock).`);
-                        quantityInput.val(maxQuantity);
-                        feedback.hide();
-                    } else {
-                        feedback.hide();
-                        hasValidItems = true;
-                    }
-                });
-
-                // Update out of stock alert
-                const outOfStockAlert = $('#outOfStockAlert');
-                if (outOfStockCount > 0) {
-                    outOfStockAlert.show().html(`${outOfStockCount} item(s) are out of stock. Please remove them or restock before adding to bag.`);
-                } else {
-                    outOfStockAlert.hide();
-                }
-
-                // Enable Add button only if:
-                // 1. There are valid items (not out of stock)
-                // 2. No validation errors exist
-                // 3. No out-of-stock items remain
-                $('#confirmAddGroupToBag').prop('disabled', hasErrors || !hasValidItems || outOfStockCount > 0);
+            function draw() {
+                const n = people(), box = document.getElementById('bag');
+                box.innerHTML = bag.length ? bag.map((b, i) => {
+                    const total = b.qty * n, bad = total > b.stock + 1e-9;
+                    return `<div class="row-i ${bad ? 'bad' : ''}"><div><b>${esc(b.name)}</b><div class="st-sub">${num(b.stock)} ${esc(b.unitName)} in stock${n > 1 ? ` · ${num(total)} for ${n} people` : ''}${bad ? ' · <span class="st-out">not enough</span>' : ''}</div></div>
+                        <input type="number" step="any" min="0.01" class="form-control form-control-sm" value="${b.qty}" data-i="${i}"><span class="st-sub">${esc(b.unitName)}</span>
+                        <button type="button" class="btn btn-sm btn-light" data-rm="${i}" title="Remove"><i class="bi bi-x-lg"></i></button></div>`;
+                }).join('') : '<div class="rm-empty py-3"><i class="bi bi-bag"></i>The bag is empty. Add items above.</div>';
+                document.getElementById('hidden').innerHTML = bag.map(b => `<input type="hidden" name="item_distributed[]" value="${b.item}"><input type="hidden" name="unit[]" value="${b.unit}"><input type="hidden" name="quantity_distributed[]" value="${b.qty}">`).join('');
+                const p = ($('#to').val() || []).length;
+                document.getElementById('sumTxt').textContent = bag.length ? `${bag.length} item${bag.length === 1 ? '' : 's'}${p ? ` · to ${p} ${p === 1 ? 'person' : 'people'}` : ' · choose who received them'}` : 'Add items to the bag';
             }
+            document.getElementById('bag').addEventListener('input', e => { const i = e.target.dataset.i; if (i !== undefined) { bag[i].qty = +e.target.value || 0; const h = document.getElementById('hidden').querySelectorAll('[name="quantity_distributed[]"]')[i]; if (h) h.value = bag[i].qty; } });
+            document.getElementById('bag').addEventListener('change', e => { if (e.target.dataset.i !== undefined) draw(); });
+            document.getElementById('bag').addEventListener('click', e => { const r = e.target.closest('[data-rm]'); if (r) { bag.splice(+r.dataset.rm, 1); draw(); } });
 
-            // Handle input changes for validation
-            $(document).on('input', '.quantity-input', function() {
-                validateGroupItems();
+            // ---------- groups ----------
+            const grpModal = new bootstrap.Modal(document.getElementById('grpModal'));
+            let grpItems = [];
+            function openGroup(g) {
+                document.getElementById('grpTitle').textContent = g.text;
+                document.getElementById('grpBody').innerHTML = '<div class="text-center py-4"><span class="spinner-border text-primary"></span></div>';
+                grpModal.show();
+                fetch('get_group_items.php?group_id=' + encodeURIComponent(g.id) + '&with_stock=true').then(r => r.json()).then(list => {
+                    grpItems = list.map(x => ({ item: x.item_id, unit: x.unit_id, name: x.item_name, unitName: x.unit_name, stock: +x.in_stock || 0, qty: +x.quantity || 1, use: (+x.in_stock || 0) > 0 }));
+                    document.getElementById('grpBody').innerHTML = grpItems.length ? `<table class="st-t"><thead><tr><th style="width:36px"></th><th>Item</th><th class="num">In stock</th><th style="width:130px">Quantity</th></tr></thead><tbody>
+                        ${grpItems.map((x, i) => `<tr><td><input type="checkbox" class="form-check-input" data-use="${i}" ${x.use ? 'checked' : 'disabled'}></td><td><b>${esc(x.name)}</b> <span class="st-sub">${esc(x.unitName)}</span>${x.stock <= 0 ? ' <span class="st-out">out of stock</span>' : ''}</td>
+                            <td class="num">${num(x.stock)}</td><td><input type="number" step="any" min="0.01" class="form-control form-control-sm" data-q="${i}" value="${x.qty}" ${x.stock <= 0 ? 'disabled' : ''}></td></tr>`).join('')}</tbody></table>`
+                        : '<div class="rm-empty py-4"><i class="bi bi-collection"></i>This group has no items.</div>';
+                }).catch(() => document.getElementById('grpBody').innerHTML = '<div class="text-danger p-3">Could not load the group.</div>');
+            }
+            document.getElementById('grpAdd').onclick = () => {
+                document.querySelectorAll('#grpBody [data-q]').forEach(el => grpItems[+el.dataset.q].qty = +el.value || 0);
+                document.querySelectorAll('#grpBody [data-use]').forEach(el => grpItems[+el.dataset.use].use = el.checked);
+                const use = grpItems.filter(x => x.use && x.qty > 0);
+                if (!use.length) return alert('No items to add.');
+                use.forEach(x => add(x, x.qty));
+                grpModal.hide(); $('#grp').val(null).trigger('change');
+            };
+
+            document.getElementById('outForm').addEventListener('submit', e => {
+                draw();
+                if (!bag.length) { e.preventDefault(); return alert('Please add at least one item.'); }
+                if (!($('#to').val() || []).length) { e.preventDefault(); return alert('Please choose who received the items.'); }
+                const n = people(), short = bag.filter(b => b.qty * n > b.stock + 1e-9);
+                if (bag.some(b => !(b.qty > 0))) { e.preventDefault(); return alert('Every item needs a quantity above 0.'); }
+                if (short.length) { e.preventDefault(); return alert('Not enough stock for: ' + short.map(b => `${b.name} (${num(b.qty * n)} needed, ${num(b.stock)} in stock)`).join(', ')); }
+                if (!confirm(`Save ${bag.length} item(s) given to ${n} ${n === 1 ? 'person' : 'people'}?`)) { e.preventDefault(); return; }
+                const b = document.getElementById('saveBtn'); b.disabled = true; b.innerHTML = '<span class="spinner-border spinner-border-sm"></span> Saving…';
             });
-
-            // Handle removing items from the modal
-            $(document).on('click', '.remove-group-item', function() {
-                $(this).closest('tr').remove();
-                validateGroupItems(); // Revalidate after removal
-
-                // If no items left, disable the Add button
-                if ($('#groupItemsTableBody tr').length === 0) {
-                    $('#confirmAddGroupToBag').prop('disabled', true);
-                }
-            });
-
-            // Confirm add group items to bag
-            $(document).on('click', '#confirmAddGroupToBag', function() {
-                let itemsAdded = 0;
-                let duplicateItems = [];
-                let duplicatesToUpdate = [];
-
-                // First pass: loop through and collect duplicates/new items
-                $('#groupItemsTableBody tr').each(function() {
-                    const $row = $(this);
-                    const isOutOfStock = $row.data('out-of-stock');
-                    if (isOutOfStock) return true; // Skip out-of-stock items
-
-                    const itemId = $row.data('item-id');
-                    const unitId = $row.data('unit-id');
-                    const itemName = $row.find('td:first').text().replace('(Out of stock)', '').trim();
-                    const unitName = $row.find('td:nth-child(2) input').val();
-                    const quantity = parseFloat($row.find('.quantity-input').val());
-                    const maxStock = parseFloat($row.data('max-stock'));
-
-                    const existingItemIndex = itemsBag.findIndex(item =>
-                        item.itemId == itemId && item.unitId == unitId
-                    );
-
-                    if (existingItemIndex !== -1) {
-                        const newQuantity = itemsBag[existingItemIndex].quantity + quantity;
-
-                        if (newQuantity > maxStock) {
-                            alert(`Total quantity (${newQuantity}) for ${itemName} exceeds available stock (${maxStock}).`);
-                            return false; // abort loop
-                        }
-
-                        // Store for later confirmation
-                        duplicateItems.push(itemName);
-                        duplicatesToUpdate.push({
-                            index: existingItemIndex,
-                            newQuantity: newQuantity
-                        });
-                    } else {
-                        // Add new item directly
-                        const itemUniqueId = 'item_' + Date.now() + '_' + Math.floor(Math.random() * 1000);
-                        itemsBag.push({
-                            id: itemUniqueId,
-                            itemId,
-                            displayText: itemName,
-                            quantity,
-                            unitName,
-                            unitId,
-                            maxStock
-                        });
-                        itemsAdded++;
-                    }
-                });
-
-                // One-time confirmation for duplicates
-                let proceedWithDuplicates = true;
-                if (duplicateItems.length > 0) {
-                    proceedWithDuplicates = confirm(
-                        `The following items already exist in your bag:\n\n- ${duplicateItems.join('\n- ')}\n\nDo you want to update their quantities?`
-                    );
-                }
-
-                if (proceedWithDuplicates) {
-                    // Apply updates to duplicates
-                    duplicatesToUpdate.forEach(update => {
-                        itemsBag[update.index].quantity = update.newQuantity;
-                        itemsAdded++;
-                    });
-
-                    if (itemsAdded > 0) {
-                        updateBagDisplay();
-                        bootstrap.Modal.getInstance(document.getElementById('groupItemsModal')).hide();
-                        $('#select_group').val('').trigger('change');
-                    }
-                }
-            });
-        });
+            draw();
+        })();
     </script>
 </body>
 

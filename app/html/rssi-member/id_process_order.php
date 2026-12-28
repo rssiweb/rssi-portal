@@ -320,6 +320,27 @@ function handleAddToBatch()
     ]);
 }
 
+// Marking delivered / undoing a delivery: Admin, Centre Incharge or Senior Centre Incharge (same as the Order history page)
+function idCanDeliver()
+{
+    global $con, $associatenumber, $role;
+    if ($role === 'Admin') return;
+    $r = pg_query_params($con, "SELECT position FROM rssimyaccount_members WHERE associatenumber = $1", [$associatenumber]);
+    $pos = $r && pg_num_rows($r) ? pg_fetch_result($r, 0, 0) : '';
+    if (!in_array($pos, ['Centre Incharge', 'Senior Centre Incharge'], true)) throw new Exception('Only Admin or a Centre Incharge can update deliveries');
+}
+
+// An order can be edited or removed only while its batch is still collecting (Pending), by Admin or the batch creator.
+function idOrderEditable($orderId)
+{
+    global $con, $associatenumber, $role;
+    $r = pg_query_params($con, "SELECT b.status, b.created_by FROM id_card_orders o JOIN id_card_batches b ON b.batch_id = o.batch_id WHERE o.id = $1", [(int)$orderId]);
+    $b = $r && pg_num_rows($r) ? pg_fetch_assoc($r) : null;
+    if (!$b) throw new Exception('Order not found');
+    if ($b['status'] !== 'Pending') throw new Exception('This batch has already been ordered, so it can no longer be changed');
+    if ($role !== 'Admin' && $b['created_by'] !== $associatenumber) throw new Exception('Only the person who started this batch, or Admin, can change it');
+}
+
 function handleRemoveItem()
 {
     global $con;
@@ -328,9 +349,10 @@ function handleRemoveItem()
         throw new Exception('Order ID is required');
     }
 
+    idOrderEditable($_POST['id']);
     $result = pg_query_params(
         $con,
-        "DELETE FROM id_card_orders WHERE id = $1 RETURNING batch_id",
+        "DELETE FROM id_card_orders WHERE id = $1 AND status = 'Pending' RETURNING batch_id",
         [$_POST['id']]
     );
 
@@ -353,6 +375,8 @@ function handlePlaceOrders()
     header('Content-Type: application/json'); // Ensure JSON response
 
     try {
+        global $role;
+        if ($role !== 'Admin') throw new Exception('Only Admin can place the order');
         // Validate required fields
         $required = ['batch_ids', 'vendor_name', 'order_date'];
         foreach ($required as $field) {
@@ -452,6 +476,7 @@ function handleUpdateOrder()
         throw new Exception('Order ID is required');
     }
 
+    idOrderEditable($_POST['id']);
     $fields = [];
     $params = [];
     $paramCount = 1;
@@ -536,7 +561,7 @@ function getOrderHistory()
                     o.order_placed_by, o.remarks,
                     COALESCE(s.studentname, m.fullname) AS studentname, s.class, COALESCE(s.photourl, m.photo) AS photourl,
                     u.fullname as order_placed_by_name,
-                    b.vendor_name, b.admin_remarks, b.ordered_date
+                    b.vendor_name, b.admin_remarks, b.ordered_date, b.batch_name, o.delivered_date
                   FROM id_card_orders o
                   LEFT JOIN rssimyprofile_student s ON o.student_id = s.student_id
                   LEFT JOIN rssimyaccount_members m ON o.student_id = m.associatenumber
@@ -635,6 +660,7 @@ function markBatchDelivered()
     header('Content-Type: application/json');
 
     try {
+        idCanDeliver();
         $required = ['batch_id'];
         foreach ($required as $field) {
             if (empty($_POST[$field])) {
@@ -704,6 +730,7 @@ function markOrderDelivered()
     header('Content-Type: application/json');
 
     try {
+        idCanDeliver();
         $required = ['order_id'];
         foreach ($required as $field) {
             if (empty($_POST[$field])) {
@@ -848,7 +875,7 @@ function getOrderDetails()
                   LEFT JOIN rssimyaccount_members m ON o.student_id = m.associatenumber
                   LEFT JOIN rssimyaccount_members u ON o.order_placed_by = u.associatenumber
                   LEFT JOIN rssimyaccount_members du ON o.delivered_by = du.associatenumber
-                  LEFT JOIN rssimyaccount_members up ON o.delivered_by = up.associatenumber
+                  LEFT JOIN rssimyaccount_members up ON o.updated_by = up.associatenumber
                   LEFT JOIN id_card_batches b ON o.batch_id = b.batch_id
                   WHERE o.id = $1";
 
@@ -879,6 +906,7 @@ function revertToPending()
     header('Content-Type: application/json');
 
     try {
+        idCanDeliver();
         $required = ['order_id'];
         foreach ($required as $field) {
             if (empty($_POST[$field])) {
@@ -923,8 +951,8 @@ function revertToPending()
 
         $delivered = pg_fetch_assoc($check)['delivered_count'];
 
-        // 3. If no delivered orders left, update batch status
-        if ($delivered == 0) {
+        // 3. This card is with the vendor again, so its batch is not fully delivered any more
+        if (true) {
             pg_query_params(
                 $con,
                 "UPDATE id_card_batches

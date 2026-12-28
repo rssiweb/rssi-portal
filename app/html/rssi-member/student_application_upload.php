@@ -1,4 +1,10 @@
 <?php
+/*
+ * Student Application Upload – teachers upload students' application forms (Form 1A, 1B, Retention, Other).
+ *   Rows are saved as drafts when a file is chosen; "Submit" gives each one an application number (DB trigger).
+ *   After submit the page stamps "Application No." at the top of each file (first page of a PDF / top of a photo)
+ *   in the browser and uploads that copy in place of the original (action stamp_file), so the number is on the file.
+ */
 require_once __DIR__ . "/../../bootstrap.php";
 include("../../util/login_util.php");
 include("../../util/drive.php");
@@ -44,11 +50,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
             $query = "UPDATE student_applications SET 
                       document_type = $1, 
                       custom_document_name = $2,
+                      student_id = COALESCE(NULLIF($5, ''), student_id),
+                      student_name = COALESCE(NULLIF($6, ''), student_name),
                       updated_at = CURRENT_TIMESTAMP
-                      WHERE id = $3 AND status = 'draft'
+                      WHERE id = $3 AND status = 'draft' AND uploaded_by = $4
                       RETURNING id";
 
-            $result = pg_query_params($con, $query, array($document_type, $custom_document_name, $application_id));
+            $result = pg_query_params($con, $query, array($document_type, $custom_document_name, $application_id, $associatenumber, (string)$student_id, (string)$student_name));
         } else {
             // Insert new draft application record
             $query = "INSERT INTO student_applications 
@@ -147,8 +155,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
         // Delete draft application row
         $application_id = $_POST['application_id'];
 
-        $query = "DELETE FROM student_applications WHERE id = $1 AND status = 'draft'";
-        $result = pg_query_params($con, $query, array($application_id));
+        $query = "DELETE FROM student_applications WHERE id = $1 AND status = 'draft' AND uploaded_by = $2";
+        $result = pg_query_params($con, $query, array($application_id, $associatenumber));
 
         if ($result && pg_affected_rows($result) > 0) {
             $response['success'] = true;
@@ -175,6 +183,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
         try {
             $submitted_count = 0;
             $submitted_numbers = [];
+            $submitted_rows = [];
 
             foreach ($application_ids as $app_id) {
                 // Check if file is uploaded
@@ -196,7 +205,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
                                 submitted_at = CURRENT_TIMESTAMP,
                                 updated_at = CURRENT_TIMESTAMP
                                 WHERE id = $1 AND status = 'draft'
-                                RETURNING application_number";
+                                RETURNING id, application_number, student_id, student_name, document_type, custom_document_name";
 
                 $update_result = pg_query_params($con, $update_query, array($app_id));
 
@@ -204,6 +213,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
                     $updated = pg_fetch_assoc($update_result);
                     $submitted_count++;
                     $submitted_numbers[] = $updated['application_number'];
+                    $submitted_rows[] = ['id' => (int)$updated['id'], 'number' => $updated['application_number'], 'student_id' => $updated['student_id'], 'student' => $updated['student_name'],
+                        'doc' => $updated['document_type'] === 'Other' && $updated['custom_document_name'] ? $updated['custom_document_name'] : $updated['document_type']];
                 }
             }
 
@@ -212,6 +223,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
             $response['success'] = true;
             $response['message'] = $submitted_count . ' applications submitted successfully';
             $response['application_numbers'] = $submitted_numbers;
+            $response['rows'] = $submitted_rows;
         } catch (Exception $e) {
             pg_query($con, "ROLLBACK");
             $response['message'] = 'Failed to submit: ' . $e->getMessage();
@@ -320,10 +332,30 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
 
         echo json_encode($response);
         exit;
+    } elseif ($_POST['action'] === 'stamp_file') {
+        // Replace the file of a submitted application with the copy that has the application number printed on it
+        $application_id = (int)($_POST['application_id'] ?? 0);
+        $r = pg_query_params($con, "SELECT id, student_id, application_number FROM student_applications WHERE id = $1 AND status = 'submitted' AND COALESCE(application_number, '') <> ''", [$application_id]);
+        $app = $r && pg_num_rows($r) ? pg_fetch_assoc($r) : null;
+        if (!$app) $response['message'] = 'Application not found or not submitted yet';
+        elseif (!isset($_FILES['application_file']) || $_FILES['application_file']['error'] !== UPLOAD_ERR_OK) $response['message'] = 'No file uploaded or upload error';
+        else {
+            $f = $_FILES['application_file'];
+            try {
+                $link = uploadeToDrive($f, '1ZbKO3uttwNPAzjlWtvZNeqAhWxWjOXOq', 'application_' . $app['id'] . '_' . $app['student_id'] . '_' . preg_replace('/[^A-Za-z0-9_-]/', '', $app['application_number']));
+                $ok = pg_query_params($con, "UPDATE student_applications SET file_path = $1, file_size = $2, mime_type = $3, updated_at = CURRENT_TIMESTAMP WHERE id = $4",
+                    [$link, $f['size'], $f['type'], $app['id']]);
+                $response = $ok ? ['success' => true, 'drive_link' => $link, 'message' => 'Number added to the file'] : ['success' => false, 'message' => 'Failed to update database'];
+            } catch (Exception $e) {
+                $response['message'] = 'Failed to upload to Drive: ' . $e->getMessage();
+            }
+        }
+        echo json_encode($response);
+        exit;
     } elseif ($_POST['action'] === 'reupload_file') {
         // Reupload file for existing submitted application
         $application_id = $_POST['application_id'];
-        $reupload_reason = pg_escape_string($con, $_POST['reupload_reason'] ?? '');
+        $reupload_reason = trim((string)($_POST['reupload_reason'] ?? ''));
 
         if (isset($_FILES['application_file']) && $_FILES['application_file']['error'] === UPLOAD_ERR_OK) {
             $uploadedFile = $_FILES['application_file'];
@@ -384,179 +416,84 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
     }
 }
 
-// Set default date range (April 1st to March 31st of current academic year)
-$current_year = date('Y');
-$current_month = date('m');
-if ($current_month >= 4) {
-    $default_date_from = $current_year . '-04-01';
-    $default_date_to = ($current_year + 1) . '-03-31';
-} else {
-    $default_date_from = ($current_year - 1) . '-04-01';
-    $default_date_to = $current_year . '-03-31';
-}
+// Academic year (April to March) for the default date range of the Submitted tab
+$ayStart = (int)date('n') >= 4 ? (int)date('Y') : (int)date('Y') - 1;
+$default_date_from = $ayStart . '-04-01';
+$default_date_to = ($ayStart + 1) . '-03-31';
+$DOC_TYPES = ['Form 1A', 'Form 1B', 'Retention Form', 'Other'];
 ?>
-
 <!DOCTYPE html>
 <html lang="en">
 
 <head>
+    <!-- Google tag (gtag.js) -->
+    <script async src="https://www.googletagmanager.com/gtag/js?id=AW-11316670180"></script>
+    <script>
+        window.dataLayer = window.dataLayer || [];
+        function gtag() { dataLayer.push(arguments); }
+        gtag('js', new Date());
+        gtag('config', 'AW-11316670180');
+    </script>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <?php include 'includes/meta.php' ?>
-
     <link href="../img/favicon.ico" rel="icon">
     <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.2.3/dist/css/bootstrap.min.css" rel="stylesheet">
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css">
     <link href="../assets_new/css/style.css?v=1.1.0" rel="stylesheet">
-
-    <!-- Select2 CSS -->
+    <link href="../assets_new/css/rssi-modern.css?v=1.0.0" rel="stylesheet">
     <link href="https://cdn.jsdelivr.net/npm/select2@4.0.13/dist/css/select2.min.css" rel="stylesheet" />
     <link href="https://cdn.jsdelivr.net/npm/select2-bootstrap-5-theme@1.3.0/dist/select2-bootstrap-5-theme.min.css" rel="stylesheet" />
-
+    <script src="https://cdn.jsdelivr.net/gh/manucaralmo/GlowCookies@3.0.1/src/glowCookies.min.js"></script>
+    <script>
+        glowCookies.start('en', { analytics: 'G-S25QWTFJ2S', policyLink: 'https://www.rssi.in/disclaimer' });
+    </script>
     <style>
-        .application-row {
-            background-color: #f8f9fa;
-            border: 1px solid #dee2e6;
-            border-radius: 8px;
-            padding: 15px;
-            margin-bottom: 15px;
-            position: relative;
-            transition: all 0.3s ease;
+        .sa-card { background: #fff; border: 1px solid var(--rm-line); border-radius: var(--rm-radius); }
+        .sa-tabs { display: flex; gap: 4px; padding: 10px 14px 0; border-bottom: 1px solid var(--rm-line); }
+        .sa-tab { padding: 8px 12px; font-weight: 600; font-size: .9rem; color: var(--rm-sub); border: 0; background: none; border-bottom: 2px solid transparent; margin-bottom: -1px; }
+        .sa-tab.on { color: var(--rm-brand); border-bottom-color: var(--rm-brand); }
+        .sa-sub { font-size: .78rem; color: var(--rm-sub); }
+        .sa-help { display: flex; gap: 18px; flex-wrap: wrap; padding: 12px 16px; background: var(--rm-soft, #f6f8fb); border-radius: 12px; font-size: .84rem; margin-bottom: 14px; }
+        .sa-help span b { display: inline-flex; width: 20px; height: 20px; border-radius: 50%; background: var(--rm-brand); color: #fff; align-items: center; justify-content: center; font-size: .72rem; margin-right: 6px; }
+        .sa-student { border: 1px solid var(--rm-line); border-radius: 14px; padding: 14px; margin-bottom: 14px; background: #fff; }
+        .sa-student-h { display: flex; gap: 10px; align-items: center; margin-bottom: 12px; }
+        .sa-student-h .no { width: 28px; height: 28px; border-radius: 50%; background: var(--rm-brand-soft); color: var(--rm-brand); font-weight: 700; display: inline-flex; align-items: center; justify-content: center; flex: none; }
+        .sa-row { display: grid; grid-template-columns: 210px minmax(0, 1fr) auto; gap: 10px; align-items: center; border: 1px dashed #cfd8e6; border-radius: 12px; padding: 10px; margin-bottom: 8px; background: #fcfdff; }
+        .sa-row.done { border-style: solid; border-color: #b7e2c4; background: #f6fcf8; }
+        .sa-row.bad { border-color: #f0b4b4; background: #fff8f8; }
+        @media (max-width: 760px) { .sa-row { grid-template-columns: 1fr; } }
+        .sa-drop { border: 1px dashed #b9c8ee; border-radius: 10px; padding: 9px 12px; cursor: pointer; display: flex; align-items: center; gap: 10px; color: #3c4b6b; font-size: .86rem; background: #fff; }
+        .sa-drop:hover, .sa-drop.over { background: #f3f7ff; border-color: var(--rm-brand); }
+        .sa-file { display: flex; align-items: center; gap: 10px; font-size: .86rem; min-width: 0; }
+        .sa-file .nm { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        .sa-bar { position: sticky; bottom: 12px; z-index: 30; display: flex; justify-content: space-between; align-items: center; gap: 10px; background: #1f2937; color: #fff; border-radius: 12px; padding: 10px 14px; margin-top: 10px; box-shadow: 0 10px 30px rgba(15, 23, 42, .25); }
+        .sa-num { font-family: ui-monospace, Menlo, Consolas, monospace; font-weight: 700; font-size: 1rem; color: var(--rm-brand); letter-spacing: .02em; }
+        table.sa-t { width: 100%; border-collapse: collapse; font-size: .86rem; }
+        table.sa-t th { font-size: .7rem; text-transform: uppercase; letter-spacing: .04em; color: var(--rm-sub); font-weight: 600; background: #fafbfc; padding: 8px 12px; border-bottom: 1px solid var(--rm-line); white-space: nowrap; }
+        table.sa-t td { padding: 10px 12px; border-bottom: 1px solid var(--rm-line); vertical-align: middle; }
+        .sa-filters { display: flex; flex-wrap: wrap; gap: 8px; align-items: end; padding: 12px 14px; border-bottom: 1px solid var(--rm-line); }
+        .sa-filters .form-label { font-size: .74rem; font-weight: 600; margin-bottom: 2px; color: var(--rm-sub); }
+        .sa-step { display: flex; justify-content: space-between; gap: 10px; padding: 8px 0; border-bottom: 1px solid var(--rm-line); font-size: .88rem; }
+        .sa-step:last-child { border-bottom: 0; }
+        .spin { display: inline-block; animation: sp 1s linear infinite; }
+        @keyframes sp { to { transform: rotate(360deg); } }
+        #printArea { display: none; }
+        @media print {
+            body > *:not(#printArea) { display: none !important; }
+            body { background: #fff !important; margin: 0 !important; padding: 0 !important; }
+            #printArea { display: block !important; font-family: Arial, sans-serif; color: #111; }
+            @page { size: A4; margin: 14mm; }
         }
-
-        .application-row:hover {
-            box-shadow: 0 2px 8px rgba(0, 0, 0, 0.1);
-        }
-
-        .application-number-badge {
-            font-family: monospace;
-            font-size: 14px;
-            font-weight: bold;
-            color: #0d6efd;
-        }
-
-        .delete-row {
-            position: absolute;
-            top: 10px;
-            right: 10px;
-            color: #dc3545;
-            cursor: pointer;
-            font-size: 18px;
-        }
-
-        .delete-row:hover {
-            color: #bb2d3b;
-        }
-
-        .file-upload-area {
-            border: 2px dashed #dee2e6;
-            border-radius: 8px;
-            padding: 15px;
-            text-align: center;
-            cursor: pointer;
-            transition: all 0.3s ease;
-        }
-
-        .file-upload-area:hover {
-            border-color: #0d6efd;
-            background-color: #f8f9fa;
-        }
-
-        .uploaded-file-info {
-            background-color: #d1e7dd;
-            border-radius: 5px;
-            padding: 10px;
-            margin-top: 10px;
-        }
-
-        .submitted-card {
-            transition: all 0.3s ease;
-            border-left: 4px solid #0d6efd;
-        }
-
-        .submitted-card:hover {
-            transform: translateX(5px);
-            box-shadow: 0 2px 8px rgba(0, 0, 0, 0.1);
-        }
-
-        .filter-section {
-            background-color: #f8f9fa;
-            padding: 20px;
-            border-radius: 8px;
-            margin-bottom: 20px;
-        }
-
-        .current-student-badge {
-            background-color: #0d6efd;
-            color: white;
-            padding: 8px 15px;
-            border-radius: 20px;
-            display: inline-block;
-            margin-bottom: 15px;
-        }
-
-        .loader {
-            border: 3px solid #f3f3f3;
-            border-top: 3px solid #3498db;
-            border-radius: 50%;
-            width: 30px;
-            height: 30px;
-            animation: spin 1s linear infinite;
-            display: inline-block;
-        }
-
-        @keyframes spin {
-            0% {
-                transform: rotate(0deg);
-            }
-
-            100% {
-                transform: rotate(360deg);
-            }
-        }
-
-        .student-section {
-            background-color: white;
-            border-radius: 10px;
-            padding: 20px;
-            margin-bottom: 25px;
-            box-shadow: 0 2px 4px rgba(0, 0, 0, 0.1);
-        }
-
-        .student-header {
-            border-bottom: 2px solid #0d6efd;
-            padding-bottom: 10px;
-            margin-bottom: 20px;
-        }
-
-        .filter-option {
-            background-color: #e9ecef;
-            padding: 10px;
-            border-radius: 5px;
-            margin-bottom: 15px;
-        }
-
-        .btn-reupload {
-            background-color: #ffc107;
-            color: #000;
-        }
-
-        .btn-reupload:hover {
-            background-color: #ffb300;
-            color: #000;
-        }
-
-        .reupload-badge {
-            background-color: #ffc107;
-            color: #000;
-            font-size: 0.7rem;
-            padding: 2px 8px;
-            border-radius: 10px;
-        }
+        #printArea .hd { display: flex; justify-content: space-between; align-items: center; border-bottom: 2px solid #1f3b73; padding-bottom: 8px; margin-bottom: 14px; }
+        #printArea table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+        #printArea th, #printArea td { border: 1px solid #cfd6e2; padding: 8px 10px; text-align: left; }
+        #printArea th { background: #f3f6fb; }
+        #printArea td.n { font-size: 16px; font-weight: 700; letter-spacing: 1px; font-family: 'Courier New', monospace; }
     </style>
 </head>
 
-<body>
+<body class="rm">
     <?php include 'includes/header.php'; ?>
     <?php include 'inactive_session_expire_check.php'; ?>
 
@@ -564,1019 +501,369 @@ if ($current_month >= 4) {
         <div class="pagetitle">
             <h1><?php echo getPageTitle(); ?></h1>
             <?php echo generateDynamicBreadcrumb(); ?>
-        </div><!-- End Page Title -->
+        </div>
 
         <section class="section">
-            <div class="row">
-                <div class="col-12">
-                    <!-- Tabs -->
-                    <ul class="nav nav-tabs mb-4" id="appTabs" role="tablist">
-                        <li class="nav-item" role="presentation">
-                            <button class="nav-link active" id="upload-tab" data-bs-toggle="tab" data-bs-target="#upload" type="button" role="tab">
-                                <i class="bi bi-cloud-upload"></i> Upload Applications
-                            </button>
-                        </li>
-                        <li class="nav-item" role="presentation">
-                            <button class="nav-link" id="submitted-tab" data-bs-toggle="tab" data-bs-target="#submitted" type="button" role="tab">
-                                <i class="bi bi-archive"></i> Submitted Applications
-                            </button>
-                        </li>
-                    </ul>
+            <div id="alertBox"></div>
+            <div class="sa-card">
+                <div class="sa-tabs">
+                    <button type="button" class="sa-tab on" data-tab="upload"><i class="bi bi-cloud-upload"></i> Upload</button>
+                    <button type="button" class="sa-tab" data-tab="submitted"><i class="bi bi-archive"></i> Submitted</button>
+                </div>
 
-                    <div class="tab-content">
-                        <!-- Upload Tab -->
-                        <div class="tab-pane fade show active" id="upload" role="tabpanel">
-                            <div class="card">
-                                <div class="card-body">
-                                    <div class="alert alert-info mt-3">
-                                        <i class="bi bi-info-circle"></i>
-                                        <strong>How to use:</strong> Select a student, then add files for that student.
-                                        You can add multiple files for the same student, or add another student to upload files for multiple students at once.
-                                    </div>
-
-                                    <div id="studentsContainer">
-                                        <!-- Dynamic student sections will be added here -->
-                                    </div>
-
-                                    <div class="text-center mt-4 mb-3">
-                                        <button type="button" class="btn btn-outline-primary btn-lg" id="addAnotherStudentBtn">
-                                            <i class="bi bi-person-plus"></i> Add Another Student
-                                        </button>
-                                        <button type="button" class="btn btn-success btn-lg ms-3" id="submitAllBtn">
-                                            <i class="bi bi-check2-circle"></i> Submit All Applications
-                                        </button>
-                                    </div>
-                                </div>
-                            </div>
-                        </div>
-
-                        <!-- Submitted Applications Tab -->
-                        <div class="tab-pane fade" id="submitted" role="tabpanel">
-                            <div class="card">
-                                <div class="card-body">
-                                    <div class="filter-section">
-                                        <div class="filter-option">
-                                            <div class="form-check form-switch">
-                                                <input class="form-check-input" type="checkbox" id="searchByAppNumberCheckbox">
-                                                <label class="form-check-label" for="searchByAppNumberCheckbox">
-                                                    <i class="bi bi-search"></i> Search by Application Number
-                                                </label>
-                                                <small class="text-muted d-block">Enable this to search by application number instead of student ID</small>
-                                            </div>
-                                        </div>
-
-                                        <div class="row">
-                                            <div class="col-md-4" id="studentSearchDiv">
-                                                <label class="form-label"><i class="bi bi-person"></i> Student ID/Name</label>
-                                                <select class="form-select" id="filterStudentSelect">
-                                                    <option value="">All Students</option>
-                                                </select>
-                                            </div>
-                                            <div class="col-md-4" id="appNumberSearchDiv" style="display: none;">
-                                                <label class="form-label"><i class="bi bi-hash"></i> Application Number</label>
-                                                <input type="text" class="form-control" id="filterApplicationNumber" placeholder="Enter application number">
-                                            </div>
-                                            <div class="col-md-3">
-                                                <label class="form-label"><i class="bi bi-calendar"></i> From Date</label>
-                                                <input type="date" class="form-control" id="filterDateFrom" value="<?php echo $default_date_from; ?>">
-                                            </div>
-                                            <div class="col-md-3">
-                                                <label class="form-label"><i class="bi bi-calendar"></i> To Date</label>
-                                                <input type="date" class="form-control" id="filterDateTo" value="<?php echo $default_date_to; ?>">
-                                            </div>
-                                            <div class="col-md-2">
-                                                <label class="form-label">&nbsp;</label>
-                                                <button type="button" class="btn btn-primary d-block w-100" id="applyFiltersBtn">
-                                                    <i class="bi bi-search"></i> Apply Filters
-                                                </button>
-                                            </div>
-                                        </div>
-                                    </div>
-
-                                    <div id="submittedApplicationsList">
-                                        <div class="text-center py-4">
-                                            <div class="loader"></div>
-                                            <p class="mt-2">Loading applications...</p>
-                                        </div>
-                                    </div>
-
-                                    <div class="text-center mt-3" id="loadMoreContainer" style="display: none;">
-                                        <button type="button" class="btn btn-outline-primary" id="loadMoreBtn">Load More</button>
-                                    </div>
-                                </div>
-                            </div>
-                        </div>
+                <!-- Upload -->
+                <div class="p-3" id="pane-upload">
+                    <div class="sa-help">
+                        <span><b>1</b>Choose the student</span>
+                        <span><b>2</b>Pick the document type and add the file</span>
+                        <span><b>3</b>Submit – each file gets an application number, printed at the top of the file</span>
+                        <span><b>4</b>Write the same number on the paper form (use <i>Print numbers</i>)</span>
                     </div>
+                    <div id="studentsContainer"></div>
+                    <button type="button" class="btn btn-light" id="addStudentBtn"><i class="bi bi-person-plus"></i> Add another student</button>
+                    <div class="sa-bar" id="submitBar">
+                        <span id="readyText">Add files to submit</span>
+                        <button type="button" class="btn btn-success btn-sm" id="submitAllBtn"><i class="bi bi-check2-circle"></i> Submit all</button>
+                    </div>
+                </div>
+
+                <!-- Submitted -->
+                <div id="pane-submitted" hidden>
+                    <div class="sa-filters">
+                        <div style="min-width:260px"><label class="form-label">Student</label><select class="form-select form-select-sm" id="fStudent"><option value=""></option></select></div>
+                        <div><label class="form-label">or application number</label><input type="search" class="form-control form-control-sm" id="fNumber" placeholder="e.g. SA2512…"></div>
+                        <div><label class="form-label">Submitted from</label><input type="date" class="form-control form-control-sm" id="fFrom" value="<?= $default_date_from ?>"></div>
+                        <div><label class="form-label">to</label><input type="date" class="form-control form-control-sm" id="fTo" value="<?= $default_date_to ?>"></div>
+                        <button type="button" class="btn btn-primary btn-sm" id="fApply"><i class="bi bi-search"></i> Show</button>
+                        <button type="button" class="btn btn-light btn-sm ms-auto" id="printList"><i class="bi bi-printer"></i> Print numbers</button>
+                    </div>
+                    <div class="table-responsive">
+                        <table class="sa-t"><thead><tr><th>Application no.</th><th>Student</th><th>Document</th><th>Uploaded by</th><th>Submitted</th><th></th></tr></thead><tbody id="subRows"></tbody></table>
+                    </div>
+                    <div class="p-3 text-center" id="subFoot"></div>
                 </div>
             </div>
         </section>
     </main>
-    <a href="#" class="back-to-top d-flex align-items-center justify-content-center"><i class="bi bi-arrow-up-short"></i></a>
-    <!-- Reupload Modal -->
-    <div class="modal fade" id="reuploadModal" tabindex="-1" aria-labelledby="reuploadModalLabel" aria-hidden="true">
-        <div class="modal-dialog">
+
+    <!-- Submit progress / result -->
+    <div class="modal fade" id="doneModal" tabindex="-1" aria-hidden="true" data-bs-backdrop="static">
+        <div class="modal-dialog modal-dialog-centered modal-lg">
             <div class="modal-content">
-                <div class="modal-header">
-                    <h5 class="modal-title" id="reuploadModalLabel">Reupload Document</h5>
-                    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
-                </div>
+                <div class="modal-header"><h5 class="modal-title" id="doneTitle">Submitting…</h5></div>
                 <div class="modal-body">
-                    <div class="alert alert-info">
-                        <i class="bi bi-info-circle"></i>
-                        <strong>Application:</strong> <span id="reuploadAppNumber"></span><br>
-                        <strong>Student:</strong> <span id="reuploadStudentName"></span>
-                    </div>
-                    <form id="reuploadForm" enctype="multipart/form-data">
-                        <input type="hidden" id="reuploadAppId" name="application_id">
-
-                        <div class="mb-3">
-                            <label for="reuploadReason" class="form-label">Reason for Reupload <span class="text-danger">*</span></label>
-                            <textarea class="form-control" id="reuploadReason" name="reupload_reason" rows="3"
-                                placeholder="Please explain why you need to reupload this document" required></textarea>
-                            <div class="invalid-feedback">Please provide a reason for reupload</div>
-                        </div>
-
-                        <div class="mb-3">
-                            <label for="reuploadFile" class="form-label">New Document <span class="text-danger">*</span></label>
-                            <input type="file" class="form-control" id="reuploadFile" name="application_file"
-                                accept=".pdf,.jpg,.jpeg,.png" required>
-                            <small class="text-muted">PDF, JPG, PNG (Max 10MB)</small>
-                            <div class="invalid-feedback">Please select a file to upload</div>
-                        </div>
-                    </form>
-                    <div id="reuploadProgress" style="display: none;">
-                        <div class="progress">
-                            <div class="progress-bar progress-bar-striped progress-bar-animated"
-                                role="progressbar" style="width: 100%">
-                                Uploading...
-                            </div>
-                        </div>
-                    </div>
+                    <div class="sa-sub mb-2" id="doneNote">Please keep this page open. Each file gets its application number printed at the top.</div>
+                    <div id="doneList"></div>
                 </div>
-                <div class="modal-footer">
-                    <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
-                    <button type="button" class="btn btn-primary" id="reuploadSubmitBtn" onclick="submitReupload()">
-                        <i class="bi bi-cloud-upload"></i> Upload
-                    </button>
-                </div>
+                <div class="modal-footer"><button type="button" class="btn btn-light" id="donePrint" disabled><i class="bi bi-printer"></i> Print numbers</button><button type="button" class="btn btn-primary" id="doneClose" disabled>Done</button></div>
             </div>
         </div>
     </div>
 
+    <!-- Reupload -->
+    <div class="modal fade" id="reuploadModal" tabindex="-1" aria-hidden="true">
+        <div class="modal-dialog modal-dialog-centered">
+            <div class="modal-content">
+                <div class="modal-header"><h5 class="modal-title">Upload again</h5><button type="button" class="btn-close" data-bs-dismiss="modal"></button></div>
+                <div class="modal-body">
+                    <div class="alert alert-light py-2 small mb-3"><b id="ruNum"></b> · <span id="ruStudent"></span></div>
+                    <input type="hidden" id="ruId">
+                    <label class="form-label small fw-semibold" for="ruReason">Why upload again? *</label>
+                    <textarea class="form-control mb-3" id="ruReason" rows="2" placeholder="e.g. First file was not clear"></textarea>
+                    <label class="form-label small fw-semibold" for="ruFile">New file *</label>
+                    <input type="file" class="form-control" id="ruFile" accept=".pdf,.jpg,.jpeg,.png">
+                    <div class="sa-sub mt-1">PDF, JPG or PNG, up to 10 MB. The application number is printed at the top of the new file too.</div>
+                </div>
+                <div class="modal-footer"><button type="button" class="btn btn-light" data-bs-dismiss="modal">Cancel</button><button type="button" class="btn btn-primary" id="ruGo"><i class="bi bi-cloud-upload"></i> Upload</button></div>
+            </div>
+        </div>
+    </div>
+
+    <div id="printArea"></div>
+
+    <a href="#" class="back-to-top d-flex align-items-center justify-content-center"><i class="bi bi-arrow-up-short"></i></a>
     <script src="https://code.jquery.com/jquery-3.7.1.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.2.3/dist/js/bootstrap.bundle.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/select2@4.0.13/dist/js/select2.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/pdf-lib@1.17.1/dist/pdf-lib.min.js"></script>
     <script src="../assets_new/js/main.js"></script>
     <script>
-        let studentCounter = 0;
-        let allApplicationRows = []; // Store all application row objects
-        let submittedOffset = 0;
-        let submittedLimit = 20;
-        let hasMoreSubmitted = true;
-        let currentSearchType = 'student'; // 'student' or 'application'
-
-        $(document).ready(function() {
-            // Function to get URL parameter
-            function getUrlParameter(name) {
-                const urlParams = new URLSearchParams(window.location.search);
-                return urlParams.get(name);
-            }
-
-            // Function to update URL parameter without reload
-            function updateUrlParameter(param, value) {
-                const urlParams = new URLSearchParams(window.location.search);
-                if (value) {
-                    urlParams.set(param, value);
-                } else {
-                    urlParams.delete(param);
-                }
-                const newUrl = window.location.pathname + (urlParams.toString() ? '?' + urlParams.toString() : '');
-                window.history.pushState({}, '', newUrl);
-            }
-
-            // Initialize Select2 for student filter
-            $('#filterStudentSelect').select2({
-                ajax: {
-                    url: 'fetch_students.php',
-                    dataType: 'json',
-                    delay: 250,
-                    data: function(params) {
-                        return {
-                            q: params.term,
-                            isActive: true
-                        };
-                    },
-                    processResults: function(data) {
-                        return {
-                            results: data.results
-                        };
-                    },
-                    cache: true
-                },
-                placeholder: 'Search by student ID or name',
-                allowClear: true,
-                theme: 'bootstrap-5'
-            });
-
-            // Toggle search type
-            $('#searchByAppNumberCheckbox').change(function() {
-                if ($(this).is(':checked')) {
-                    currentSearchType = 'application';
-                    $('#studentSearchDiv').hide();
-                    $('#appNumberSearchDiv').show();
-                    $('#filterStudentSelect').val('').trigger('change');
-                    // Disable date filters
-                    $('#filterDateFrom, #filterDateTo').prop('disabled', true);
-                } else {
-                    currentSearchType = 'student';
-                    $('#studentSearchDiv').show();
-                    $('#appNumberSearchDiv').hide();
-                    $('#filterApplicationNumber').val('');
-                    // Enable date filters
-                    $('#filterDateFrom, #filterDateTo').prop('disabled', false);
-                }
-                // Reset and apply filters
-                submittedOffset = 0;
-                hasMoreSubmitted = true;
-                $('#submittedApplicationsList').empty();
-                fetchSubmittedApplications();
-            });
-
-            // Check URL parameter for active tab
-            const activeTab = getUrlParameter('tab');
-
-            // Activate the appropriate tab based on URL parameter
-            if (activeTab === 'submitted') {
-                $('#submitted-tab').tab('show');
-                updateUrlParameter('tab', 'submitted');
-            } else {
-                $('#upload-tab').tab('show');
-                updateUrlParameter('tab', 'upload');
-            }
-
-            // When tabs are clicked, update URL
-            $('#upload-tab').on('click', function() {
-                updateUrlParameter('tab', 'upload');
-            });
-
-            $('#submitted-tab').on('click', function() {
-                updateUrlParameter('tab', 'submitted');
-            });
-
-            // Add first student section
-            addStudentSection();
-
-            // Add another student button
-            $('#addAnotherStudentBtn').click(function() {
-                addStudentSection();
-            });
-
-            // Submit all button
-            $('#submitAllBtn').click(function() {
-                submitAllApplications();
-            });
-
-            // Apply filters button
-            $('#applyFiltersBtn').click(function() {
-                submittedOffset = 0;
-                hasMoreSubmitted = true;
-                $('#submittedApplicationsList').empty();
-                fetchSubmittedApplications();
-            });
-
-            // Load more button
-            $('#loadMoreBtn').click(function() {
-                if (hasMoreSubmitted) {
-                    fetchSubmittedApplications();
-                }
-            });
-
-            // Handle Enter key in reupload form
-            $('#reuploadReason, #reuploadFile').on('keypress', function(e) {
-                if (e.which === 13) {
-                    e.preventDefault();
-                    submitReupload();
-                }
-            });
-
-            // Fetch initial submitted applications
-            fetchSubmittedApplications();
-        });
-
-        function addStudentSection() {
-            studentCounter++;
-            const sectionId = `student_section_${studentCounter}_${Date.now()}`;
-
-            const sectionHtml = `
-        <div id="${sectionId}" class="student-section">
-            <div class="student-header">
-                <div class="row">
-                    <div class="col-md-8">
-                        <h5><i class="bi bi-person-badge"></i> Student ${studentCounter}</h5>
-                    </div>
-                    <div class="col-md-4 text-end">
-                        <button type="button" class="btn btn-sm btn-danger" onclick="removeStudentSection('${sectionId}')">
-                            <i class="bi bi-trash"></i> Remove Student
-                        </button>
-                    </div>
-                </div>
-            </div>
-            
-            <div class="row mb-3">
-                <div class="col-md-6">
-                    <label class="form-label">Select Student *</label>
-                    <select class="form-select student-select" data-section="${sectionId}" required>
-                        <option value="">Search for student...</option>
-                    </select>
-                    <input type="hidden" class="student-id" value="">
-                    <input type="hidden" class="student-name" value="">
-                </div>
-            </div>
-            
-            <div id="${sectionId}_files_container">
-                <!-- Application rows will be added here -->
-            </div>
-            
-            <div class="text-center mt-3">
-                <button type="button" class="btn btn-sm btn-primary" onclick="addFileRow('${sectionId}')">
-                    <i class="bi bi-plus-circle"></i> Add File
-                </button>
-            </div>
-        </div>
-    `;
-
-            $('#studentsContainer').append(sectionHtml);
-
-            // Initialize Select2 for this student section
-            initializeStudentSelect(sectionId);
-
-            // Add first file row
-            addFileRow(sectionId);
-        }
-
-        function initializeStudentSelect(sectionId) {
-            $(`#${sectionId} .student-select`).select2({
-                ajax: {
-                    url: 'fetch_students.php',
-                    dataType: 'json',
-                    delay: 250,
-                    data: function(params) {
-                        return {
-                            q: params.term,
-                            isActive: true
-                        };
-                    },
-                    processResults: function(data) {
-                        return {
-                            results: data.results
-                        };
-                    },
-                    cache: true
-                },
-                placeholder: 'Search by student ID or name',
-                allowClear: true,
-                theme: 'bootstrap-5',
-                dropdownParent: $(`#${sectionId}`)
-            }).on('change', function() {
-                const selectedData = $(this).select2('data')[0];
-                const studentId = $(this).val();
-                const studentName = selectedData ? selectedData.text.split(' - ')[0] : '';
-
-                $(`#${sectionId} .student-id`).val(studentId);
-                $(`#${sectionId} .student-name`).val(studentName);
-
-                // Update all existing draft rows for this student
-                updateStudentForAllRows(sectionId, studentId, studentName);
-            });
-        }
-
-        function addFileRow(sectionId) {
-            const rowId = `file_row_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
-            const containerId = `${sectionId}_files_container`;
-
-            const rowHtml = `
-        <div id="${rowId}" class="application-row">
-            <i class="bi bi-trash delete-row" onclick="deleteFileRow('${rowId}')"></i>
-            <div class="row">
-                <div class="col-md-12 mb-2">
-                    <small class="text-muted">
-                        <i class="bi bi-hash"></i> Application #: <span class="application-number-badge">Pending</span>
-                    </small>
-                </div>
-            </div>
-            <div class="row">
-                <div class="col-md-6 mb-3">
-                    <label class="form-label">Document Type *</label>
-                    <select class="form-select doc-type" data-row="${rowId}" required>
-                        <option value="">Select Document Type</option>
-                        <option value="Form 1A">Form 1A</option>
-                        <option value="Form 1B">Form 1B</option>
-                        <option value="Retention Form">Retention Form</option>
-                        <option value="Other">Other</option>
-                    </select>
-                </div>
-                <div class="col-md-6 mb-3 custom-doc-name" style="display: none;">
-                    <label class="form-label">Document Name *</label>
-                    <input type="text" class="form-control" placeholder="Enter document name">
-                </div>
-            </div>
-            <div class="row">
-                <div class="col-12">
-                    <div class="file-upload-area" onclick="triggerFileUpload('${rowId}')">
-                        <i class="bi bi-cloud-upload fs-1"></i>
-                        <p class="mb-0">Click to upload file</p>
-                        <small class="text-muted">PDF, JPG, PNG (Max 10MB)</small>
-                    </div>
-                    <input type="file" id="file_${rowId}" class="d-none" accept=".pdf,.jpg,.jpeg,.png">
-                    <div class="uploaded-file-info" style="display: none;">
-                        <i class="bi bi-check-circle-fill text-success"></i> 
-                        <span class="file-name"></span>
-                        <a href="#" class="file-link ms-2" target="_blank">View</a>
-                    </div>
-                    <input type="hidden" class="application-id" value="">
-                </div>
-            </div>
-        </div>
-    `;
-
-            $(`#${containerId}`).append(rowHtml);
-
-            // Store row info
-            const rowData = {
-                rowId: rowId,
-                sectionId: sectionId,
-                applicationId: null,
-                studentId: $(`#${sectionId} .student-id`).val(),
-                studentName: $(`#${sectionId} .student-name`).val(),
-                isUploaded: false
+        (function () {
+            const DOCS = <?= json_encode($DOC_TYPES) ?>;
+            const MAX = 10 * 1024 * 1024;
+            const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+            const size = b => b > 1048576 ? (b / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(b / 1024)) + ' KB';
+            const post = (data, file) => {
+                const fd = new FormData();
+                Object.entries(data).forEach(([k, v]) => fd.append(k, v ?? ''));
+                if (file) fd.append('application_file', file, file.name);
+                return fetch('student_application_upload.php', { method: 'POST', body: fd }).then(r => r.json());
             };
-            allApplicationRows.push(rowData);
-
-            // Handle document type change - Just store the selection, NO database insert
-            $(`#${rowId} .doc-type`).off('change').on('change', function() {
-                const customDiv = $(`#${rowId} .custom-doc-name`);
-                const selectedValue = $(this).val();
-
-                if (selectedValue === 'Other') {
-                    customDiv.show();
-                    customDiv.find('input').prop('required', true);
-                } else {
-                    customDiv.hide();
-                    customDiv.find('input').prop('required', false);
-                }
-            });
-
-            // Handle file upload
-            $(`#file_${rowId}`).off('change').on('change', function(e) {
-                const file = e.target.files[0];
-                if (file) {
-                    uploadFileAndCreateRow(rowId, file);
-                }
-            });
-        }
-
-        function triggerFileUpload(rowId) {
-            // Check if document type is selected
-            const docType = $(`#${rowId} .doc-type`).val();
-
-            if (!docType) {
-                showAlert('Please select document type first', 'warning');
-                return;
-            }
-
-            // Check if student is selected
-            const sectionId = getSectionIdFromRow(rowId);
-            const studentId = $(`#${sectionId} .student-id`).val();
-
-            if (!studentId) {
-                showAlert('Please select a student first', 'warning');
-                return;
-            }
-
-            // Check if "Other" document type requires custom name
-            if (docType === 'Other') {
-                const customName = $(`#${rowId} .custom-doc-name input`).val();
-                if (!customName) {
-                    showAlert('Please enter document name', 'warning');
-                    return;
-                }
-            }
-
-            // Open file dialog
-            $(`#file_${rowId}`).click();
-        }
-
-        function getSectionIdFromRow(rowId) {
-            const row = $(`#${rowId}`);
-            const container = row.closest('.student-section').find('div[id$="_files_container"]');
-            const sectionId = container.attr('id').replace('_files_container', '');
-            return sectionId;
-        }
-
-        function uploadFileAndCreateRow(rowId, file) {
-            const sectionId = getSectionIdFromRow(rowId);
-            const studentId = $(`#${sectionId} .student-id`).val();
-            const studentName = $(`#${sectionId} .student-name`).val();
-            const docType = $(`#${rowId} .doc-type`).val();
-
-            let customDocName = '';
-            if (docType === 'Other') {
-                customDocName = $(`#${rowId} .custom-doc-name input`).val();
-            }
-
-            // First, create the draft row in database
-            const uploadArea = $(`#${rowId} .file-upload-area`);
-            const originalHtml = uploadArea.html();
-            uploadArea.html('<i class="bi bi-arrow-repeat spin"></i><p>Creating draft...</p>');
-
-            $.ajax({
-                url: '',
-                type: 'POST',
-                data: {
-                    action: 'save_draft_row',
-                    application_id: null,
-                    student_id: studentId,
-                    student_name: studentName,
-                    document_type: docType,
-                    custom_document_name: customDocName
-                },
-                dataType: 'json',
-                success: function(response) {
-                    if (response.success) {
-                        const appId = response.application_id;
-                        $(`#${rowId} .application-id`).val(appId);
-
-                        // Update stored row info
-                        const rowIndex = allApplicationRows.findIndex(r => r.rowId === rowId);
-                        if (rowIndex !== -1) {
-                            allApplicationRows[rowIndex].applicationId = appId;
-                        }
-
-                        // Now upload the file to this draft
-                        uploadFileToExistingRow(rowId, file, appId);
-                    } else {
-                        uploadArea.html(originalHtml);
-                        showAlert('Error creating draft: ' + response.message, 'danger');
-                    }
-                },
-                error: function() {
-                    uploadArea.html(originalHtml);
-                    showAlert('Error creating draft', 'danger');
-                }
-            });
-        }
-
-        function uploadFileToExistingRow(rowId, file, appId) {
-            const formData = new FormData();
-            formData.append('action', 'upload_file');
-            formData.append('application_id', appId);
-            formData.append('application_file', file);
-
-            const uploadArea = $(`#${rowId} .file-upload-area`);
-            const originalHtml = uploadArea.html();
-            uploadArea.html('<i class="bi bi-arrow-repeat spin"></i><p>Uploading file...</p>');
-
-            $.ajax({
-                url: '',
-                type: 'POST',
-                data: formData,
-                processData: false,
-                contentType: false,
-                dataType: 'json',
-                success: function(response) {
-                    if (response.success) {
-                        const fileInfo = $(`#${rowId} .uploaded-file-info`);
-                        fileInfo.find('.file-name').text(file.name);
-                        fileInfo.find('.file-link').attr('href', response.drive_link);
-                        fileInfo.show();
-                        uploadArea.hide();
-                        $(`#${rowId}`).css('border-color', '#28a745');
-
-                        // Update row data
-                        const rowIndex = allApplicationRows.findIndex(r => r.rowId === rowId);
-                        if (rowIndex !== -1) {
-                            allApplicationRows[rowIndex].isUploaded = true;
-                        }
-
-                        showAlert('File uploaded successfully!', 'success');
-                    } else {
-                        uploadArea.html(originalHtml);
-                        showAlert('Upload failed: ' + response.message, 'danger');
-                        // If upload fails, delete the draft
-                        deleteDraftRow(appId, rowId);
-                    }
-                },
-                error: function() {
-                    uploadArea.html(originalHtml);
-                    showAlert('Upload failed. Please try again.', 'danger');
-                    // If upload fails, delete the draft
-                    deleteDraftRow(appId, rowId);
-                }
-            });
-        }
-
-        function deleteDraftRow(appId, rowId) {
-            if (appId) {
-                $.ajax({
-                    url: '',
-                    type: 'POST',
-                    data: {
-                        action: 'delete_row',
-                        application_id: appId
-                    },
-                    dataType: 'json'
-                });
-            }
-        }
-
-        function updateStudentForAllRows(sectionId, studentId, studentName) {
-            $(`#${sectionId} .application-row`).each(function() {
-                const rowId = $(this).attr('id');
-                const appId = $(this).find('.application-id').val();
-
-                if (appId) {
-                    // Update existing draft in database
-                    $.ajax({
-                        url: '',
-                        type: 'POST',
-                        data: {
-                            action: 'save_draft_row',
-                            application_id: appId,
-                            student_id: studentId,
-                            student_name: studentName,
-                            document_type: $(this).find('.doc-type').val(),
-                            custom_document_name: $(this).find('.custom-doc-name input').val() || ''
-                        },
-                        dataType: 'json'
-                    });
-                }
-            });
-        }
-
-        function deleteFileRow(rowId) {
-            const appId = $(`#${rowId} .application-id`).val();
-
-            if (appId) {
-                if (confirm('Are you sure you want to delete this application?')) {
-                    $.ajax({
-                        url: '',
-                        type: 'POST',
-                        data: {
-                            action: 'delete_row',
-                            application_id: appId
-                        },
-                        dataType: 'json',
-                        success: function(response) {
-                            if (response.success) {
-                                $(`#${rowId}`).remove();
-                                // Remove from array
-                                const rowIndex = allApplicationRows.findIndex(r => r.rowId === rowId);
-                                if (rowIndex !== -1) {
-                                    allApplicationRows.splice(rowIndex, 1);
-                                }
-                                showAlert('Application deleted', 'success');
-                            } else {
-                                showAlert('Error: ' + response.message, 'danger');
-                            }
-                        }
-                    });
-                }
-            } else {
-                $(`#${rowId}`).remove();
-                // Remove from array
-                const rowIndex = allApplicationRows.findIndex(r => r.rowId === rowId);
-                if (rowIndex !== -1) {
-                    allApplicationRows.splice(rowIndex, 1);
-                }
-            }
-        }
-
-        function removeStudentSection(sectionId) {
-            if (confirm('Remove this student and all associated applications?')) {
-                // Delete all draft applications for this student
-                $(`#${sectionId} .application-row`).each(function() {
-                    const appId = $(this).find('.application-id').val();
-                    if (appId) {
-                        $.ajax({
-                            url: '',
-                            type: 'POST',
-                            data: {
-                                action: 'delete_row',
-                                application_id: appId
-                            },
-                            async: false
-                        });
-                    }
-                });
-
-                $(`#${sectionId}`).remove();
-
-                // Remove from array
-                allApplicationRows = allApplicationRows.filter(r => r.sectionId !== sectionId);
-
-                showAlert('Student section removed', 'success');
-            }
-        }
-
-        function submitAllApplications() {
-            // Collect all application IDs that have files uploaded
-            const applicationIds = [];
-            let hasMissingFiles = false;
-            let hasMissingDocType = false;
-
-            $('.application-row').each(function() {
-                const appId = $(this).find('.application-id').val();
-                const hasFile = $(this).find('.uploaded-file-info').css('display') !== 'none';
-                const docType = $(this).find('.doc-type').val();
-
-                if (!docType) {
-                    hasMissingDocType = true;
-                    $(this).css('border-color', '#dc3545');
-                } else if (appId && hasFile) {
-                    applicationIds.push(appId);
-                    $(this).css('border-color', '#28a745');
-                } else if (appId && !hasFile) {
-                    hasMissingFiles = true;
-                    $(this).css('border-color', '#ffc107');
-                }
-            });
-
-            if (hasMissingDocType) {
-                showAlert('Please select document type for all rows', 'warning');
-                return;
-            }
-
-            if (hasMissingFiles) {
-                showAlert('Please upload files for all rows before submitting', 'warning');
-                return;
-            }
-
-            if (applicationIds.length === 0) {
-                showAlert('No applications to submit', 'warning');
-                return;
-            }
-
-            if (confirm(`Submit ${applicationIds.length} application(s)? This action cannot be undone.`)) {
-                $('#submitAllBtn').prop('disabled', true).html('<span class="spinner-border spinner-border-sm"></span> Submitting...');
-
-                $.ajax({
-                    url: '',
-                    type: 'POST',
-                    data: {
-                        action: 'submit_all',
-                        application_ids: JSON.stringify(applicationIds)
-                    },
-                    dataType: 'json',
-                    success: function(response) {
-                        if (response.success) {
-                            showAlert(response.message, 'success');
-                            setTimeout(function() {
-                                location.reload();
-                            }, 2000);
-                        } else {
-                            showAlert('Error: ' + response.message, 'danger');
-                            $('#submitAllBtn').prop('disabled', false).html('<i class="bi bi-check2-circle"></i> Submit All Applications');
-                        }
-                    },
-                    error: function() {
-                        showAlert('Failed to submit. Please try again.', 'danger');
-                        $('#submitAllBtn').prop('disabled', false).html('<i class="bi bi-check2-circle"></i> Submit All Applications');
-                    }
-                });
-            }
-        }
-
-        function fetchSubmittedApplications() {
-            let searchType = currentSearchType;
-            let studentId = '';
-            let applicationNumber = '';
-
-            if (searchType === 'application') {
-                applicationNumber = $('#filterApplicationNumber').val();
-                // When searching by application number, don't send date filters
-                var dateFrom = '';
-                var dateTo = '';
-            } else {
-                studentId = $('#filterStudentSelect').val() || '';
-                var dateFrom = $('#filterDateFrom').val();
-                var dateTo = $('#filterDateTo').val();
-            }
-
-            const filters = {
-                action: 'fetch_submitted',
-                search_type: searchType,
-                student_id: studentId,
-                application_number: applicationNumber,
-                date_from: dateFrom,
-                date_to: dateTo,
-                offset: submittedOffset,
-                limit: submittedLimit
+            const alertMsg = (m, t = 'success') => {
+                const box = document.getElementById('alertBox');
+                box.innerHTML = `<div class="alert alert-${t} alert-dismissible fade show">${esc(m)}<button type="button" class="btn-close" data-bs-dismiss="alert"></button></div>`;
+                if (t !== 'danger') setTimeout(() => box.innerHTML = '', 5000);
             };
 
-            if (submittedOffset === 0) {
-                $('#submittedApplicationsList').html('<div class="text-center py-4"><div class="loader"></div><p class="mt-2">Loading applications...</p></div>');
-            }
-
-            $.ajax({
-                url: '',
-                type: 'POST',
-                data: filters,
-                dataType: 'json',
-                success: function(response) {
-                    if (response.success && response.applications) {
-                        if (submittedOffset === 0) {
-                            $('#submittedApplicationsList').empty();
-                        }
-
-                        if (response.applications.length === 0 && submittedOffset === 0) {
-                            $('#submittedApplicationsList').html('<div class="text-center py-4"><i class="bi bi-inbox fs-1"></i><p>No applications found</p></div>');
-                            hasMoreSubmitted = false;
-                            $('#loadMoreContainer').hide();
-                            return;
-                        }
-
-                        response.applications.forEach(function(app) {
-                            const reuploadInfo = app.reupload_count > 0 ?
-                                `<br><small class="text-muted">Reuploaded: ${app.reupload_count} time(s)${app.reuploaded_at ? ' on ' + new Date(app.reuploaded_at).toLocaleString() : ''}</small>` : '';
-
-                            const reuploadReason = app.reupload_reason ?
-                                `<br><small class="text-muted">Reason: ${escapeHtml(app.reupload_reason)}</small>` : '';
-
-                            const appHtml = `
-                        <div class="submitted-card border rounded p-3 mb-3" id="app_card_${app.id}">
-                            <div class="row">
-                                <div class="col-md-3">
-                                    <small class="text-muted">Application Number</small><br>
-                                    <strong class="text-primary">${escapeHtml(app.application_number)}</strong>
-                                </div>
-                                <div class="col-md-3">
-                                    <small class="text-muted">Student ID</small><br>
-                                    <strong>${escapeHtml(app.student_id)}</strong>
-                                </div>
-                                <div class="col-md-3">
-                                    <small class="text-muted">Student Name</small><br>
-                                    <strong>${escapeHtml(app.student_name)}</strong>
-                                </div>
-                                <div class="col-md-3">
-                                    <small class="text-muted">Submitted Date</small><br>
-                                    <strong>${new Date(app.submitted_at).toLocaleString()}</strong>
-                                </div>
-                            </div>
-                            <div class="row mt-2">
-                                <div class="col-md-4">
-                                    <small class="text-muted">Document Type</small><br>
-                                    <span class="badge bg-info">${escapeHtml(app.document_type)}</span>
-                                    ${app.custom_document_name ? '<br><small>' + escapeHtml(app.custom_document_name) + '</small>' : ''}
-                                    ${reuploadInfo}
-                                    ${reuploadReason}
-                                </div>
-                                <div class="col-md-4">
-                                    <small class="text-muted">Uploaded By</small><br>
-                                    ${escapeHtml(app.uploaded_by_name)}
-                                </div>
-                                <div class="col-md-4">
-                                    <small class="text-muted">Document</small><br>
-                                    ${app.file_path ? `
-                                        <a href="${app.file_path}" target="_blank" class="btn btn-sm btn-outline-primary">
-                                            <i class="bi bi-eye"></i> View Document
-                                        </a>
-                                        <button type="button" class="btn btn-sm btn-warning ms-2" 
-                                                onclick="showReuploadModal('${app.id}', '${escapeHtml(app.application_number)}', '${escapeHtml(app.student_name)}')">
-                                            <i class="bi bi-arrow-repeat"></i> Reupload
-                                        </button>
-                                    ` : 'No file'}
-                                </div>
-                            </div>
-                        </div>
-                    `;
-                            $('#submittedApplicationsList').append(appHtml);
-                        });
-
-                        submittedOffset += response.applications.length;
-                        hasMoreSubmitted = response.applications.length === submittedLimit;
-
-                        if (hasMoreSubmitted) {
-                            $('#loadMoreContainer').show();
-                        } else {
-                            $('#loadMoreContainer').hide();
-                        }
-                    } else {
-                        $('#submittedApplicationsList').html('<div class="text-center py-4 text-danger">Failed to load applications</div>');
-                    }
-                },
-                error: function() {
-                    $('#submittedApplicationsList').html('<div class="text-center py-4 text-danger">Error loading applications</div>');
+            // ---------- Print the application number on the file ----------
+            const ascii = s => String(s || '').normalize('NFKD').replace(/[^\x20-\x7E]/g, '').trim();
+            async function stamp(file, number, student, doc) {
+                const type = (file.type || '').toLowerCase(), name = file.name || 'file';
+                if (type === 'application/pdf' || /\.pdf$/i.test(name)) {
+                    const { PDFDocument, StandardFonts, rgb, degrees } = PDFLib;
+                    const pdf = await PDFDocument.load(await file.arrayBuffer(), { ignoreEncryption: true });
+                    const page = pdf.getPage(0), bold = await pdf.embedFont(StandardFonts.HelveticaBold), reg = await pdf.embedFont(StandardFonts.Helvetica);
+                    const mb = page.getMediaBox(), rot = (page.getRotation().angle || 0) % 360, band = 34;
+                    let x0 = mb.x, top;
+                    if (rot === 0) {   // make the first page a little taller and print the number in the new strip, so nothing on the page is covered
+                        page.setMediaBox(mb.x, mb.y, mb.width, mb.height + band);
+                        try { const cb = page.getCropBox(); page.setCropBox(cb.x, cb.y, cb.width, cb.height + band); } catch (e) {}
+                        top = mb.y + mb.height + band;
+                    } else top = mb.y + mb.height;   // rotated page: print over the top edge
+                    page.drawRectangle({ x: x0, y: top - band, width: mb.width, height: band, color: rgb(0.93, 0.95, 0.99) });
+                    page.drawLine({ start: { x: x0, y: top - band }, end: { x: x0 + mb.width, y: top - band }, thickness: 0.8, color: rgb(0.21, 0.4, 0.84) });
+                    page.drawText('Application No: ' + ascii(number), { x: x0 + 14, y: top - 22, size: 13, font: bold, color: rgb(0.08, 0.2, 0.5) });
+                    const info = ascii([student, doc].filter(Boolean).join(' - '));
+                    if (info) { const w = reg.widthOfTextAtSize(info, 9); page.drawText(info, { x: Math.max(x0 + 230, x0 + mb.width - w - 14), y: top - 21, size: 9, font: reg, color: rgb(0.3, 0.33, 0.4) }); }
+                    const bytes = await pdf.save();
+                    return new File([bytes], name, { type: 'application/pdf' });
                 }
-            });
-        }
-
-        // Show reupload modal
-        function showReuploadModal(appId, appNumber, studentName) {
-            document.getElementById('reuploadAppId').value = appId;
-            document.getElementById('reuploadAppNumber').textContent = appNumber;
-            document.getElementById('reuploadStudentName').textContent = studentName;
-            document.getElementById('reuploadReason').value = '';
-            document.getElementById('reuploadFile').value = '';
-            document.getElementById('reuploadProgress').style.display = 'none';
-
-            // Remove existing validation states
-            document.getElementById('reuploadReason').classList.remove('is-invalid');
-            document.getElementById('reuploadFile').classList.remove('is-invalid');
-
-            const modal = new bootstrap.Modal(document.getElementById('reuploadModal'));
-            modal.show();
-        }
-
-        // Submit reupload
-        function submitReupload() {
-            const appId = document.getElementById('reuploadAppId').value;
-            const reason = document.getElementById('reuploadReason').value.trim();
-            const fileInput = document.getElementById('reuploadFile');
-            const file = fileInput.files[0];
-
-            // Validate
-            let isValid = true;
-
-            if (!reason) {
-                document.getElementById('reuploadReason').classList.add('is-invalid');
-                isValid = false;
-            } else {
-                document.getElementById('reuploadReason').classList.remove('is-invalid');
-            }
-
-            if (!file) {
-                document.getElementById('reuploadFile').classList.add('is-invalid');
-                isValid = false;
-            } else {
-                document.getElementById('reuploadFile').classList.remove('is-invalid');
-            }
-
-            if (!isValid) return;
-
-            // Show progress
-            document.getElementById('reuploadProgress').style.display = 'block';
-            document.getElementById('reuploadSubmitBtn').disabled = true;
-
-            const formData = new FormData();
-            formData.append('action', 'reupload_file');
-            formData.append('application_id', appId);
-            formData.append('reupload_reason', reason);
-            formData.append('application_file', file);
-
-            $.ajax({
-                url: '',
-                type: 'POST',
-                data: formData,
-                processData: false,
-                contentType: false,
-                dataType: 'json',
-                success: function(response) {
-                    if (response.success) {
-                        // Close modal
-                        bootstrap.Modal.getInstance(document.getElementById('reuploadModal')).hide();
-                        showAlert('Document reuploaded successfully!', 'success');
-
-                        // Refresh the submitted applications list
-                        submittedOffset = 0;
-                        hasMoreSubmitted = true;
-                        $('#submittedApplicationsList').empty();
-                        fetchSubmittedApplications();
-                    } else {
-                        showAlert('Error: ' + response.message, 'danger');
-                        document.getElementById('reuploadProgress').style.display = 'none';
-                        document.getElementById('reuploadSubmitBtn').disabled = false;
-                    }
-                },
-                error: function() {
-                    showAlert('Failed to upload. Please try again.', 'danger');
-                    document.getElementById('reuploadProgress').style.display = 'none';
-                    document.getElementById('reuploadSubmitBtn').disabled = false;
+                if (/^image\/(jpe?g|png)$/.test(type) || /\.(jpe?g|png)$/i.test(name)) {
+                    const url = URL.createObjectURL(file);
+                    try {
+                        const img = await new Promise((ok, no) => { const i = new Image(); i.onload = () => ok(i); i.onerror = no; i.src = url; });
+                        const w = img.naturalWidth, hgt = img.naturalHeight, band = Math.max(56, Math.round(w * 0.06));
+                        const c = document.createElement('canvas'); c.width = w; c.height = hgt + band;
+                        const g = c.getContext('2d');
+                        g.fillStyle = '#eef3fd'; g.fillRect(0, 0, w, band);
+                        g.fillStyle = '#3567d6'; g.fillRect(0, band - Math.max(2, band * 0.04), w, Math.max(2, band * 0.04));
+                        g.drawImage(img, 0, band);
+                        g.fillStyle = '#14337f'; g.font = `bold ${Math.round(band * 0.42)}px Arial, sans-serif`; g.textBaseline = 'middle';
+                        g.fillText('Application No: ' + number, Math.round(band * 0.3), band / 2);
+                        const info = [student, doc].filter(Boolean).join(' – ');
+                        if (info) { g.fillStyle = '#4b5563'; g.font = `${Math.round(band * 0.26)}px Arial, sans-serif`; g.textAlign = 'right'; g.fillText(info, w - Math.round(band * 0.3), band / 2); }
+                        const png = /png$/i.test(type) || /\.png$/i.test(name);
+                        const blob = await new Promise(ok => c.toBlob(ok, png ? 'image/png' : 'image/jpeg', 0.9));
+                        return new File([blob], name, { type: png ? 'image/png' : 'image/jpeg' });
+                    } finally { URL.revokeObjectURL(url); }
                 }
-            });
-        }
+                return null;   // other file types are kept as they are
+            }
 
-        function escapeHtml(text) {
-            if (!text) return '';
-            const div = document.createElement('div');
-            div.textContent = text;
-            return div.innerHTML;
-        }
-
-        function showAlert(message, type) {
-            const alertHtml = `
-        <div class="alert alert-${type} alert-dismissible fade show position-fixed top-0 end-0 m-3" style="z-index: 9999; min-width: 300px; z-index: 10000;" role="alert">
-            <i class="bi bi-${type === 'success' ? 'check-circle' : 'exclamation-triangle'}"></i>
-            ${message}
-            <button type="button" class="btn-close" data-bs-dismiss="alert"></button>
-        </div>
-    `;
-            $('body').append(alertHtml);
-            setTimeout(() => {
-                $('.alert').fadeOut('slow', function() {
-                    $(this).remove();
+            // ---------- Upload tab ----------
+            const files = {};   // rowId -> File (kept so it can be stamped after Submit)
+            let sCount = 0;
+            const cont = document.getElementById('studentsContainer');
+            function addStudent() {
+                sCount++;
+                const id = 's' + Date.now() + sCount;
+                cont.insertAdjacentHTML('beforeend', `<div class="sa-student" id="${id}">
+                    <div class="sa-student-h"><span class="no">${cont.children.length + 1}</span>
+                        <div class="flex-grow-1" style="max-width:460px"><select class="form-select stu" data-sec="${id}"><option value=""></option></select></div>
+                        <button type="button" class="btn btn-sm btn-light ms-auto js-rmstu" title="Remove this student"><i class="bi bi-x-lg"></i></button></div>
+                    <div class="rows"></div>
+                    <button type="button" class="btn btn-sm btn-light js-addrow"><i class="bi bi-plus-lg"></i> Add another file</button></div>`);
+                const sec = document.getElementById(id);
+                $(sec.querySelector('.stu')).select2({
+                    ajax: { url: 'fetch_students.php', dataType: 'json', delay: 250, data: p => ({ q: p.term, isActive: true }), processResults: d => ({ results: d.results }), cache: true },
+                    placeholder: 'Search the student by name or ID', allowClear: true, theme: 'bootstrap-5', width: '100%'
+                }).on('change', function () {
+                    const d = $(this).select2('data')[0];
+                    sec.dataset.sid = this.value || ''; sec.dataset.sname = d && this.value ? d.text.split(' - ')[0] : '';
+                    sec.querySelectorAll('.sa-row').forEach(r => r.dataset.app && post({ action: 'save_draft_row', application_id: r.dataset.app, student_id: sec.dataset.sid, student_name: sec.dataset.sname, document_type: r.querySelector('.doc').value, custom_document_name: r.querySelector('.cname').value }));
+                    sync();
                 });
-            }, 5000);
-        }
+                addRow(sec);
+                renumber();
+            }
+            function addRow(sec) {
+                const rid = 'r' + Date.now() + Math.random().toString(36).slice(2, 7);
+                sec.querySelector('.rows').insertAdjacentHTML('beforeend', `<div class="sa-row" id="${rid}">
+                    <div><select class="form-select form-select-sm doc"><option value="">Document type</option>${DOCS.map(d => `<option>${esc(d)}</option>`).join('')}</select>
+                        <input type="text" class="form-control form-control-sm mt-1 cname" placeholder="Name of the document" maxlength="120" hidden></div>
+                    <div class="slot"><label class="sa-drop mb-0"><i class="bi bi-cloud-arrow-up fs-5"></i><span><b>Choose file</b> or drop it here<br><span class="sa-sub">PDF, JPG or PNG · up to 10 MB</span></span><input type="file" accept=".pdf,.jpg,.jpeg,.png" hidden></label></div>
+                    <button type="button" class="btn btn-sm btn-light js-rmrow" title="Remove this file"><i class="bi bi-trash"></i></button></div>`);
+                const row = document.getElementById(rid);
+                const doc = row.querySelector('.doc'), cname = row.querySelector('.cname');
+                doc.onchange = () => { cname.hidden = doc.value !== 'Other'; cname.required = doc.value === 'Other'; row.classList.remove('bad'); saveMeta(row); sync(); };
+                cname.onchange = () => saveMeta(row);
+                bindDrop(row);
+            }
+            const saveMeta = row => { const sec = row.closest('.sa-student'); if (row.dataset.app) post({ action: 'save_draft_row', application_id: row.dataset.app, student_id: sec.dataset.sid, student_name: sec.dataset.sname, document_type: row.querySelector('.doc').value, custom_document_name: row.querySelector('.cname').value }); };
+            function bindDrop(row) {
+                const lab = row.querySelector('.sa-drop'); if (!lab) return;
+                const inp = lab.querySelector('input');
+                inp.onchange = () => inp.files[0] && take(row, inp.files[0]);
+                lab.addEventListener('dragover', e => { e.preventDefault(); lab.classList.add('over'); });
+                lab.addEventListener('dragleave', () => lab.classList.remove('over'));
+                lab.addEventListener('drop', e => { e.preventDefault(); lab.classList.remove('over'); e.dataTransfer.files[0] && take(row, e.dataTransfer.files[0]); });
+            }
+            async function take(row, file) {
+                const sec = row.closest('.sa-student'), doc = row.querySelector('.doc'), cname = row.querySelector('.cname');
+                if (!sec.dataset.sid) { alertMsg('Please choose the student first.', 'warning'); return reset(row); }
+                if (!doc.value) { row.classList.add('bad'); alertMsg('Please choose the document type first.', 'warning'); return reset(row); }
+                if (doc.value === 'Other' && !cname.value.trim()) { alertMsg('Please type the name of the document.', 'warning'); cname.focus(); return reset(row); }
+                if (!/\.(pdf|jpe?g|png)$/i.test(file.name)) { alertMsg('Only PDF, JPG or PNG files can be uploaded.', 'warning'); return reset(row); }
+                if (file.size > MAX) { alertMsg('This file is larger than 10 MB.', 'warning'); return reset(row); }
+                const slot = row.querySelector('.slot');
+                slot.innerHTML = `<div class="sa-file"><i class="bi bi-arrow-repeat spin"></i> Uploading ${esc(file.name)}…</div>`;
+                try {
+                    let app = row.dataset.app;
+                    if (!app) {
+                        const d = await post({ action: 'save_draft_row', student_id: sec.dataset.sid, student_name: sec.dataset.sname, document_type: doc.value, custom_document_name: cname.value });
+                        if (!d.success) throw new Error(d.message || 'Could not save');
+                        app = row.dataset.app = d.application_id;
+                    }
+                    const u = await post({ action: 'upload_file', application_id: app }, file);
+                    if (!u.success) throw new Error(u.message || 'Upload failed');
+                    files[row.id] = file;
+                    row.classList.add('done');
+                    slot.innerHTML = `<div class="sa-file"><i class="bi bi-check-circle-fill text-success"></i><span class="nm">${esc(file.name)}</span><span class="sa-sub">${size(file.size)}</span><a href="${esc(u.drive_link)}" target="_blank" class="small">View</a><button type="button" class="btn btn-link btn-sm p-0 js-change">Change</button></div>`;
+                    slot.querySelector('.js-change').onclick = () => reset(row);
+                } catch (e) {
+                    alertMsg('Upload failed: ' + e.message, 'danger');
+                    reset(row);
+                }
+                sync();
+            }
+            function reset(row) {
+                row.classList.remove('done'); delete files[row.id];
+                row.querySelector('.slot').innerHTML = `<label class="sa-drop mb-0"><i class="bi bi-cloud-arrow-up fs-5"></i><span><b>Choose file</b> or drop it here<br><span class="sa-sub">PDF, JPG or PNG · up to 10 MB</span></span><input type="file" accept=".pdf,.jpg,.jpeg,.png" hidden></label>`;
+                bindDrop(row); sync();
+            }
+            const renumber = () => [...cont.children].forEach((s, i) => s.querySelector('.no').textContent = i + 1);
+            function sync() {
+                const ready = [...cont.querySelectorAll('.sa-row.done')].length, all = cont.querySelectorAll('.sa-row').length;
+                document.getElementById('readyText').textContent = ready ? `${ready} file${ready === 1 ? '' : 's'} ready to submit` + (all > ready ? ` · ${all - ready} without a file` : '') : 'Add files to submit';
+                document.getElementById('submitAllBtn').disabled = !ready;
+            }
+            cont.addEventListener('click', e => {
+                const sec = e.target.closest('.sa-student'); if (!sec) return;
+                if (e.target.closest('.js-addrow')) addRow(sec);
+                else if (e.target.closest('.js-rmrow')) {
+                    const row = e.target.closest('.sa-row');
+                    if (row.dataset.app && !confirm('Remove this file?')) return;
+                    if (row.dataset.app) post({ action: 'delete_row', application_id: row.dataset.app });
+                    delete files[row.id]; row.remove();
+                    if (!sec.querySelector('.sa-row')) addRow(sec);
+                    sync();
+                } else if (e.target.closest('.js-rmstu')) {
+                    if (sec.querySelector('.sa-row.done') && !confirm('Remove this student and their files?')) return;
+                    sec.querySelectorAll('.sa-row').forEach(r => { if (r.dataset.app) post({ action: 'delete_row', application_id: r.dataset.app }); delete files[r.id]; });
+                    sec.remove(); if (!cont.children.length) addStudent(); renumber(); sync();
+                }
+            });
+            document.getElementById('addStudentBtn').onclick = addStudent;
+            addStudent();
+
+            // ---------- Submit, then print the numbers on the files ----------
+            const doneModal = new bootstrap.Modal(document.getElementById('doneModal'));
+            let lastDone = [];
+            document.getElementById('submitAllBtn').onclick = async () => {
+                const rows = [...cont.querySelectorAll('.sa-row')];
+                const empty = rows.filter(r => !r.classList.contains('done') && (r.querySelector('.doc').value || r.dataset.app));
+                if (empty.length) { empty.forEach(r => r.classList.add('bad')); alertMsg('Some rows have no file. Add the file or remove the row.', 'warning'); return; }
+                const ready = rows.filter(r => r.classList.contains('done'));
+                if (!ready.length) return;
+                if (!confirm(`Submit ${ready.length} file${ready.length === 1 ? '' : 's'}? Each gets an application number.`)) return;
+                const byApp = {}; ready.forEach(r => byApp[r.dataset.app] = r);
+                document.getElementById('doneTitle').textContent = 'Submitting…';
+                document.getElementById('doneList').innerHTML = '<div class="sa-sub"><i class="bi bi-arrow-repeat spin"></i> Getting application numbers…</div>';
+                ['donePrint', 'doneClose'].forEach(id => document.getElementById(id).disabled = true);
+                doneModal.show();
+                const res = await post({ action: 'submit_all', application_ids: JSON.stringify(Object.keys(byApp)) }).catch(() => ({ success: false, message: 'Network error' }));
+                if (!res.success) { document.getElementById('doneList').innerHTML = `<div class="alert alert-danger mb-0">${esc(res.message || 'Could not submit')}</div>`; document.getElementById('doneClose').disabled = false; return; }
+                lastDone = res.rows || [];
+                document.getElementById('doneTitle').textContent = `Submitted ${lastDone.length} file${lastDone.length === 1 ? '' : 's'}`;
+                document.getElementById('doneList').innerHTML = lastDone.map(d => `<div class="sa-step" id="st${d.id}"><span><span class="sa-num">${esc(d.number)}</span><br><span class="sa-sub">${esc(d.student)} · ${esc(d.doc)}</span></span><span class="st sa-sub"><i class="bi bi-arrow-repeat spin"></i> Printing the number on the file…</span></div>`).join('');
+                for (const d of lastDone) {
+                    const st = document.querySelector(`#st${d.id} .st`), row = byApp[d.id], f = row && files[row.id];
+                    try {
+                        const out = f ? await stamp(f, d.number, d.student, d.doc) : null;
+                        if (!out) { st.innerHTML = '<span class="text-muted"><i class="bi bi-dash-circle"></i> Saved (number not printed on this file type)</span>'; continue; }
+                        const u = await post({ action: 'stamp_file', application_id: d.id }, out);
+                        if (!u.success) throw new Error(u.message);
+                        st.innerHTML = `<span class="text-success"><i class="bi bi-check-circle-fill"></i> Number printed on the file</span> · <a href="${esc(u.drive_link)}" target="_blank">View</a>`;
+                    } catch (e) {
+                        st.innerHTML = `<span class="text-warning"><i class="bi bi-exclamation-triangle"></i> Saved, but the number could not be printed on the file${e && e.message ? ' (' + esc(e.message) + ')' : ''}. Write it on the form.</span>`;
+                    }
+                }
+                document.getElementById('doneNote').textContent = 'Write each number on its paper form. Print the list to keep with the forms.';
+                ['donePrint', 'doneClose'].forEach(id => document.getElementById(id).disabled = false);
+            };
+            document.getElementById('donePrint').onclick = () => printNumbers(lastDone.map(d => ({ number: d.number, student: d.student, sid: d.student_id, doc: d.doc })), 'Submitted just now');
+            document.getElementById('doneClose').onclick = () => { doneModal.hide(); cont.innerHTML = ''; Object.keys(files).forEach(k => delete files[k]); addStudent(); sync(); alertMsg('Submitted. You can find them in the Submitted tab.'); loadSubmitted(true); };
+
+            function printNumbers(list, label) {
+                if (!list.length) { alertMsg('Nothing to print.', 'warning'); return; }
+                document.getElementById('printArea').innerHTML = `<div class="hd"><img src="../img/logo_bg.png" alt="RSSI" style="height:50px"><div style="text-align:right"><div style="font-size:17px;font-weight:700">Student application numbers</div><div style="font-size:11px;color:#555">${esc(label)} · printed ${new Date().toLocaleString('en-GB')}</div></div></div>
+                    <table><thead><tr><th style="width:32px">#</th><th>Student</th><th>Document</th><th>Application no.</th><th style="width:110px">Written on form</th></tr></thead><tbody>
+                    ${list.map((d, i) => `<tr><td>${i + 1}</td><td>${esc(d.student)}${d.sid ? '<br><span style="color:#666;font-size:11px">' + esc(d.sid) + '</span>' : ''}</td><td>${esc(d.doc)}</td><td class="n">${esc(d.number)}</td><td></td></tr>`).join('')}</tbody></table>`;
+                setTimeout(() => window.print(), 50);
+            }
+
+            // ---------- Submitted tab ----------
+            document.querySelectorAll('.sa-tab').forEach(b => b.onclick = () => {
+                document.querySelectorAll('.sa-tab').forEach(x => x.classList.toggle('on', x === b));
+                document.getElementById('pane-upload').hidden = b.dataset.tab !== 'upload';
+                document.getElementById('pane-submitted').hidden = b.dataset.tab !== 'submitted';
+                const u = new URL(location.href); u.searchParams.set('tab', b.dataset.tab); history.replaceState(null, '', u);
+            });
+            if (new URLSearchParams(location.search).get('tab') === 'submitted') document.querySelector('.sa-tab[data-tab=submitted]').click();
+            $('#fStudent').select2({
+                ajax: { url: 'fetch_students.php', dataType: 'json', delay: 250, data: p => ({ q: p.term, isActive: true }), processResults: d => ({ results: d.results }), cache: true },
+                placeholder: 'All students', allowClear: true, theme: 'bootstrap-5', width: '100%'
+            });
+            let offset = 0, total = 0, loaded = [];
+            const docName = a => a.document_type === 'Other' && a.custom_document_name ? a.custom_document_name : a.document_type;
+            function loadSubmitted(fresh) {
+                if (fresh) { offset = 0; loaded = []; document.getElementById('subRows').innerHTML = ''; }
+                const num = document.getElementById('fNumber').value.trim();
+                const foot = document.getElementById('subFoot'); foot.innerHTML = '<span class="sa-sub"><i class="bi bi-arrow-repeat spin"></i> Loading…</span>';
+                post({ action: 'fetch_submitted', search_type: num ? 'application' : 'student', application_number: num, student_id: $('#fStudent').val() || '', date_from: document.getElementById('fFrom').value, date_to: document.getElementById('fTo').value, offset, limit: 30 }).then(d => {
+                    const list = d.applications || []; total = d.total || 0; offset += list.length; loaded = loaded.concat(list);
+                    document.getElementById('subRows').insertAdjacentHTML('beforeend', list.map(a => `<tr>
+                        <td><span class="sa-num">${esc(a.application_number)}</span></td>
+                        <td><b>${esc(a.student_name)}</b><div class="sa-sub">${esc(a.student_id)}</div></td>
+                        <td>${esc(docName(a))}${a.reupload_count > 0 ? `<div class="sa-sub">uploaded again ${a.reupload_count}×${a.reupload_reason ? ' · ' + esc(a.reupload_reason) : ''}</div>` : ''}</td>
+                        <td>${esc(a.uploaded_by_name || a.uploaded_by || '')}</td>
+                        <td style="white-space:nowrap">${a.submitted_at ? new Date(a.submitted_at.replace(' ', 'T')).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }) : ''}</td>
+                        <td class="text-end" style="white-space:nowrap">${a.file_path ? `<a class="btn btn-sm btn-light" href="${esc(a.file_path)}" target="_blank"><i class="bi bi-eye"></i> View</a>` : ''}
+                            <button type="button" class="btn btn-sm btn-light js-ru" data-id="${a.id}" data-num="${esc(a.application_number)}" data-stu="${esc(a.student_name)}" data-doc="${esc(docName(a))}"><i class="bi bi-arrow-repeat"></i> Upload again</button></td></tr>`).join(''));
+                    foot.innerHTML = !total ? '<div class="rm-empty py-4"><i class="bi bi-inbox"></i>No submitted applications for these filters.</div>'
+                        : `<span class="sa-sub">${offset} of ${total}</span>` + (offset < total ? ' <button type="button" class="btn btn-sm btn-light ms-2" id="more">Show more</button>' : '');
+                    document.getElementById('more')?.addEventListener('click', () => loadSubmitted(false));
+                }).catch(() => foot.innerHTML = '<span class="text-danger">Could not load the list.</span>');
+            }
+            document.getElementById('fApply').onclick = () => loadSubmitted(true);
+            document.getElementById('fNumber').addEventListener('keydown', e => { if (e.key === 'Enter') loadSubmitted(true); });
+            document.getElementById('printList').onclick = () => printNumbers(loaded.map(a => ({ number: a.application_number, student: a.student_name, sid: a.student_id, doc: docName(a) })), `${loaded.length} of ${total} shown`);
+            loadSubmitted(true);
+
+            // ---------- Upload again ----------
+            const ruModal = new bootstrap.Modal(document.getElementById('reuploadModal'));
+            let ru = null;
+            document.getElementById('subRows').addEventListener('click', e => {
+                const b = e.target.closest('.js-ru'); if (!b) return;
+                ru = { ...b.dataset };
+                document.getElementById('ruNum').textContent = ru.num; document.getElementById('ruStudent').textContent = ru.stu + ' · ' + ru.doc;
+                document.getElementById('ruReason').value = ''; document.getElementById('ruFile').value = '';
+                ruModal.show();
+            });
+            document.getElementById('ruGo').onclick = async () => {
+                const reason = document.getElementById('ruReason').value.trim(), f = document.getElementById('ruFile').files[0];
+                if (!reason) { alert('Please say why it is uploaded again.'); return; }
+                if (!f) { alert('Please choose the new file.'); return; }
+                if (!/\.(pdf|jpe?g|png)$/i.test(f.name) || f.size > MAX) { alert('Please choose a PDF, JPG or PNG up to 10 MB.'); return; }
+                const b = document.getElementById('ruGo'); b.disabled = true; b.innerHTML = '<span class="spinner-border spinner-border-sm"></span> Uploading…';
+                let out = f;
+                try { out = (await stamp(f, ru.num, ru.stu, ru.doc)) || f; } catch (e) { out = f; }
+                const d = await post({ action: 'reupload_file', application_id: ru.id, reupload_reason: reason }, out).catch(() => ({ success: false, message: 'Network error' }));
+                b.disabled = false; b.innerHTML = '<i class="bi bi-cloud-upload"></i> Upload';
+                if (d.success) { ruModal.hide(); alertMsg('Uploaded again' + (out !== f ? ', with the number printed on it.' : '.')); loadSubmitted(true); }
+                else alert('Upload failed: ' + (d.message || ''));
+            };
+        })();
     </script>
 </body>
 
