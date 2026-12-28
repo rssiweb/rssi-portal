@@ -19,7 +19,7 @@
  *     Do NOT add manual "carry forward" entries from April 2027 onward – the page flags them.
  *
  * Fee consistency score (0–100), over the last 6 months up to the selected month (FL_SCORE_MONTHS; the page can switch to 12):
- *   Payments are applied to the oldest unpaid month first. Each month is then:
+ *   Payments are applied to the oldest unpaid month first; anything paid ahead goes on to the following months. Each month is then:
  *   On time  – fully paid by that month's on-time day (fee_ontime_days, else FL_ONTIME_DAY) ... 100
  *   Late     – fully paid later in the same month ....................................  70
  *   Cleared  – fully paid in a later month ...........................................  40
@@ -27,6 +27,12 @@
  *   Unpaid   – nothing paid .........................................................   0
  *   A month that is still running and not yet paid is not counted.
  *   Hand-made carry-forward entries are left out of the score (they are older dues).
+ *
+ * Away months (student_away_months, migrations/student_away_months.sql)
+ *   A month marked away (the child was not coming: left without notice and came back later, or joined the session late)
+ *   has no Monthly Fee and no other structured fee, its concessions only count up to what is left of its fee, and it is
+ *   never counted in the score (fees kept due in it still carry forward). Old dues keep carrying forward. The admission fee stays in April / the admission month
+ *   unless it was moved to the first month back (admission_to); then it is charged in that month instead.
  */
 
 const FL_LEDGER_START    = '2026-04-01';
@@ -130,16 +136,28 @@ function fl_load($con, array $ids): array
         $r = pg_query_params($con, $sql, $p);
         return $r ? (pg_fetch_all($r) ?: []) : [];
     };
-    $d = ['hist' => [], 'ssf' => [], 'con' => [], 'pay' => [], 'fs' => [], 'loc' => [], 'ontime' => fl_ontime_map($con)];
+    $d = ['hist' => [], 'ssf' => [], 'con' => [], 'pay' => [], 'fs' => [], 'loc' => [], 'away' => [], 'adm_in' => [], 'ontime' => fl_ontime_map($con)];
+    if (fl_has_away($con)) {
+        $keepCol = fl_has_away_keep($con) ? "keep_due::text" : "NULL::text";
+        foreach ($rows("SELECT student_id, ym, admission_to, COALESCE(reason, '') AS reason, $keepCol AS keep FROM student_away_months
+                        WHERE removed_at IS NULL AND student_id = ANY($1::text[])", [$arr]) as $r) {
+            // keep: fees kept due in the away month ("fs:<fee>" structured, "ssf:<fee>" student-specific); NULL = marked before
+            // this choice existed (then other structured fees were waived and student-specific fees stayed)
+            $r['keep'] = $r['keep'] === null ? null : (json_decode($r['keep'], true) ?: []);
+            $d['away'][$r['student_id']][$r['ym']] = $r;
+            if ($r['admission_to']) $d['adm_in'][$r['student_id']][$r['admission_to']][] = $r['ym'];   // admission fee moved into that month
+        }
+    }
     foreach ($rows("SELECT student_id, category_type, class, location_id, effective_from::text ef, effective_until::text eu, created_at::text ca
                     FROM student_category_history WHERE is_valid = true AND student_id = ANY($1::text[])
                     ORDER BY effective_from DESC, created_at DESC", [$arr]) as $r) $d['hist'][$r['student_id']][] = $r;
     foreach ($rows("SELECT s.student_id, s.amount, s.remarks, s.effective_from::text ef, COALESCE(s.effective_until,'9999-12-31')::text eu, fc.category_name
                     FROM student_specific_fees s JOIN fee_categories fc ON fc.id = s.category_id
                     WHERE s.student_id = ANY($1::text[]) ORDER BY s.id", [$arr]) as $r) $d['ssf'][$r['student_id']][] = $r;
-    foreach ($rows("SELECT student_id, concession_amount, COALESCE(concession_category, '') AS cat, COALESCE(reason, '') AS reason,
-                           effective_from::date::text ef, COALESCE(effective_until,'9999-12-31')::date::text eu
-                    FROM student_concessions WHERE student_id = ANY($1::text[]) ORDER BY effective_from, id", [$arr]) as $r) $d['con'][$r['student_id']][] = $r;
+    foreach ($rows("SELECT c.student_id, c.concession_amount, COALESCE(c.concession_category, '') AS cat, COALESCE(c.reason, '') AS reason,
+                           c.effective_from::date::text ef, COALESCE(c.effective_until,'9999-12-31')::date::text eu, COALESCE(fc.category_name, '') AS fee_cat
+                    FROM student_concessions c LEFT JOIN fee_categories fc ON fc.id = c.category_id
+                    WHERE c.student_id = ANY($1::text[]) ORDER BY c.effective_from, c.id", [$arr]) as $r) $d['con'][$r['student_id']][] = $r;
     foreach ($rows("SELECT p.student_id, p.month, p.academic_year, p.amount, p.collection_date::date::text cd, fc.category_name,
                            COALESCE(p.payment_type, '') AS mode, COALESCE(p.transaction_id, '') AS txn
                     FROM fee_payments p JOIN fee_categories fc ON fc.id = p.category_id
@@ -149,6 +167,53 @@ function fl_load($con, array $ids): array
                       FROM fee_structure fs JOIN fee_categories fc ON fs.category_id = fc.id");
     foreach ($rows("SELECT id, name FROM office_locations") as $r) $d['loc'][$r['id']] = $r['name'];
     return $d;
+}
+
+/** Is the away-months table there (migrations/student_away_months.sql)? */
+function fl_has_away($con): bool
+{
+    static $has = null;
+    if ($has === null) {
+        $r = @pg_query($con, "SELECT to_regclass('student_away_months') IS NOT NULL");
+        $has = $r && pg_fetch_result($r, 0, 0) === 't';
+    }
+    return $has;
+}
+
+/** Does student_away_months have keep_due (migrations/student_away_months_keep.sql)? */
+function fl_has_away_keep($con): bool
+{
+    static $has = null;
+    if ($has === null) {
+        $r = @pg_query($con, "SELECT 1 FROM information_schema.columns WHERE table_name = 'student_away_months' AND column_name = 'keep_due'");
+        $has = $r && pg_num_rows($r) > 0;
+    }
+    return $has;
+}
+
+/** Structured fees of a plan for one month: [admission, monthly, other]. Admission only in April or the admission month. */
+function fl_fs_amounts(array $d, array $st, ?array $plan, string $ym): array
+{
+    $out = [0.0, 0.0, 0.0, []];   // admission, monthly, other, other by fee name
+    if (!$plan) return $out;
+    $date = $ym . '-01';
+    [$y, $m] = array_map('intval', explode('-', $ym));
+    $doaY = (int)date('Y', strtotime($st['doa'])); $doaM = (int)date('n', strtotime($st['doa']));
+    foreach ($d['fs'] as $f) {
+        if ($f['class'] !== $plan['class'] || $f['student_type'] !== $plan['category_type']) continue;
+        if ($plan['location_id'] === null ? $f['location_id'] !== null : (string)$f['location_id'] !== (string)$plan['location_id']) continue;
+        if (!($f['ef'] <= $date && $date <= $f['eu'])) continue;
+        $a = (float)$f['amount'];
+        if ($f['category_name'] === 'Admission Fee') {
+            if ($m === 4 || ($m === $doaM && $y === $doaY)) $out[0] += $a;
+        } elseif ($f['category_name'] === 'Monthly Fee') {
+            $out[1] += $a;
+        } else {
+            $out[2] += $a;
+            $out[3][$f['category_name']] = ($out[3][$f['category_name']] ?? 0) + $a;
+        }
+    }
+    return $out;
 }
 
 /** Plan (type, class, location) on a date – same rule as the old getStudentInfoForDate(). */
@@ -172,26 +237,39 @@ function fl_month(array $d, array $st, string $ym): array
     $date = $ym . '-01';
     [$y, $m] = array_map('intval', explode('-', $ym));
     $plan = fl_plan($d['hist'][$sid] ?? [], $date);
-    $res = ['ym' => $ym, 'plan' => $plan, 'admission' => 0.0, 'monthly' => 0.0, 'misc' => 0.0,
+    $res = ['ym' => $ym, 'plan' => $plan, 'admission' => 0.0, 'monthly' => 0.0, 'misc' => 0.0, 'away' => false, 'away_reason' => '',
+            'away_waived' => [], 'away_kept' => [],
+            'admission_moved_to' => null, 'admission_moved_from' => [], 'concession_capped' => 0.0,
             'ssf' => 0.0, 'ssf_carry' => 0.0, 'ssf_items' => [], 'concession' => 0.0, 'concession_nb' => 0.0, 'concession_items' => [],
             'core_paid' => 0.0, 'all_paid' => 0.0, 'pay_items' => []];
     if ($plan) {
-        $doaY = (int)date('Y', strtotime($st['doa'])); $doaM = (int)date('n', strtotime($st['doa']));
-        foreach ($d['fs'] as $f) {
-            if ($f['class'] !== $plan['class'] || $f['student_type'] !== $plan['category_type']) continue;
-            if ($plan['location_id'] === null ? $f['location_id'] !== null : (string)$f['location_id'] !== (string)$plan['location_id']) continue;
-            if (!($f['ef'] <= $date && $date <= $f['eu'])) continue;
-            $a = (float)$f['amount'];
-            if ($f['category_name'] === 'Admission Fee') {
-                if ($m === 4 || ($m === $doaM && $y === $doaY)) $res['admission'] += $a;
-            } elseif ($f['category_name'] === 'Monthly Fee') {
-                $res['monthly'] += $a;
-            } else {
-                $res['misc'] += $a;
+        [$res['admission'], $res['monthly'], $res['misc'], $miscItems] = fl_fs_amounts($d, $st, $plan, $ym);
+        // away month: no monthly fee; other fees are waived unless kept due; the admission fee stays unless it was moved
+        $aw = $d['away'][$sid][$ym] ?? null;
+        $keep = null;
+        if ($aw) {
+            $res['away'] = true; $res['away_reason'] = $aw['reason'];
+            $keep = $aw['keep'];
+            if ($res['monthly'] > 0) $res['away_waived']['Monthly Fee'] = $res['monthly'];
+            $res['monthly'] = 0.0; $res['misc'] = 0.0;
+            foreach ($miscItems as $cat => $a) {
+                if ($keep !== null && in_array('fs:' . $cat, $keep, true)) { $res['misc'] += $a; $res['away_kept'][$cat] = $a; }
+                else $res['away_waived'][$cat] = $a;
             }
+            if ($aw['admission_to'] && $res['admission'] > 0) { $res['admission_moved_to'] = $aw['admission_to']; $res['admission'] = 0.0; }
+        }
+        // admission fee moved into this month from an away month
+        foreach ($d['adm_in'][$sid][$ym] ?? [] as $src) {
+            $srcPlan = fl_plan($d['hist'][$sid] ?? [], $src . '-01');
+            $a = fl_fs_amounts($d, $st, $srcPlan, $src)[0];
+            if ($a > 0) { $res['admission'] += $a; $res['admission_moved_from'][] = $src; }
         }
         foreach ($d['ssf'][$sid] ?? [] as $s) {
             if (!($s['ef'] <= $date && $date <= $s['eu'])) continue;
+            if ($res['away'] && $keep !== null && stripos((string)$s['remarks'], 'carry') === false) {   // old dues are never waived
+                if (!in_array('ssf:' . $s['category_name'], $keep, true)) { $res['away_waived'][$s['category_name'] . ' (student)'] = ($res['away_waived'][$s['category_name'] . ' (student)'] ?? 0) + (float)$s['amount']; continue; }
+                $res['away_kept'][$s['category_name'] . ' (student)'] = ($res['away_kept'][$s['category_name'] . ' (student)'] ?? 0) + (float)$s['amount'];
+            }
             $res['ssf'] += (float)$s['amount'];
             if (stripos((string)$s['remarks'], 'carry') !== false) $res['ssf_carry'] += (float)$s['amount'];
             $res['ssf_items'][] = ['category' => $s['category_name'], 'amount' => $s['amount'], 'remarks' => $s['remarks'],
@@ -199,9 +277,14 @@ function fl_month(array $d, array $st, string $ym): array
         }
         foreach ($d['con'][$sid] ?? [] as $c) {
             if (!($c['ef'] <= $date && $date <= $c['eu'])) continue;
+            // away month: only an admission-fee concession still has something to discount; the others are not used
+            if ($res['away'] && ($c['fee_cat'] ?? '') !== 'Admission Fee'
+                && !($keep && (in_array('fs:' . ($c['fee_cat'] ?? ''), $keep, true) || in_array('ssf:' . ($c['fee_cat'] ?? ''), $keep, true)))) {
+                $res['concession_capped'] += (float)$c['concession_amount']; continue;
+            }
             $res['concession'] += (float)$c['concession_amount'];
             if ($c['cat'] === 'non_billable') $res['concession_nb'] += (float)$c['concession_amount'];
-            $res['concession_items'][] = ['cat' => $c['cat'], 'amount' => (float)$c['concession_amount'], 'reason' => $c['reason'],
+            $res['concession_items'][] = ['cat' => $c['cat'], 'amount' => (float)$c['concession_amount'], 'reason' => $c['reason'], 'fee_cat' => $c['fee_cat'] ?? '',
                                           'from' => $c['ef'], 'until' => $c['eu'] === '9999-12-31' ? '' : $c['eu']];
         }
     }
@@ -214,6 +297,15 @@ function fl_month(array $d, array $st, string $ym): array
         $res['pay_items'][] = ['category' => $p['category_name'], 'amount' => (float)$p['amount'], 'date' => $p['cd'], 'mode' => $p['mode'], 'core' => $core];
     }
     $res['base'] = $res['admission'] + $res['monthly'] + $res['misc'];
+    if ($res['away']) {
+        // concessions only up to the fees left in the month (they never turn into a waiver of old dues)
+        $room = max(0.0, $res['admission'] + $res['misc'] + $res['ssf'] - $res['ssf_carry']);
+        if ($res['concession'] > $room) {
+            $res['concession_capped'] += $res['concession'] - $room;
+            $res['concession_nb'] = min($res['concession_nb'], $room);
+            $res['concession'] = $room;
+        }
+    }
     $res['fee']  = $res['base'] + $res['ssf'] - $res['concession'];
     return $res;
 }
@@ -234,11 +326,12 @@ function fl_score(array $d, array $st, array $months, string $selYm, string $tod
     // months to judge, with the amount owed for each (hand-made carry entries left out)
     // A month whose concession is bigger than its fee is a waiver of earlier dues (that is how arrears are written off):
     // the extra amount is taken off the oldest unpaid months, as a lower fee – not as a payment.
-    $bal = []; $fees = []; $cleared = []; $applied = [];
+    $bal = []; $fees = []; $cleared = []; $applied = []; $lastPay = [];
     $events = [];
     foreach ($window as $ym) {
         $mo = $months[$ym] ?? null;
         if (!$mo || !$mo['plan']) continue;
+        if (!empty($mo['away'])) continue;              // away months are never judged (fees kept due still carry forward)
         $fee = $mo['fee'] - $mo['ssf_carry'];
         if ($fee < -0.5) { $events[] = [$ym . '-01', $ym, -$fee, 'waive']; continue; }
         if ($fee <= 0) continue;
@@ -260,11 +353,14 @@ function fl_score(array $d, array $st, array $months, string $selYm, string $tod
         foreach ($bal as $ym => $left) {
             if ($amt <= 0.001) break;
             if ($left <= 0.001) continue;
-            if ($kind === 'waive' ? $ym >= $lab : $ym > $lab) continue;
+            // a waiver only lowers older months; a payment clears its own and older months first (oldest first), and what
+            // is left is an advance that goes on to the following months – counted as paid on the day it was paid
+            if ($kind === 'waive' && $ym >= $lab) continue;
             $use = min($left, $amt);
             $bal[$ym] -= $use; $amt -= $use;
             if ($kind === 'pay') {
                 $applied[$ym] += $use;
+                $lastPay[$ym] = $cd;                          // last payment that went to this month
                 if ($bal[$ym] <= 1 && !isset($cleared[$ym])) $cleared[$ym] = $cd;   // ₹1 tolerance
             } else {
                 $fees[$ym] -= $use;
@@ -287,7 +383,7 @@ function fl_score(array $d, array $st, array $months, string $selYm, string $tod
         elseif ($c !== null)                $h = ['status' => 'cleared', 'pts' => 40];
         elseif ($applied[$ym] > 0)          $h = ['status' => 'partial', 'pts' => (int)round(30 * min(1, $applied[$ym] / $fee))];
         else                                $h = ['status' => 'unpaid',  'pts' => 0];
-        $hist[] = ['ym' => $ym, 'fee' => $fee, 'paid' => $applied[$ym], 'cleared_on' => $c] + $h;
+        $hist[] = ['ym' => $ym, 'fee' => $fee, 'paid' => $applied[$ym], 'cleared_on' => $c, 'last_paid' => $lastPay[$ym] ?? null] + $h;
     }
     $pts = array_values(array_filter(array_column($hist, 'pts'), fn($v) => $v !== null));
     $score = $pts ? (int)round(array_sum($pts) / count($pts)) : null;
@@ -347,6 +443,7 @@ function fl_compute($con, array $students, string $year, string $monthNumber, ?s
         foreach (fl_month_range($ayStart, $selYm) as $ym) {
             $mo = $months[$ym] ?? null;
             if (empty($mo['plan'])) { $fullYear = false; continue; }        // a month without a fee plan
+            if (!empty($mo['away'])) { $fullYear = false; continue; }      // marked away
             // a month waived in full as non-billable = the child was away, so not a full year of study
             $own = $mo['base'] + $mo['ssf'] - $mo['ssf_carry'];
             if ($own > 0.5 && $mo['concession_nb'] >= $own - 0.5) $fullYear = false;
@@ -440,6 +537,51 @@ function fl_compute($con, array $students, string $year, string $monthNumber, ?s
             'score' => $score, 'year_months' => $yearMonths, 'year_coll' => $yearColl, 'manual_carry_flag' => $manualCarryNew, 'score_hist' => $scoreHist, 'year_score' => $yearScore,
             'concession_items' => $cur['concession_items'], 'concession_non_billable' => $cur['concession_nb'], 'pay_items' => $cur['pay_items'],
             'ontime_day' => fl_ontime_day($d, $selYm),
+            'away' => $cur['away'], 'away_reason' => $cur['away_reason'], 'admission_moved_to' => $cur['admission_moved_to'],
+            'admission_moved_from' => $cur['admission_moved_from'], 'concession_capped' => $cur['concession_capped'], 'away_waived' => $cur['away_waived'], 'away_kept' => $cur['away_kept'],
+        ];
+    }
+    return $out;
+}
+
+/**
+ * Month cards for one student (payment history): for each month from $fromYm to $toYm, the same fee, concession, carry
+ * and due figures fl_compute() gives for that month, without the score work – so one load serves the whole year.
+ * $d: fl_load() for this student.
+ */
+function fl_card_months(array $d, array $st, string $fromYm, string $toYm): array
+{
+    $cache = [];
+    $mo = function (string $ym) use (&$cache, $d, $st) { return $cache[$ym] ??= fl_month($d, $st, $ym); };
+    $doaYm = date('Y-m', strtotime($st['doa']));
+    $out = [];
+    foreach (fl_month_range($fromYm, $toYm) as $ym) {
+        $cur = $mo($ym);
+        if (!$cur['plan']) {
+            $out[$ym] = ['no_active_plan' => true, 'admission_fee' => 0, 'monthly_fee' => 0, 'miscellaneous' => 0, 'student_specific_fees' => 0,
+                         'student_specific_details' => [], 'total_fee' => 0, 'concession_amount' => 0, 'carry_forward' => 0, 'month_net' => 0,
+                         'due_amount' => 0, 'away' => false];
+            continue;
+        }
+        $carry = 0.0;
+        $cf = fl_carry_start($ym);
+        if ($cf < $ym) {
+            foreach (fl_month_range($cf, fl_add_months($ym, -1)) as $pm) {
+                if ($pm < $doaYm) continue;
+                $x = $mo($pm);
+                if (!$x['plan']) continue;
+                $carry += $x['fee'] - $x['core_paid'];
+            }
+        }
+        $netFee = $cur['base'] + $cur['ssf'] - $cur['concession'];
+        $out[$ym] = [
+            'admission_fee' => $cur['admission'], 'monthly_fee' => $cur['monthly'], 'miscellaneous' => $cur['misc'],
+            'student_specific_fees' => $cur['ssf'], 'student_specific_details' => $cur['ssf_items'],
+            'total_fee' => $cur['base'], 'concession_amount' => $cur['concession'], 'carry_forward' => $carry,
+            'month_net' => $netFee, 'due_amount' => ($netFee - $cur['core_paid']) + $carry,
+            'away' => $cur['away'], 'away_reason' => $cur['away_reason'], 'admission_moved_to' => $cur['admission_moved_to'],
+            'admission_moved_from' => $cur['admission_moved_from'], 'concession_capped' => $cur['concession_capped'],
+            'away_waived' => $cur['away_waived'], 'away_kept' => $cur['away_kept'],
         ];
     }
     return $out;

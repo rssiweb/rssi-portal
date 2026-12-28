@@ -25,7 +25,8 @@ $studentIds = $asList($_GET['student_ids'] ?? []);
 $location = (string)($_GET['location'] ?? '');
 list($year, $monthNumber) = explode('-', $monthYear);
 $month = date('F', strtotime("$year-$monthNumber-01"));
-$habitWin = ($_GET['habit'] ?? '') === '12' ? 12 : 6;   // same switch as the fee page
+$habitWin = in_array($_GET['habit'] ?? '', ['6', '12'], true) ? (int)$_GET['habit']   // same switch as the fee page
+    : ((($_COOKIE['fc_habit_' . preg_replace('/[^A-Za-z0-9]/', '', (string)($associatenumber ?? ''))] ?? '') === '12') ? 12 : 6);   // else the user's saved choice
 
 $hasFilters = !empty($class) || !empty($studentIds) || !empty($category) || $location !== '';
 $processedStudents = [];

@@ -52,6 +52,7 @@ function pf_handle(array $ctx, string $action, array $in, bool $isPost): array
     $visible = function (int $id) use ($q, $me, $canMine): ?array {
         $r = $q("SELECT event_id, created_by, review_status FROM events WHERE event_id = $1", [$id]);
         if (!$r) return null;
+        if ($r[0]['review_status'] === 'Deleted') return null;   // removed by a reviewer (soft delete in post_worklist.php)
         return ($r[0]['review_status'] === 'Approved' || ($canMine && $me !== '' && $r[0]['created_by'] === $me)) ? $r[0] : null;
     };
     $initials = function (string $name): string {
@@ -156,7 +157,7 @@ function pf_handle(array $ctx, string $action, array $in, bool $isPost): array
         if ($filter === 'mine' && (!$canMine || $me === '')) $filter = 'all';
         $offset = max(0, (int)($in['offset'] ?? 0));
         $page = max(1, min(12, (int)($in['limit'] ?? PF_PAGE)));
-        $where = $filter === 'mine' ? ["e.created_by = $1"] : ["e.review_status = 'Approved'"];
+        $where = $filter === 'mine' ? ["e.created_by = $1", "COALESCE(e.review_status, '') <> 'Deleted'"] : ["e.review_status = 'Approved'"];
         if ($filter === 'events') $where[] = "NULLIF(e.event_name_id::text, '') IS NOT NULL";
         if ($filter === 'updates') $where[] = "NULLIF(e.event_name_id::text, '') IS NULL";
         $withPins = $filter === 'all' && empty($in['no_pins']);

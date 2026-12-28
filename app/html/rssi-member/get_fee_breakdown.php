@@ -110,5 +110,24 @@ foreach ($feeItems as $fee) {
     ];
 }
 
+// Away months (student_away_months): an away month has no monthly / other fee, and an admission fee may have moved
+require_once __DIR__ . "/../../util/fee_ledger.php";
+if (fl_has_away($con)) {
+    $ymB = sprintf('%04d-%02d', (int)$year, (int)$monthNumber);
+    $dB = fl_load($con, [$studentId]);
+    $moB = fl_month($dB, ['student_id' => $studentId, 'doa' => $student['doa']], $ymB);
+    if ($moB['away'] || $moB['admission_moved_from']) {
+        foreach ($response['categories'] as &$c) {
+            if ($c['name'] === 'Admission Fee') $c['amount'] = (float)$moB['admission'];
+            elseif ($moB['away']) $c['amount'] = 0.0;
+            else continue;
+            $c['due'] = max($c['amount'] - $c['concession'] - $c['paid'], 0);
+        }
+        unset($c);
+        $response['show_admission_fee'] = $moB['admission'] > 0;
+    }
+    $response['away'] = $moB['away'];
+}
+
 header('Content-Type: application/json');
 echo json_encode($response);

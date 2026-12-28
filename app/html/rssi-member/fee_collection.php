@@ -64,14 +64,22 @@ list($year, $monthNumber) = explode('-', $monthYear);
 $month = date('F', strtotime("$year-$monthNumber-01"));
 $firstDayOfMonth = "$year-$monthNumber-01";
 $selYm = "$year-$monthNumber";
-$habitWin = ($_GET['habit'] ?? '') === '12' ? 12 : 6;   // payment habit: last 6 months (default), or 12 = the academic year so far; the export follows it
+// payment habit: last 6 months (default), or 12 = the academic year so far; the export follows it.
+// The choice is remembered for this user (cookie, 1 year), so the page opens the same way until they change it.
+$habitCookie = 'fc_habit_' . preg_replace('/[^A-Za-z0-9]/', '', (string)$associatenumber);
+if (in_array($_GET['habit'] ?? '', ['6', '12'], true)) {
+    $habitWin = (int)$_GET['habit'];
+    if (($_COOKIE[$habitCookie] ?? '') !== (string)$habitWin && !headers_sent()) setcookie($habitCookie, (string)$habitWin, ['expires' => time() + 365 * 86400, 'path' => '/', 'samesite' => 'Lax', 'secure' => !empty($_SERVER['HTTPS'])]);
+} else {
+    $habitWin = ($_COOKIE[$habitCookie] ?? '') === '12' ? 12 : 6;
+}
 [$hwY, $hwM] = array_map('intval', explode('-', $selYm));
 $habitText = $habitWin === 12
     ? 'April ' . ($hwM >= 4 ? $hwY : $hwY - 1) . ' to ' . date('F Y', strtotime($selYm . '-01')) . ' (this academic year)'
     : 'the last 6 months up to ' . date('F Y', strtotime($selYm . '-01'));
 $habitLink = function ($n) {
     $qs = $_GET;
-    if ($n === 6) unset($qs['habit']); else $qs['habit'] = $n;
+    $qs['habit'] = $n;   // always explicit, so choosing 6 is remembered too
     return 'fee_collection.php' . ($qs ? '?' . http_build_query($qs) : '');
 };
 
@@ -493,7 +501,7 @@ $filterQs = $_SERVER['QUERY_STRING'] ?? '';
 
         .fc-filters {
             display: grid;
-            grid-template-columns: 180px 110px 150px minmax(0, 1fr) minmax(0, 1.2fr) minmax(0, 1.3fr) auto;
+            grid-template-columns: 180px 110px 170px minmax(0, 1fr) minmax(0, 1fr);
             gap: 12px;
             align-items: start;
         }
@@ -501,6 +509,10 @@ $filterQs = $_SERVER['QUERY_STRING'] ?? '';
         .fc-filters>div:last-child {
             padding-top: 22px;
         }
+
+        /* Students get a full-width line of their own, so many chosen names stay readable */
+        .fc-filters .fc-f-students { grid-column: 1 / 5; }
+        @media (max-width: 1300px) { .fc-filters .fc-f-students { grid-column: 1 / -1; } }
 
         .fc-filters label {
             display: block;
@@ -1239,6 +1251,64 @@ $filterQs = $_SERVER['QUERY_STRING'] ?? '';
             width: 100% !important;
         }
 
+        /* Select2 chips – same look as Student Concessions: soft tags with a × on the left, wrapping onto more lines */
+        .fc-filters .select2-container--default .select2-selection--multiple,
+        .fc-modal .select2-container--default .select2-selection--multiple {
+            min-height: 38px;
+            padding: 5px 8px;
+            border: 1px solid #dfe3ea;
+            border-radius: 8px;
+            gap: 6px;
+            align-items: center;
+            align-content: flex-start;
+        }
+        .fc-filters .select2-container--default.select2-container--focus .select2-selection--multiple,
+        .fc-modal .select2-container--default.select2-container--focus .select2-selection--multiple {
+            border-color: #9db8f0;
+            box-shadow: 0 0 0 .2rem rgba(53, 103, 214, .10);
+        }
+        .fc-filters .select2-selection--multiple .select2-selection__choice,
+        .fc-modal .select2-selection--multiple .select2-selection__choice {
+            max-width: 100%;
+            background: var(--rm-brand-soft, #eef3fd) !important;
+            border: 0 !important;
+            border-radius: 6px !important;
+            color: #202124;
+            padding: 0 9px 0 0 !important;
+            font-size: 13.5px;
+            font-weight: 400;
+            line-height: 26px;
+            overflow: hidden;
+        }
+        .fc-filters .select2-selection--multiple .select2-selection__choice__display,
+        .fc-modal .select2-selection--multiple .select2-selection__choice__display {
+            padding: 0 !important;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+        .fc-filters .select2-selection--multiple .select2-selection__choice__remove,
+        .fc-modal .select2-selection--multiple .select2-selection__choice__remove {
+            align-self: stretch;
+            display: inline-flex;
+            align-items: center;
+            border: 0 !important;
+            border-right: 1px solid #d5dbe5 !important;
+            border-radius: 6px 0 0 6px !important;
+            background: none !important;
+            color: #80868b !important;
+            margin: 0 7px 0 0 !important;
+            padding: 0 7px !important;
+            font-size: 15px;
+            font-weight: 400;
+        }
+        .fc-filters .select2-selection--multiple .select2-selection__choice__remove:hover,
+        .fc-modal .select2-selection--multiple .select2-selection__choice__remove:hover {
+            background: #e1e8f5 !important;
+            color: #b3261e !important;
+        }
+        .fc-filters .select2-search--inline .select2-search__field { height: 26px !important; line-height: 26px; }
+
         .fc-chip-x {
             border: 0;
             background: none;
@@ -1368,7 +1438,15 @@ $filterQs = $_SERVER['QUERY_STRING'] ?? '';
         .fc-ot-grid label.cur { background: #eef3fd; font-weight: 600; }
         .fc-ot-grid input { width: 76px; text-align: right; }
         @media (max-width: 576px) { .fc-hm-stats, .fc-ot-grid { grid-template-columns: minmax(0, 1fr); } }
-    </style>
+            .fc-skel { border-radius: 6px; background: linear-gradient(90deg, #eef0f3 25%, #f7f8fa 50%, #eef0f3 75%); background-size: 200% 100%; animation: fcsk 1.2s ease-in-out infinite; margin-bottom: 7px; }
+        .fc-skel-grid { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 6px; }
+        .fc-skel-card { border: 1px solid #eceef1; border-radius: 8px; padding: 8px; }
+        @media (max-width: 760px) { .fc-skel-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+        @keyframes fcsk { 0% { background-position: 200% 0; } 100% { background-position: -200% 0; } }
+        #feeTable tbody tr.fc-row-busy { opacity: .45; transition: opacity .2s; }
+        #feeTable tbody tr.fc-row-flash > td { animation: fcflash 1.6s ease-out; }
+        @keyframes fcflash { 0% { background: #e8f0fe; } 100% { background: transparent; } }
+</style>
 </head>
 
 <body>
@@ -1455,7 +1533,7 @@ $filterQs = $_SERVER['QUERY_STRING'] ?? '';
                             <?php foreach ($classLabels as $v => $lbl): ?><option value="<?= $h($v) ?>" selected><?= $h($lbl) ?></option><?php endforeach; ?>
                         </select>
                     </div>
-                    <div>
+                    <div class="fc-f-students">
                         <label for="student-select">Students</label>
                         <select name="student_ids[]" id="student-select" class="form-select" multiple>
                             <?php foreach ($studentLabels as $v => $lbl): ?><option value="<?= $h($v) ?>" selected><?= $h($lbl) ?></option><?php endforeach; ?>
@@ -1753,7 +1831,18 @@ $filterQs = $_SERVER['QUERY_STRING'] ?? '';
                                             $habitJson = htmlspecialchars(json_encode(array_map(function ($mo) use ($statusLabel) {
                                                 $status = $mo['status'] ?? 'open';
                                                 $tone = in_array($status, ['ontime'], true) ? 'ontime' : (in_array($status, ['late', 'cleared'], true) ? 'late' : (in_array($status, ['unpaid', 'partial'], true) ? 'unpaid' : 'pending'));
-                                                return ['month' => date('M Y', strtotime($mo['ym'] . '-01')), 'status' => $statusLabel[$status] ?? 'Not yet due', 'tone' => $tone, 'points' => $mo['pts']];
+                                                // when it was paid, so the whole picture is in one place
+                                                $dt = fn($x) => $x ? date('d M', strtotime($x)) : '';
+                                                $rsH = fn($v) => '₹' . number_format((float)$v, 0);
+                                                $c = $mo['cleared_on'] ?? null; $lp = $mo['last_paid'] ?? null;
+                                                $detail = match ($status) {
+                                                    'ontime', 'late' => $c ? 'paid on ' . $dt($c) : '',
+                                                    'cleared' => $c ? 'paid in ' . date('M Y', strtotime($c)) . ' (' . $dt($c) . ')' : '',
+                                                    'partial' => $rsH($mo['paid']) . ' of ' . $rsH($mo['fee']) . ($lp ? ' · last paid ' . date('d M Y', strtotime($lp)) : ''),
+                                                    'unpaid' => $rsH($mo['fee']) . ' not paid',
+                                                    default => ($mo['paid'] ?? 0) > 0 ? $rsH($mo['paid']) . ' of ' . $rsH($mo['fee']) . ' paid so far' . ($lp ? ' (' . $dt($lp) . ')' : '') : '',
+                                                };
+                                                return ['month' => date('M Y', strtotime($mo['ym'] . '-01')), 'status' => $statusLabel[$status] ?? 'Not yet due', 'detail' => $detail, 'tone' => $tone, 'points' => $mo['pts']];
                                             }, $habitMonths), JSON_UNESCAPED_UNICODE), ENT_QUOTES, 'UTF-8');
                                             $habitName = $sc['score'] === null ? 'New' : $bandLabel[$sc['band']];
                                             $curMo = null;
@@ -2955,7 +3044,7 @@ $filterQs = $_SERVER['QUERY_STRING'] ?? '';
                 const rows = months.slice().reverse().map(m => {
                     const toneLabel = m.tone === 'ontime' ? 'On time' : (m.tone === 'late' ? 'Late' : (m.tone === 'unpaid' ? 'Unpaid' : 'Not yet due'));
                     const pts = m.points === null || m.points === undefined ? '<span class="fc-sub">not counted</span>' : `<b>${esc(m.points)}</b>`;
-                    return `<div class="bk-line"><div><div class="l"><i class="fc-habit-dot ${esc(m.tone)} me-2"></i>${esc(m.month)}</div><div class="n">${esc(m.status || toneLabel)}</div></div><div class="a">${pts}</div></div>`;
+                    return `<div class="bk-line"><div><div class="l"><i class="fc-habit-dot ${esc(m.tone)} me-2"></i>${esc(m.month)}</div><div class="n">${esc(m.status || toneLabel)}${m.detail ? ' · ' + esc(m.detail) : ''}</div></div><div class="a">${pts}</div></div>`;
                 }).join('');
                 $('#habitDetails').html(rows || '<div class="fc-sub py-3">No payment pattern is available yet.</div>');
                 bootstrap.Modal.getOrCreateInstance(document.getElementById('habitModal')).show();
@@ -3009,12 +3098,45 @@ $filterQs = $_SERVER['QUERY_STRING'] ?? '';
             // ---------- History ----------
             $(document).on('click', '.view-history', function() {
                 $('#historyStudentName').text(this.dataset.studentName || this.dataset.studentId);
-                $('#historyContent').html('<div class="text-center py-4"><div class="spinner-border text-primary"></div></div>');
-                new bootstrap.Modal(document.getElementById('historyModal')).show();
+                // light placeholder in the shape of the page while it loads (better than a big spinner on a slow connection)
+                const sk = (w, h) => `<div class="fc-skel" style="width:${w};height:${h || 12}px"></div>`;
+                $('#historyContent').html(`<div class="fc-skel-wrap" aria-busy="true" aria-label="Loading">
+                    <div class="d-flex justify-content-between mb-3"><div style="width:40%">${sk('60%', 16)}${sk('85%')}</div><div class="d-flex gap-2">${sk('110px', 44)}${sk('110px', 44)}</div></div>
+                    <div class="d-flex gap-2 mb-3">${sk('110px', 28)}${sk('100px', 28)}${sk('110px', 28)}${sk('120px', 28)}</div>
+                    <div class="fc-skel-grid">${Array(12).fill(`<div class="fc-skel-card">${sk('40%', 10)}${sk('90%')}${sk('70%')}${sk('80%')}</div>`).join('')}</div>
+                    <div class="fc-sub mt-2 d-none" id="historySlow"><i class="bi bi-wifi-1"></i> Slow connection – still loading…</div></div>`);
+                const slowT = setTimeout(() => $('#historySlow').removeClass('d-none'), 6000);
+                bootstrap.Modal.getOrCreateInstance(document.getElementById('historyModal')).show();
                 $.get('get_payment_history.php', {
                     student_id: this.dataset.studentId,
                     month_year: <?= json_encode($monthYear) ?>
-                }).done(html => $('#historyContent').html(html)).fail((x, s, err) => $('#historyContent').html('<div class="alert alert-danger">Could not load history: ' + esc(err) + '</div>'));
+                }).done(html => $('#historyContent').html(html)).fail((x, s, err) => $('#historyContent').html('<div class="alert alert-danger">Could not load history: ' + esc(err || 'connection problem') + '</div>'))
+                  .always(() => clearTimeout(slowT));
+            });
+
+            // ---------- Refresh a student's row after a change in Payment history (away months, concessions …) ----------
+            // The row, its fee breakdown and its payment habit are fetched again from this page, without reloading it.
+            window.FC_ROW_REFRESH = true;
+            const changedRows = new Set();
+            document.addEventListener('fee:student-changed', e => { if (e.detail && e.detail.id) changedRows.add(String(e.detail.id)); });
+            document.getElementById('historyModal').addEventListener('hidden.bs.modal', () => {
+                if (!changedRows.size) return;
+                const ids = [...changedRows]; changedRows.clear();
+                const rows = ids.map(id => document.querySelector(`#feeTable tbody tr[data-id="${CSS.escape(id)}"]`)).filter(Boolean);
+                rows.forEach(r => r.classList.add('fc-row-busy'));
+                fetch(location.href, { credentials: 'same-origin' }).then(r => r.text()).then(html => {
+                    const doc = new DOMParser().parseFromString(html, 'text/html');
+                    rows.forEach(old => {
+                        const fresh = doc.querySelector(`#feeTable tbody tr[data-id="${CSS.escape(old.dataset.id)}"]`);
+                        if (!fresh) { old.classList.remove('fc-row-busy'); return; }
+                        fresh.className = old.className; fresh.classList.remove('fc-row-busy');   // keep the filter / search state
+                        if (old.getAttribute('style')) fresh.setAttribute('style', old.getAttribute('style'));
+                        const chk = old.querySelector('.row-sel'), nchk = fresh.querySelector('.row-sel');
+                        if (chk && nchk) nchk.checked = chk.checked;
+                        old.replaceWith(fresh);
+                        fresh.classList.add('fc-row-flash'); setTimeout(() => fresh.classList.remove('fc-row-flash'), 1600);
+                    });
+                }).catch(() => { rows.forEach(r => r.classList.remove('fc-row-busy')); location.reload(); });
             });
 
             // ---------- Export ----------
