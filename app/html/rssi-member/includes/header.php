@@ -1,10 +1,28 @@
 <?php
 require_once __DIR__ . '../../includes/functions.php';
 require_once __DIR__ . '../../includes/sidebar.php';
+include __DIR__ . '/theme_head.php';   // Light / Dark / System theme (only once, if meta.php has not loaded it)
 
 // For JavaScript usage
 $menuConfigForJS = json_encode(MenuConfig::getAllPages());
 ?>
+<style>
+  /* header search suggestions + theme menu (dark colours in theme-dark.css) */
+  .ps-drop { position: absolute; top: calc(100% + 6px); left: 0; right: 0; min-width: 340px; z-index: 1060; background: #fff; border: 1px solid #e3e8ef; border-radius: 12px; box-shadow: 0 12px 32px rgba(15, 23, 42, .14); padding: 6px; max-height: 70vh; overflow: auto; }
+  .ps-drop .hd { font-size: 11px; text-transform: uppercase; letter-spacing: .05em; color: #64748b; font-weight: 700; padding: 6px 10px 3px; }
+  .ps-drop a { display: flex; gap: 10px; align-items: flex-start; padding: 7px 10px; border-radius: 8px; color: #1f2937; text-decoration: none; font-size: 14px; line-height: 1.3; }
+  .ps-drop a i { color: #94a3b8; margin-top: 2px; }
+  .ps-drop a.on, .ps-drop a:hover { background: #f1f5fb; }
+  .ps-drop a .s { display: block; font-size: 12px; color: #64748b; }
+  .ps-drop a.all { border-top: 1px solid #eef1f5; margin-top: 4px; border-radius: 0 0 8px 8px; color: #3567d6; font-weight: 600; }
+  .ps-drop mark { background: transparent; color: #3567d6; font-weight: 700; padding: 0; }
+  .ps-drop .none { padding: 10px; font-size: 13px; color: #64748b; }
+  .theme-menu { min-width: 170px; }
+  .theme-menu .dropdown-item { gap: 8px; }
+  .theme-menu .tm-tick { visibility: hidden; color: #3567d6; }
+  .theme-menu .dropdown-item.on .tm-tick { visibility: visible; }
+  @media (max-width: 1199px) { .ps-drop { min-width: 0; } }
+</style>
 <!-- ======= Header ======= -->
 <header id="header" class="header fixed-top d-flex align-items-center">
 
@@ -17,9 +35,12 @@ $menuConfigForJS = json_encode(MenuConfig::getAllPages());
   </div><!-- End Logo -->
 
   <div class="search-bar">
-    <form class="search-form d-flex align-items-center" method="POST" action="#">
-      <input type="text" name="query" placeholder="Search" title="Enter search keyword">
+    <!-- Portal search: suggestions while typing (search_api.php), Enter opens all results (search.php) -->
+    <form class="search-form d-flex align-items-center position-relative" method="GET" action="search.php" role="search" autocomplete="off">
+      <input type="search" name="q" id="psInput" placeholder="Search pages, how-tos, people…" title="Search the portal" aria-label="Search the portal"
+        aria-autocomplete="list" aria-controls="psDrop" value="<?= htmlspecialchars((string)(basename($_SERVER['PHP_SELF']) === 'search.php' ? ($_GET['q'] ?? '') : ''), ENT_QUOTES, 'UTF-8') ?>">
       <button type="submit" title="Search"><i class="bi bi-search"></i></button>
+      <div class="ps-drop" id="psDrop" role="listbox" hidden></div>
     </form>
   </div><!-- End Search Bar -->
 
@@ -31,6 +52,17 @@ $menuConfigForJS = json_encode(MenuConfig::getAllPages());
           <i class="bi bi-search"></i>
         </a>
       </li><!-- End Search Icon-->
+
+      <!-- Theme: Light / Dark / System (kept in this browser) -->
+      <li class="nav-item dropdown">
+        <a class="nav-link nav-icon" href="#" data-bs-toggle="dropdown" title="Theme" aria-label="Theme" id="themeBtn"><i class="bi bi-circle-half"></i></a>
+        <ul class="dropdown-menu dropdown-menu-end dropdown-menu-arrow theme-menu">
+          <li class="dropdown-header">Theme</li>
+          <li><button type="button" class="dropdown-item d-flex align-items-center" data-theme-set="light"><i class="bi bi-sun"></i><span>Light</span><i class="bi bi-check2 ms-auto tm-tick"></i></button></li>
+          <li><button type="button" class="dropdown-item d-flex align-items-center" data-theme-set="dark"><i class="bi bi-moon-stars"></i><span>Dark</span><i class="bi bi-check2 ms-auto tm-tick"></i></button></li>
+          <li><button type="button" class="dropdown-item d-flex align-items-center" data-theme-set="system"><i class="bi bi-circle-half"></i><span>System</span><i class="bi bi-check2 ms-auto tm-tick"></i></button></li>
+        </ul>
+      </li>
 
       <?php include __DIR__ . '/../pending_tasks_widget.php'; // Bell: pending tasks (see pending_tasks_sources.php) ?>
 
@@ -275,86 +307,75 @@ $menuConfigForJS = json_encode(MenuConfig::getAllPages());
     } catch (err) {}
   });
 
-  // ==================== SEARCH FUNCTIONALITY ====================
+  // ==================== THEME: Light / Dark / System ====================
+  (function() {
+    const root = document.documentElement, mq = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
+    const icon = { light: 'bi-sun', dark: 'bi-moon-stars', system: 'bi-circle-half' };
+    const choice = () => { try { return localStorage.getItem('rssi-theme') || 'system'; } catch (e) { return 'system'; } };
+    const apply = c => {
+      const dark = c === 'dark' || (c === 'system' && mq && mq.matches);
+      root.setAttribute('data-theme', dark ? 'dark' : 'light');
+      root.setAttribute('data-bs-theme', dark ? 'dark' : 'light');
+      root.setAttribute('data-theme-choice', c);
+      const b = document.querySelector('#themeBtn i'); if (b) b.className = 'bi ' + icon[c];
+      document.querySelectorAll('[data-theme-set]').forEach(x => x.classList.toggle('on', x.dataset.themeSet === c));
+    };
+    document.addEventListener('DOMContentLoaded', () => {
+      apply(choice());
+      document.querySelectorAll('[data-theme-set]').forEach(x => x.addEventListener('click', () => {
+        try { localStorage.setItem('rssi-theme', x.dataset.themeSet); } catch (e) {}
+        apply(x.dataset.themeSet);
+      }));
+    });
+    if (mq) (mq.addEventListener ? mq.addEventListener('change', () => choice() === 'system' && apply('system')) : mq.addListener(() => choice() === 'system' && apply('system')));
+  })();
+
+  // ==================== SEARCH: suggestions while typing, Enter = all results ====================
   document.addEventListener('DOMContentLoaded', function() {
-    const searchForm = document.querySelector('.search-form');
-    const searchInput = searchForm?.querySelector('input[name="query"]');
-
-    if (searchForm && searchInput) {
-      searchForm.addEventListener('submit', function(e) {
-        e.preventDefault();
-        performSearch(searchInput.value.trim());
-      });
-
-      searchInput.addEventListener('input', function() {
-        if (this.value.length >= 2) {
-          highlightMenuItems(this.value);
-        } else {
-          clearHighlights();
-        }
-      });
-    }
-
-    function highlightMenuItems(searchTerm) {
-      clearHighlights();
-      if (!searchTerm) return;
-
-      const searchLower = searchTerm.toLowerCase();
-      const navItems = document.querySelectorAll('#sidebar-nav a.nav-link, #sidebar-nav .nav-content a');
-
-      navItems.forEach(item => {
-        const text = item.textContent.toLowerCase();
-        const parentLi = item.closest('li.nav-item');
-
-        if (text.includes(searchLower)) {
-          item.style.backgroundColor = '#fff3cd';
-          item.style.fontWeight = 'bold';
-
-          const parentCollapse = item.closest('.collapse');
-          if (parentCollapse && !parentCollapse.classList.contains('show')) {
-            parentCollapse.classList.add('show');
-          }
-
-          if (parentLi) {
-            parentLi.scrollIntoView({
-              behavior: 'smooth',
-              block: 'nearest'
-            });
-          }
-        }
-      });
-    }
-
-    function clearHighlights() {
-      const navItems = document.querySelectorAll('#sidebar-nav a.nav-link, #sidebar-nav .nav-content a');
-      navItems.forEach(item => {
-        item.style.backgroundColor = '';
-        item.style.fontWeight = '';
-      });
-    }
-
-    function performSearch(searchTerm) {
-      if (!searchTerm) return;
-
-      const searchLower = searchTerm.toLowerCase();
-      const navLinks = document.querySelectorAll('#sidebar-nav a[href]:not([href="#"])');
-      let firstMatch = null;
-
-      navLinks.forEach(link => {
-        const text = link.textContent.toLowerCase();
-        const href = link.getAttribute('href');
-
-        if (text.includes(searchLower) && href && !firstMatch) {
-          firstMatch = link;
-        }
-      });
-
-      if (firstMatch) {
-        window.location.href = firstMatch.getAttribute('href');
-      } else {
-        alert('No matching menu items found.');
+    const input = document.getElementById('psInput'), drop = document.getElementById('psDrop');
+    if (!input || !drop) return;
+    const form = input.form;
+    const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    let timer = null, seq = 0, items = [], active = -1;
+    const close = () => { drop.hidden = true; active = -1; input.setAttribute('aria-expanded', 'false'); };
+    const mark = () => items.forEach((a, i) => a.classList.toggle('on', i === active));
+    const render = (q, j) => {
+      let html = '';
+      if (j.pages.length) {
+        html += '<div class="hd">Pages</div>' + j.pages.map(p => `<a href="${esc(p.url)}" role="option"><i class="bi bi-file-earmark-text"></i><span class="t">${p.title_html}<span class="s">${esc(p.section || '')}${p.from ? ' · opened from ' + esc(p.from) : ''}</span></span></a>`).join('');
       }
-    }
+      if (j.records.length) {
+        html += '<div class="hd">Records</div>' + j.records.map(r => `<a href="${esc(r.url || ('search.php?tab=records&q=' + encodeURIComponent(q)))}" role="option"><i class="bi ${esc(r.icon)}"></i><span class="t">${esc(r.name)} <span class="s">${esc(r.kind)} · ${esc(r.id)}${r.sub ? ' · ' + esc(r.sub) : ''}</span></span></a>`).join('');
+      }
+      if (!html) html = '<div class="none">No quick match – press Enter to search everything.</div>';
+      html += `<a href="search.php?q=${encodeURIComponent(q)}" class="all" role="option"><i class="bi bi-search"></i><span class="t">See all results for “${esc(q)}”</span></a>`;
+      drop.innerHTML = html;
+      items = [...drop.querySelectorAll('a')]; active = -1;
+      drop.hidden = false; input.setAttribute('aria-expanded', 'true');
+    };
+    input.addEventListener('input', () => {
+      clearTimeout(timer);
+      const q = input.value.trim();
+      if (q.length < 2) { close(); return; }
+      timer = setTimeout(() => {
+        const my = ++seq;
+        drop.hidden = false;
+        if (!items.length) drop.innerHTML = '<div class="none"><span class="spinner-border spinner-border-sm me-2"></span>Searching…</div>';
+        fetch('search_api.php?q=' + encodeURIComponent(q), { credentials: 'same-origin' })
+          .then(r => r.json()).then(j => { if (my === seq && j.ok) render(q, j); })
+          .catch(() => { if (my === seq) drop.innerHTML = '<div class="none">Could not load suggestions – press Enter to search.</div>'; });
+      }, 220);
+    });
+    input.addEventListener('keydown', e => {
+      if (drop.hidden || !items.length) return;
+      if (e.key === 'ArrowDown') { e.preventDefault(); active = (active + 1) % items.length; mark(); }
+      else if (e.key === 'ArrowUp') { e.preventDefault(); active = (active - 1 + items.length) % items.length; mark(); }
+      else if (e.key === 'Enter' && active >= 0) { e.preventDefault(); location.href = items[active].href; }
+      else if (e.key === 'Escape') close();
+    });
+    form.addEventListener('submit', e => { if (!input.value.trim()) e.preventDefault(); });
+    document.addEventListener('click', e => { if (!form.contains(e.target)) close(); });
+    input.addEventListener('focus', () => { if (items.length && input.value.trim().length >= 2) drop.hidden = false; });
   });
 </script>
 <?php include __DIR__ . '/../chatbot_widget.php'; // Portal assistant (chat button); switch on/off in chatbot_config.php ?>

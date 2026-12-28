@@ -117,7 +117,8 @@ class MenuConfig
                 'section' => '',
                 'remove_collapsed' => true,
                 'pages' => [
-                    'home.php' => ['title' => 'Home', 'show_in_menu' => true]
+                    'home.php' => ['title' => 'Home', 'show_in_menu' => true],
+                    'search.php' => ['title' => 'Search', 'show_in_menu' => false]
                 ],
                 'descriptions' => [
                     'home.php' => 'Phoenix Portal dashboard overview and quick access.'
