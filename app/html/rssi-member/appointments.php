@@ -500,12 +500,12 @@ $link = fn($o) => 'appointments.php?' . http_build_query(array_merge(['status' =
                 <div class="modal-body">
                     <div class="ui-sub mb-2" id="uFor"></div>
                     <a href="#" target="_blank" rel="noopener" class="btn btn-sm btn-light mb-3" id="uWa" hidden><i class="bi bi-whatsapp text-success"></i> Send WhatsApp reminder</a>
-                    <label class="form-label small fw-semibold">Status</label>
-                    <div class="d-flex gap-2 flex-wrap mb-3" id="uSt">
-                        <input type="radio" class="btn-check" name="status" id="us1" value="scheduled" required><label class="btn btn-sm btn-outline-primary" for="us1">Scheduled</label>
-                        <input type="radio" class="btn-check" name="status" id="us2" value="completed"><label class="btn btn-sm btn-outline-success" for="us2"><i class="bi bi-check2"></i> Completed</label>
-                        <input type="radio" class="btn-check" name="status" id="us3" value="cancelled"><label class="btn btn-sm btn-outline-danger" for="us3"><i class="bi bi-x-lg"></i> Cancelled</label>
-                    </div>
+                    <label class="form-label small fw-semibold d-block" for="uSt">Status</label>
+                    <select class="form-select mb-3" name="status" id="uSt" required>
+                        <option value="scheduled">Scheduled</option>
+                        <option value="completed">Completed</option>
+                        <option value="cancelled">Cancelled</option>
+                    </select>
                     <label class="form-label small fw-semibold" for="uRemarks">Remarks</label>
                     <textarea class="form-control" name="remarks" id="uRemarks" rows="3"></textarea>
                 </div>
@@ -533,7 +533,7 @@ $link = fn($o) => 'appointments.php?' . http_build_query(array_merge(['status' =
             document.getElementById('uWhen').textContent = a.when;
             document.getElementById('uFor').textContent = a.for || '';
             const wa = document.getElementById('uWa'); wa.hidden = !a.wa; wa.href = a.wa || '#';
-            document.querySelectorAll('#uSt input').forEach(i => i.checked = i.value === a.status);
+            document.getElementById('uSt').value = ['scheduled', 'completed', 'cancelled'].includes(a.status) ? a.status : 'scheduled';
             document.getElementById('uRemarks').value = a.remarks || '';
             bootstrap.Modal.getOrCreateInstance('#updModal').show();
         }

@@ -58,3 +58,8 @@ $connection_string = "host = $servername user = $username password = $password d
 $con = pg_connect($connection_string);
 
 pg_query($con, "SET timezone TO 'Asia/Kolkata'");
+
+// Error log for every portal: records crashes, database errors and warnings (util/error_logger.php,
+// table migrations/app_error_log.sql, page rssi-member/error_log.php). If the table is missing it does nothing.
+require_once __DIR__ . "/util/error_logger.php";
+el_register();

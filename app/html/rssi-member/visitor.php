@@ -328,12 +328,13 @@ $searching = $visitid !== '' || $contact !== '';
                             <select class="form-select form-select-sm" id="visitbranch" name="visitbranch" required><option value="" disabled>Select branch</option><option value="Gomti Nagar, Lucknow">Gomti Nagar, Lucknow</option></select></div>
                         <div class="col-7"><label class="form-label small fw-semibold mb-1" for="visitstartdatetime">Starts *</label><input type="datetime-local" class="form-control form-control-sm" id="visitstartdatetime" name="visitstartdatetime" required></div>
                         <div class="col-5"><label class="form-label small fw-semibold mb-1" for="visitenddate">Ends *</label><input type="date" class="form-control form-control-sm" id="visitenddate" name="visitenddate" required></div>
-                        <div class="col-12"><label class="form-label small fw-semibold mb-1">Decision *</label>
-                            <div class="d-flex gap-2 flex-wrap" id="decide">
-                                <input type="radio" class="btn-check" name="visitstatus" id="ds1" value="Approved" required><label class="btn btn-sm btn-outline-success" for="ds1"><i class="bi bi-check2"></i> Approve</label>
-                                <input type="radio" class="btn-check" name="visitstatus" id="ds2" value="Rejected"><label class="btn btn-sm btn-outline-danger" for="ds2"><i class="bi bi-x-lg"></i> Reject</label>
-                                <input type="radio" class="btn-check" name="visitstatus" id="ds3" value="Duplicate entry"><label class="btn btn-sm btn-outline-secondary" for="ds3">Duplicate entry</label>
-                            </div>
+                        <div class="col-12"><label class="form-label small fw-semibold mb-1" for="decide">Decision *</label>
+                            <select class="form-select form-select-sm" name="visitstatus" id="decide" required>
+                                <option value="">Choose a decision…</option>
+                                <option value="Approved">Approve</option>
+                                <option value="Rejected">Reject</option>
+                                <option value="Duplicate entry">Duplicate entry</option>
+                            </select>
                             <div class="vs-sub mt-1">"Visited" is set by the OTP check at the centre desk.</div></div>
                         <div class="col-12"><label class="form-label small fw-semibold mb-1" for="hrremarks">HR remarks *</label><textarea name="hrremarks" id="hrremarks" class="form-control form-control-sm" rows="2" required placeholder="Shown to the visitor if rejected"></textarea></div>
                         <div class="col-12"><button class="btn btn-primary btn-sm w-100" id="visitupdate">Save decision</button></div>
@@ -425,7 +426,7 @@ $searching = $visitid !== '' || $contact !== '';
                 vEl('visitbranch').value = v.visitbranch || 'Gomti Nagar, Lucknow';
                 vEl('visitstartdatetime').value = v.visitstartdatetime ? v.visitstartdatetime.replace(' ', 'T').slice(0, 16) : '';
                 vEl('visitenddate').value = v.visitenddate || '';
-                document.querySelectorAll('#decide input').forEach(i => i.checked = i.value === v.visitstatus);
+                vEl('decide').value = ['Approved', 'Rejected', 'Duplicate entry'].includes(v.visitstatus) ? v.visitstatus : '';
                 vEl('hrremarks').value = v.remarks || '';
             }
             panel.show();

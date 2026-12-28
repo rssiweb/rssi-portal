@@ -665,12 +665,13 @@ $when = function ($from, $to) {
                     </div>
                     <div class="modal-body">
                         <div id="reviewWho" class="la-box mt-0 mb-3"></div>
-                        <label class="form-label fw-semibold small">Decision</label>
-                        <div class="d-flex gap-2 mb-3" id="reviewSt">
-                            <input type="radio" class="btn-check" name="bulk_status" id="rsA" value="Approved"><label class="btn btn-outline-success btn-sm" for="rsA"><i class="bi bi-check-lg"></i> Approve</label>
-                            <input type="radio" class="btn-check" name="bulk_status" id="rsU" value="Under review"><label class="btn btn-outline-secondary btn-sm" for="rsU">Under review</label>
-                            <input type="radio" class="btn-check" name="bulk_status" id="rsR" value="Rejected"><label class="btn btn-outline-danger btn-sm" for="rsR"><i class="bi bi-x-lg"></i> Reject</label>
-                        </div>
+                        <label class="form-label fw-semibold small" for="reviewSt">Decision</label>
+                        <select class="form-select mb-3" name="bulk_status" id="reviewSt" required>
+                            <option value="">Choose a decision…</option>
+                            <option value="Approved">Approve</option>
+                            <option value="Under review">Under review</option>
+                            <option value="Rejected">Reject</option>
+                        </select>
                         <label class="form-label fw-semibold small" for="bulk_comment">Remark <span class="la-sub" id="remarkHint">(optional)</span></label>
                         <textarea name="bulk_comment" id="bulk_comment" class="form-control" rows="2" placeholder="The applicant sees this in the email"></textarea>
                         <div class="la-sub mt-2"><i class="bi bi-envelope"></i> The applicant gets an email with your decision.</div>
@@ -1060,7 +1061,7 @@ $when = function ($from, $to) {
             }));
 
             const setHint = () => {
-                const st = (form.querySelector('[name=bulk_status]:checked') || {}).value;
+                const st = form.querySelector('[name=bulk_status]').value;
                 const rej = st === 'Rejected';
                 document.getElementById('remarkHint').textContent = rej ? '(needed when rejecting)' : '(optional)';
                 document.getElementById('bulk_comment').required = rej;
@@ -1078,7 +1079,7 @@ $when = function ($from, $to) {
                 document.getElementById('reviewWho').innerHTML = ds.length === 1
                     ? `<b>${esc(ds[0].name)}</b> <span class="la-sub">${esc(ds[0].applicant)}</span><div class="la-sub">${esc(ds[0].type)} · ${esc(ds[0].dates)} · ${esc(ds[0].days)} day${ds[0].days === '1' ? '' : 's'}</div>`
                     : `<b>${ds.length} requests</b> · ${days} days<div class="la-sub">${ds.slice(0, 4).map(d => esc(d.name)).join(', ')}${ds.length > 4 ? ' and ' + (ds.length - 4) + ' more' : ''}</div>`;
-                form.querySelectorAll('[name=bulk_status]').forEach(r => r.checked = r.value === st);
+                form.querySelector('[name=bulk_status]').value = ['Approved', 'Under review', 'Rejected'].includes(st) ? st : '';
                 document.getElementById('bulk_comment').value = '';
                 setHint();
                 detailModal.hide();

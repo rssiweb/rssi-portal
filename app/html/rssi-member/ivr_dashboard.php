@@ -173,12 +173,6 @@ $url = fn(array $o) => 'ivr_dashboard.php?' . http_build_query(array_filter(arra
         .iv-video { position: relative; width: 100%; aspect-ratio: 16 / 10; background: #0f172a; border-radius: 12px; overflow: hidden; }
         .iv-video iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
         .iv-video .none { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: #94a3b8; }
-        .iv-choice { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
-        .iv-choice input { display: none; }
-        .iv-choice label { border: 1px solid var(--rm-line); border-radius: 10px; padding: 9px; text-align: center; cursor: pointer; font-weight: 600; font-size: .86rem; margin: 0; }
-        .iv-choice input:checked + label.a { background: #e6f4ea; border-color: #34a853; color: #146c2e; }
-        .iv-choice input:checked + label.r { background: #fde8e8; border-color: #e35d5d; color: #a61b1b; }
-        .iv-choice input:checked + label.p { background: #fff4d6; border-color: #e0b341; color: #7a5600; }
         .iv-take { border: 1px solid var(--rm-line); border-radius: 10px; padding: 8px 10px; font-size: .82rem; display: flex; justify-content: space-between; gap: 8px; align-items: center; margin-bottom: 6px; cursor: pointer; }
         .iv-take.on { border-color: var(--rm-brand); background: var(--rm-brand-soft); }
         .offcanvas.iv-panel { width: min(760px, 100vw); }
@@ -297,12 +291,13 @@ $url = fn(array $o) => 'ivr_dashboard.php?' . http_build_query(array_filter(arra
                     <form method="post" id="rvForm" action="<?= $h($_SERVER['REQUEST_URI']) ?>">
                         <input type="hidden" name="action" value="update_status">
                         <input type="hidden" name="id" id="rvId">
-                        <label class="form-label small fw-semibold mb-1">Decision</label>
-                        <div class="iv-choice mb-3">
-                            <input type="radio" name="status" id="st_a" value="approved"><label for="st_a" class="a"><i class="bi bi-check-lg"></i> Approve</label>
-                            <input type="radio" name="status" id="st_r" value="rejected"><label for="st_r" class="r"><i class="bi bi-x-lg"></i> Reject</label>
-                            <input type="radio" name="status" id="st_p" value="pending"><label for="st_p" class="p"><i class="bi bi-hourglass"></i> Keep waiting</label>
-                        </div>
+                        <label class="form-label small fw-semibold mb-1" for="rvStatus">Decision</label>
+                        <select class="form-select mb-3" name="status" id="rvStatus" required>
+                            <option value="">Choose a decision…</option>
+                            <option value="approved">Approve</option>
+                            <option value="rejected">Reject</option>
+                            <option value="pending">Keep waiting</option>
+                        </select>
                         <label class="form-label small fw-semibold mb-1" for="rvRemarks">Remarks <span class="iv-sub" id="rvReq">(optional)</span></label>
                         <textarea class="form-control mb-3" name="remarks" id="rvRemarks" rows="3" maxlength="1000" placeholder="e.g. Clear communication, good subject knowledge"></textarea>
                         <button class="btn btn-primary w-100" id="rvSave"><i class="bi bi-check2"></i> Save review</button>
@@ -351,18 +346,18 @@ $url = fn(array $o) => 'ivr_dashboard.php?' . http_build_query(array_filter(arra
             document.getElementById('roCancel')?.addEventListener('click', () => reopen.hidden = true);
             const pick = (id, status, remarks) => {
                 document.getElementById('rvId').value = id;
-                form.querySelectorAll('[name=status]').forEach(r => r.checked = r.value === (status === 'pending' ? '' : status));
+                form.querySelector('[name=status]').value = (status === 'approved' || status === 'rejected') ? status : '';
                 document.getElementById('rvRemarks').value = remarks || '';
                 reqSync();
             };
             const reqSync = () => {
-                const rej = form.querySelector('[name=status]:checked')?.value === 'rejected';
+                const rej = form.querySelector('[name=status]').value === 'rejected';
                 document.getElementById('rvReq').textContent = rej ? '(needed for a rejection)' : '(optional)';
                 document.getElementById('rvRemarks').required = rej;
             };
             form.addEventListener('change', reqSync);
             form.addEventListener('submit', e => {
-                if (!form.querySelector('[name=status]:checked')) { e.preventDefault(); alert('Please choose Approve, Reject or Keep waiting.'); return; }
+                if (!form.querySelector('[name=status]').value) { e.preventDefault(); alert('Please choose Approve, Reject or Keep waiting.'); return; }
                 const b = document.getElementById('rvSave'); b.disabled = true; b.innerHTML = '<span class="spinner-border spinner-border-sm"></span> Saving…';
             });
             panelEl.addEventListener('hidden.bs.offcanvas', () => document.getElementById('rvVideo').innerHTML = '');

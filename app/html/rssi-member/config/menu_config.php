@@ -1004,6 +1004,15 @@ class MenuConfig
                 ]
             ],
 
+            // Error Log (util/error_logger.php) – who sees it is set in the Access Panel
+            'error_log' => [
+                'section' => 'Work',
+                'sidebar_id' => 'work',
+                'pages' => [
+                    'error_log.php' => ['title' => 'Error Log', 'show_in_menu' => true]
+                ]
+            ],
+
             // ============ LITTLE HAND ============
             'listingLink' => [
                 'section' => 'Little Hand',

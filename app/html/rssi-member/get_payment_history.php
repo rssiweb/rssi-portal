@@ -11,8 +11,10 @@ if (empty($_SESSION['aid'])) {
 
 // If anything goes wrong, show a short message instead of a blank "HTTP 500" page, and log the details.
 // Admin users also see the error itself, so a problem can be found without opening the server log.
+$GLOBALS['el_own_output'] = true;   // util/error_logger.php still records the error; this page shows its own message
 $phFail = function (string $msg, string $where) {
     error_log('get_payment_history: ' . $msg . ' at ' . $where);
+    if (function_exists('el_add')) el_add('exception', $msg, null, null, $where);
     if (!headers_sent()) http_response_code(200);
     $isAdmin = (($GLOBALS['role'] ?? '') === 'Admin');
     echo '<div class="alert alert-danger mb-0">Payment history could not be loaded. Please try again.'
