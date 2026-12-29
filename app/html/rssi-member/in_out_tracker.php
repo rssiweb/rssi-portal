@@ -387,19 +387,53 @@ if (empty($id) && $isSingleDayView) {
                                         </div>
                                     </div>
                                     <div class="col-6 text-end">
+                                        <small id="ioSyncNote" class="text-muted me-2"></small>
                                         <button id="syncLiveDataBtn" class="btn btn-danger btn-sm" onclick="showLoading()">
                                             Sync LIVE Data
                                         </button>
                                     </div>
                                 </div>
                                 <script>
+                                    // Fetches this same view again and swaps in the new rows and counts, without reloading the page:
+                                    // filters, the table search and the scroll position stay as they are.
                                     function showLoading() {
                                         var button = document.getElementById('syncLiveDataBtn');
-                                        button.innerHTML = 'Loading...';
+                                        var note = document.getElementById('ioSyncNote');
+                                        if (button.disabled) return;
+                                        button.innerHTML = 'Syncing...';
                                         button.disabled = true;
-                                        setTimeout(function() {
-                                            location.reload();
-                                        }, 1000);
+                                        fetch(location.href, { credentials: 'same-origin', cache: 'no-store' })
+                                            .then(function(r) {
+                                                if (!r.ok) throw new Error('HTTP ' + r.status);
+                                                return r.text();
+                                            })
+                                            .then(function(html) {
+                                                var doc = new DOMParser().parseFromString(html, 'text/html');
+                                                var nb = doc.querySelector('#table-id tbody');
+                                                if (!nb) throw new Error(/name="pass|type="password"/i.test(html) ? 'signed-out' : 'no table');
+                                                var q = '';
+                                                var hasDT = window.jQuery && jQuery.fn.dataTable && jQuery.fn.dataTable.isDataTable('#table-id');
+                                                if (hasDT) {
+                                                    var old = jQuery('#table-id').DataTable();
+                                                    q = old.search();
+                                                    old.destroy();
+                                                }
+                                                document.querySelector('#table-id tbody').innerHTML = nb.innerHTML;
+                                                if (window.jQuery && jQuery.fn.dataTable && nb.querySelector('tr:not(#no-record)')) {
+                                                    var dt = jQuery('#table-id').DataTable({ paging: false });
+                                                    if (q) dt.search(q).draw();
+                                                }
+                                                var sd = doc.getElementById('ioSummaryData');
+                                                if (sd && typeof summaryApp !== 'undefined' && summaryApp.setData) summaryApp.setData(JSON.parse(sd.textContent));
+                                                note.textContent = 'Updated ' + new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+                                            })
+                                            .catch(function(e) {
+                                                note.textContent = e.message === 'signed-out' ? 'Signed out - please log in again' : "Couldn't sync - try again";
+                                            })
+                                            .finally(function() {
+                                                button.innerHTML = 'Sync LIVE Data';
+                                                button.disabled = false;
+                                            });
                                     }
                                 </script>
                             <?php endif; ?>
@@ -500,6 +534,7 @@ if (empty($id) && $isSingleDayView) {
     <script src="https://cdn.jsdelivr.net/npm/vue@3/dist/vue.global.prod.js"></script>
 
     <?php if (empty($id) && $isSingleDayView): ?>
+        <script type="application/json" id="ioSummaryData"><?php echo json_encode(['rows' => $resultArrcount, 'total' => $totalCount], JSON_HEX_TAG | JSON_HEX_AMP); ?></script>
         <script>
             const {
                 createApp,
@@ -549,10 +584,16 @@ if (empty($id) && $isSingleDayView) {
                         }
                         totalCount.value += 1
                     }
+                    // used by the Sync LIVE Data button
+                    const setData = (d) => {
+                        summaryRows.value = d.rows || []
+                        totalCount.value = Number(d.total) || 0
+                    }
                     return {
                         summaryRows,
                         addRow,
-                        totalCount
+                        totalCount,
+                        setData
                     }
                 }
             }).mount('#summaryTable')
@@ -668,15 +709,16 @@ if (empty($id) && $isSingleDayView) {
     <script>
         document.addEventListener("DOMContentLoaded", function() {
             const modal = new bootstrap.Modal(document.getElementById('manualEntryModal'));
-            document.querySelectorAll('.manual-dot').forEach(dot => {
-                dot.addEventListener('click', function() {
-                    document.getElementById('modal-user-id').textContent = this.dataset.user;
-                    document.getElementById('modal-entry-type').textContent = this.dataset.type === 'in' ? 'Punch In' : 'Punch Out';
-                    document.getElementById('modal-time').textContent = new Date(this.dataset.time).toLocaleString();
-                    document.getElementById('modal-recorded_by').textContent = this.dataset.recorded_by || 'N/A';
-                    document.getElementById('modal-remarks').textContent = this.dataset.remarks || 'N/A';
-                    modal.show();
-                });
+            // one listener for the whole page, so dots in rows added by Sync LIVE Data open the details too
+            document.addEventListener('click', function(e) {
+                const dot = e.target.closest('.manual-dot');
+                if (!dot) return;
+                document.getElementById('modal-user-id').textContent = dot.dataset.user;
+                document.getElementById('modal-entry-type').textContent = dot.dataset.type === 'in' ? 'Punch In' : 'Punch Out';
+                document.getElementById('modal-time').textContent = new Date(dot.dataset.time).toLocaleString();
+                document.getElementById('modal-recorded_by').textContent = dot.dataset.recorded_by || 'N/A';
+                document.getElementById('modal-remarks').textContent = dot.dataset.remarks || 'N/A';
+                modal.show();
             });
         });
     </script>

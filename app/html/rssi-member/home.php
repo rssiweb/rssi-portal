@@ -70,35 +70,11 @@ $onLeave = $hmQ("SELECT DISTINCT ON (l.applicantid) l.applicantid, m.fullname, m
     WHERE l.status = 'Approved' AND \$1::date BETWEEN l.fromdate AND l.todate $olScope
     ORDER BY l.applicantid", $olScope ? [$today, $myDepb] : [$today]);
 
-// Admin (all centres) and Offline Manager (their centre): who is due by now but has not punched in.
-// "Due" follows the attendance rules (attendance_issues.php): a schedule for today's weekday with a reporting time
-// that has passed, joined by today, no approved leave, not a centre holiday (unless made a workday), no approved
-// missed-entry exception. Everyone else only sees who is on leave: they are never told everyone is in.
-$canSeeTeam = $isAdmin || ($role ?? '') === 'Offline Manager';
-$notIn = [];
-if ($canSeeTeam) {
-    $niScope = ($isAdmin || $myDepb === '') ? '' : ' AND m.depb::text = $3';
-    $niP = [$today, (new DateTime('now', new DateTimeZone('Asia/Kolkata')))->format('H:i:s')];   // reporting times are India time
-    if ($niScope) $niP[] = $myDepb;
-    $notIn = $hmQ("SELECT m.associatenumber, m.fullname, m.photo, TO_CHAR(s.reporting_time, 'HH12:MI AM') AS rt
-        FROM rssimyaccount_members m
-        JOIN LATERAL (SELECT sc.reporting_time FROM associate_schedule_v2 sc
-                      WHERE sc.associate_number = m.associatenumber
-                        AND sc.workday = (ARRAY['Sun','Mon','Tue','Wed','Thu','Fri','Sat'])[EXTRACT(DOW FROM \$1::date)::int + 1]
-                        AND sc.start_date <= \$1::date AND (sc.end_date IS NULL OR sc.end_date >= \$1::date)
-                      ORDER BY sc.start_date DESC LIMIT 1) s ON s.reporting_time IS NOT NULL
-        WHERE m.filterstatus = 'Active' AND (m.doj IS NULL OR m.doj <= \$1::date)
-          AND s.reporting_time <= \$2::time
-          AND NOT EXISTS (SELECT 1 FROM attendance a WHERE a.user_id = m.associatenumber AND a.punch_in >= \$1::date AND a.punch_in < (\$1::date + 1))
-          AND NOT EXISTS (SELECT 1 FROM leavedb_leavedb l WHERE l.applicantid = m.associatenumber AND l.status = 'Approved' AND \$1::date BETWEEN l.fromdate AND l.todate)
-          AND NOT EXISTS (SELECT 1 FROM exception_requests e WHERE e.submitted_by = m.associatenumber AND e.status = 'Approved'
-                            AND e.exception_type = 'entry' AND e.sub_exception_type = 'missed-entry' AND DATE(e.start_date_time) = \$1::date)
-          AND NOT (EXISTS (SELECT 1 FROM holidays h WHERE h.holiday_date = \$1::date AND h.is_flexi = false AND (h.location IS NULL OR h.location::text = m.depb::text))
-                   AND NOT EXISTS (SELECT 1 FROM workday_exceptions w WHERE w.exception_date = \$1::date AND w.is_workday = TRUE AND (w.location_id IS NULL OR w.location_id::text = m.depb::text)))
-          $niScope
-        ORDER BY s.reporting_time, m.fullname", $niP);
-}
-$teamScope = ($isAdmin || $myDepb === '') ? 'All centres' : 'Your centre';
+// Admin (all centres) and Offline Manager (their centre): who is in, who is expected by now but not in, who is on leave.
+// Worked out in util/team_today.php so the card's ⟳ button (team_today_api.php) can refresh it without reloading the page.
+require_once __DIR__ . "/../../util/team_today.php";
+$canSeeTeam = tt_can_see($role ?? null);
+$tt = $canSeeTeam ? tt_data($con, $isAdmin, $myDepb, true) : null;
 $teamLink = class_exists('MenuConfig') && MenuConfig::canAccessPage('in_out_tracker.php') ? 'in_out_tracker.php' : '';
 
 /* ---------------------------------------------------------------- gems leaderboard */
@@ -206,6 +182,23 @@ $isSunday = date('w') === '0';
     .yd-tile .v { font-size: 17px; font-weight: 600; line-height: 1.3; overflow: hidden; text-overflow: ellipsis; }
     .yd-tile .v .yd-warn { color: #b54708; }
     .yd-tile .s { font-size: 12.5px; color: var(--sub); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .yd-team { position: relative; }
+    .yd-team[data-href] { cursor: pointer; }
+    .yd-team[data-href]:hover { background: #eef2f8; }
+    .yd-team .s { white-space: normal; overflow: visible; }
+    .yd-team .k { padding-right: 30px; }
+    .yd-team .yd-sync { position: absolute; top: 8px; right: 8px; width: 28px; height: 28px; border: 0; border-radius: 50%; background: transparent; color: var(--sub); display: grid; place-items: center; }
+    .yd-team .yd-sync:hover { background: rgba(0,0,0,.06); color: inherit; }
+    .yd-team .yd-sync.spin i { display: inline-block; animation: ydSpin .8s linear infinite; }
+    @keyframes ydSpin { to { transform: rotate(360deg); } }
+    .yd-team .yd-num { border: 0; background: none; padding: 0; font: inherit; color: inherit; text-decoration: underline dotted; text-underline-offset: 3px; }
+    .yd-team .yd-num.yd-warn { color: #b54708; }
+    .yd-team .yd-num[aria-expanded="true"] { text-decoration-style: solid; }
+    .yd-tt-list { list-style: none; margin: 4px 0 0; padding: 6px 8px; background: #fff; border-radius: 10px; font-size: 12.5px; max-height: 180px; overflow: auto; cursor: default; }
+    .yd-tt-list li { display: flex; justify-content: space-between; gap: 10px; padding: 3px 0; }
+    .yd-tt-list li + li { border-top: 1px solid #f0f2f5; }
+    .yd-tt-list .t { color: var(--sub); white-space: nowrap; }
+    .yd-team .yd-upd { font-size: 11px; color: var(--sub); opacity: .85; }
     .yd-tile.t-hol { background: #fdeeec; } .yd-tile.t-hol .k { color: #b3261e; }
     .yd-tile.t-ev { background: #e9f5ee; } .yd-tile.t-ev .k { color: #18794e; }
     .yd-tile.t-warn { background: #fff5dd; } .yd-tile.t-warn .k { color: #8a5a00; }
@@ -619,19 +612,10 @@ $isSunday = date('w') === '0';
             <div class="s">Leave year <?php echo $h($lyear); ?></div>
           </a>
 
-          <?php if ($canSeeTeam):
-            $tip = 'On leave: ' . ($onLeave ? implode(', ', array_column($onLeave, 'fullname')) : 'no one')
-              . ' | Not in yet: ' . ($notIn ? implode(', ', array_map(fn($p) => $p['fullname'] . ' (due ' . $p['rt'] . ')', $notIn)) : 'no one');
-            $tag = $teamLink ? 'a href="' . $teamLink . '"' : 'div'; ?>
-            <<?php echo $tag; ?> class="yd-tile" title="<?php echo $h($tip); ?>">
-              <div class="k"><i class="bi bi-people"></i> Team today · <?php echo $h($teamScope); ?></div>
-              <div class="v"><span class="<?php echo $notIn ? 'yd-warn' : ''; ?>"><?php echo count($notIn); ?> not in yet</span> · <?php echo count($onLeave); ?> on leave</div>
-              <div class="s"><?php
-                if ($notIn) echo $h(implode(', ', array_map(fn($p) => explode(' ', trim($p['fullname']))[0], array_slice($notIn, 0, 3)))) . (count($notIn) > 3 ? '…' : '') . ' not punched in';
-                elseif ($onLeave) echo 'On leave: ' . $h(implode(', ', array_map(fn($p) => explode(' ', trim($p['fullname']))[0], array_slice($onLeave, 0, 3)))) . (count($onLeave) > 3 ? '…' : '');
-                else echo 'Everyone due by now has punched in';
-              ?></div>
-            </<?php echo $teamLink ? 'a' : 'div'; ?>>
+          <?php if ($canSeeTeam): ?>
+            <div class="yd-tile yd-team" id="ydTeam"<?php echo $teamLink ? ' data-href="' . $h($teamLink) . '" role="link" tabindex="0" title="Tap to open the In/Out tracker"' : ''; ?>>
+              <?php echo tt_card_inner($tt); ?>
+            </div>
           <?php else: ?>
             <div class="yd-tile" title="<?php echo $h(implode(', ', array_column($onLeave, 'fullname'))); ?>">
               <div class="k"><i class="bi bi-people"></i> On leave today</div>
@@ -1772,6 +1756,51 @@ $isSunday = date('w') === '0';
       document.addEventListener('click', (e) => { if (!e.target.closest('.rx')) $$('.rx.show').forEach(x => x.classList.remove('show')); });
 
       load(true);
+    })();
+  </script>
+  <script>
+    // Team today card: ⟳ fetches the latest numbers and redraws only the card (also every 5 minutes while the page is open).
+    (function () {
+      var card = document.getElementById('ydTeam');
+      if (!card) return;
+      var busy = false, open = null;
+      function showList(key) {
+        card.querySelectorAll('[data-tt-list]').forEach(function (b) { b.setAttribute('aria-expanded', b.dataset.ttList === key ? 'true' : 'false'); });
+        card.querySelectorAll('[data-tt-for]').forEach(function (l) { l.hidden = l.dataset.ttFor !== key; });
+        open = key;
+      }
+      function refresh() {
+        if (busy) return;
+        busy = true;
+        var btn = card.querySelector('[data-tt-sync]');
+        if (btn) { btn.classList.add('spin'); btn.disabled = true; }
+        fetch('team_today_api.php', { credentials: 'same-origin', cache: 'no-store' })
+          .then(function (r) { return r.json().catch(function () { return { ok: false }; }).then(function (j) { j.status = r.status; return j; }); })
+          .then(function (j) {
+            if (j.html) { var keep = open; card.innerHTML = j.html; showList(card.querySelector('[data-tt-for="' + keep + '"]') ? keep : null); }
+            else {
+              var u = card.querySelector('.yd-upd');
+              if (u) u.textContent = j.status === 401 ? 'Signed out - log in again to refresh' : "Couldn't refresh - try again";
+            }
+          })
+          .catch(function () { var u = card.querySelector('.yd-upd'); if (u) u.textContent = "Couldn't refresh - check your connection"; })
+          .finally(function () {
+            busy = false;
+            var b = card.querySelector('[data-tt-sync]');
+            if (b) { b.classList.remove('spin'); b.disabled = false; }
+          });
+      }
+      card.addEventListener('click', function (e) {
+        if (e.target.closest('[data-tt-sync]')) { e.preventDefault(); refresh(); return; }
+        var n = e.target.closest('[data-tt-list]');
+        if (n) { e.preventDefault(); showList(open === n.dataset.ttList ? null : n.dataset.ttList); return; }
+        if (e.target.closest('.yd-tt-list')) return;
+        if (card.dataset.href) location.href = card.dataset.href;
+      });
+      card.addEventListener('keydown', function (e) {
+        if (e.key === 'Enter' && e.target === card && card.dataset.href) location.href = card.dataset.href;
+      });
+      setInterval(function () { if (!document.hidden) refresh(); }, 5 * 60 * 1000);
     })();
   </script>
 </body>
