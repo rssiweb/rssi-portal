@@ -142,6 +142,10 @@ $guardianLabel = !empty($student['relationwithstudent']) ? ucfirst(strtolower($s
             .sheet:last-child { page-break-after: auto; break-after: auto; }
         }
         @media screen and (max-width: 1150px) { .sheet, .side-l { zoom: .75; } }
+        /* Side 2 printed upside down, so both sides come out the right way up on our two-sided printer (switch next to Print) */
+        @media print { body.flip-inside .sheet.inner { transform: rotate(180deg); transform-origin: center center; } }
+        .flip { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: #374151; cursor: pointer; user-select: none; }
+        .flip input { width: 16px; height: 16px; margin: 0; }
 
         /* ---------- side 1: two A5 halves ---------- */
         .outer { display: grid; grid-template-columns: 1fr 1fr; }
@@ -242,6 +246,7 @@ $guardianLabel = !empty($student['relationwithstudent']) ? ucfirst(strtolower($s
             </select>
             <button type="submit" class="b-go"><i class="bi bi-search"></i> Search</button>
             <button type="button" class="b-print" onclick="window.print()" <?= $card ? '' : 'disabled' ?>><i class="bi bi-printer"></i> Print</button>
+            <label class="flip" title="For printing on both sides: the inside page is turned upside down so it comes out the right way up"><input type="checkbox" id="flipInside" checked> Inside upside down</label>
             <a class="b-link" href="print-result.php<?= $studentId !== '' ? '?student_id=' . urlencode($studentId) : '' ?>">Single exam card</a>
         </form>
     </div>
@@ -321,7 +326,7 @@ $guardianLabel = !empty($student['relationwithstudent']) ? ucfirst(strtolower($s
         </div>
 
         <!-- ===== SIDE 2: inside (landscape) ===== -->
-        <div class="side-l noprint">Side 2 · inside</div>
+        <div class="side-l noprint">Side 2 · inside<span id="flipNote"> · prints upside down</span></div>
         <div class="sheet inner">
             <div class="bh">
                 <img src="../img/logo_bg.png" alt="Logo">
@@ -481,6 +486,21 @@ $guardianLabel = !empty($student['relationwithstudent']) ? ucfirst(strtolower($s
             </div>
         </div>
     <?php endif; ?>
+    <script>
+        // Inside page upside down when printing: on by default, the choice is remembered on this computer
+        (function() {
+            var box = document.getElementById('flipInside'), note = document.getElementById('flipNote');
+            if (!box) return;
+            try { if (localStorage.getItem('rssi-result-flip-inside') === '0') box.checked = false; } catch (e) {}
+            var apply = function() {
+                document.body.classList.toggle('flip-inside', box.checked);
+                if (note) note.style.display = box.checked ? '' : 'none';
+                try { localStorage.setItem('rssi-result-flip-inside', box.checked ? '1' : '0'); } catch (e) {}
+            };
+            box.addEventListener('change', apply);
+            apply();
+        })();
+    </script>
 </body>
 
 </html>
