@@ -18,15 +18,20 @@ validation();
  */
 $h = fn($v) => htmlspecialchars((string)($v ?? ''), ENT_QUOTES, 'UTF-8');
 $q = trim(mb_substr((string)($_GET['q'] ?? ''), 0, 100));
-$tab = ($_GET['tab'] ?? '') === 'records' ? 'records' : 'pages';
+$tab = in_array($_GET['tab'] ?? '', ['records', 'docs'], true) ? $_GET['tab'] : 'pages';
 $t0 = microtime(true);
 $pages = $q !== '' ? ps_search($q, 40) : [];
 $records = $q !== '' ? ps_records($con, $q, 10) : [];
 $nRec = array_sum(array_map(fn($g) => count($g['rows']), $records));
-if ($tab === 'records' && !$nRec && $pages) $tab = 'pages';
-if ($tab === 'pages' && !$pages && $nRec) $tab = 'records';
+$docs = $q !== '' ? ps_documents($con, $q, 20) : [];   // Resource Hub documents
+$nDoc = count($docs);
+// open the tab that has something: a document that matches the whole phrase comes before pages that match only part
+$phraseDoc = $docs && (mb_stripos($docs[0]['name'], $q) !== false || mb_stripos($docs[0]['desc'], $q) !== false);
+if (!isset($_GET['tab']) && $phraseDoc && !($pages && mb_stripos($pages[0]['title'], $q) !== false)) $tab = 'docs';
+$have = ['pages' => (bool)$pages, 'records' => (bool)$nRec, 'docs' => (bool)$nDoc];
+if (!$have[$tab]) foreach (['pages', 'docs', 'records'] as $t) if ($have[$t]) { $tab = $t; break; }
 $ms = (int)round((microtime(true) - $t0) * 1000);
-$suggest = ($q !== '' && !$pages && !$nRec) ? ps_suggest($q) : [];
+$suggest = ($q !== '' && !$pages && !$nRec && !$nDoc) ? ps_suggest($q) : [];
 $popular = ['home.php', 'leave.php', 'document.php', 'reimbursement.php', 'attendx.php', 'my_appraisal.php', 'create_ticket.php', 'fee_collection.php'];
 $popular = array_values(array_filter($popular, fn($p) => isset(ps_index()[$p]) && MenuConfig::canAccessPage($p)));
 $tabUrl = fn($t) => 'search.php?' . http_build_query(['q' => $q, 'tab' => $t]);
@@ -93,7 +98,7 @@ $tabUrl = fn($t) => 'search.php?' . http_build_query(['q' => $q, 'tab' => $t]);
         <section class="section">
             <form method="get" action="search.php" class="sr-box" role="search">
                 <input type="search" name="q" class="form-control" value="<?= $h($q) ?>" placeholder="Search pages, how-tos, students, associates…" autofocus aria-label="Search">
-                <?php if ($tab === 'records'): ?><input type="hidden" name="tab" value="records"><?php endif; ?>
+
                 <button class="btn btn-primary"><i class="bi bi-search"></i></button>
             </form>
 
@@ -102,11 +107,12 @@ $tabUrl = fn($t) => 'search.php?' . http_build_query(['q' => $q, 'tab' => $t]);
                     <?php if ($popular): ?><div class="sr-pop mt-3"><div class="small fw-semibold mb-1">Popular pages</div><?php foreach ($popular as $p): ?><a href="<?= $h($p) ?>"><?= $h(ps_index()[$p]['title']) ?></a><?php endforeach; ?></div><?php endif; ?>
                 </div>
             <?php else: ?>
-                <div class="sr-meta"><?= count($pages) ?> page<?= count($pages) === 1 ? '' : 's' ?><?= $records ? ' · ' . $nRec . ' record' . ($nRec === 1 ? '' : 's') : '' ?> for “<?= $h($q) ?>” (<?= $ms ?> ms)</div>
+                <div class="sr-meta"><?= count($pages) ?> page<?= count($pages) === 1 ? '' : 's' ?><?= $nDoc ? ' · ' . $nDoc . ' document' . ($nDoc === 1 ? '' : 's') : '' ?><?= $records ? ' · ' . $nRec . ' record' . ($nRec === 1 ? '' : 's') : '' ?> for “<?= $h($q) ?>” (<?= $ms ?> ms)</div>
                 <div class="sr-card">
-                <?php if ($pages || $nRec): ?>
+                <?php if ($pages || $nRec || $nDoc): ?>
                     <nav class="sr-tabs">
                         <a href="<?= $h($tabUrl('pages')) ?>" class="<?= $tab === 'pages' ? 'on' : '' ?>"><i class="bi bi-file-earmark-text"></i> Pages<span class="n"><?= count($pages) ?></span></a>
+                        <?php if ($nDoc): ?><a href="<?= $h($tabUrl('docs')) ?>" class="<?= $tab === 'docs' ? 'on' : '' ?>"><i class="bi bi-folder2-open"></i> Documents<span class="n"><?= $nDoc ?></span></a><?php endif; ?>
                         <?php if ($nRec): ?><a href="<?= $h($tabUrl('records')) ?>" class="<?= $tab === 'records' ? 'on' : '' ?>"><i class="bi bi-people"></i> Records<span class="n"><?= $nRec ?></span></a><?php endif; ?>
                     </nav>
                 <?php endif; ?>
@@ -120,6 +126,18 @@ $tabUrl = fn($t) => 'search.php?' . http_build_query(['q' => $q, 'tab' => $t]);
                                 <?php if ($r['snippet'] !== ''): ?><div class="sr-snip"><?= $r['snippet'] ?></div><?php endif; ?>
                                 <?php if ($r['tags']): ?><div class="sr-tags"><?php foreach ($r['tags'] as [$lab, $txt]): ?><span class="sr-tag"><b><?= $h($lab) ?>:</b> <?= $txt ?></span><?php endforeach; ?></div><?php endif; ?>
                                 <?php if (!$r['direct']): ?><div class="sr-from ui-sub text-muted"><i class="bi bi-box-arrow-in-right"></i> Opened from <a href="<?= $h($r['url']) ?>"><?= $h($r['home_title']) ?></a> (it needs a record chosen there)</div><?php endif; ?>
+                            </div>
+                        <?php endforeach; ?>
+                    </div>
+                <?php elseif ($tab === 'docs' && $nDoc): ?>
+                    <div class="sr-list">
+                        <div class="sr-grp"><i class="bi bi-folder2-open"></i> Resource Hub · <a href="resourcehub.php" class="text-decoration-none">open Resource Hub</a></div>
+                        <?php foreach ($docs as $d): ?>
+                            <div class="sr-item">
+                                <div class="sr-crumb"><i class="bi bi-folder2-open"></i><span>Resource Hub</span><span>›</span><span><?= $h($d['cat'] ?: 'Document') ?></span><?= $d['date'] ? '<span>·</span><span>' . $h($d['date']) . '</span>' : '' ?></div>
+                                <a class="sr-title" href="<?= $h($d['hub']) ?>"><?= ps_mark($d['name'], ps_tokens($q)) ?></a>
+                                <?php if ($d['desc'] !== ''): ?><div class="sr-snip"><?= ps_mark(mb_strimwidth($d['desc'], 0, 220, '…'), ps_tokens($q)) ?></div><?php endif; ?>
+                                <div class="sr-tags"><a class="sr-tag text-decoration-none" href="<?= $h($d['hub']) ?>"><i class="bi bi-search"></i> Show in Resource Hub</a><?php if ($d['file'] !== ''): ?> <a class="sr-tag text-decoration-none" href="<?= $h($d['file']) ?>" target="_blank" rel="noopener"><i class="bi bi-box-arrow-up-right"></i> Open the file</a><?php endif; ?></div>
                             </div>
                         <?php endforeach; ?>
                     </div>

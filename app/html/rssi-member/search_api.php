@@ -20,4 +20,6 @@ $records = [];
 foreach (ps_records($con, $q, 3) as $g) {
     foreach ($g['rows'] as [$id, $name, $sub, $st, $url]) $records[] = ['kind' => rtrim($g['label'], 's'), 'icon' => $g['icon'], 'id' => $id, 'name' => $name, 'sub' => $sub, 'url' => $url];
 }
-echo json_encode(['ok' => true, 'pages' => $pages, 'records' => array_slice($records, 0, 5)]);
+// Resource Hub documents come first among the records: they are what people usually mean by a long title
+$docs = array_map(fn($d) => ['kind' => 'Document', 'icon' => 'bi-file-earmark-text', 'id' => $d['cat'], 'name' => $d['name'], 'sub' => $d['desc'], 'url' => $d['hub']], ps_documents($con, $q, 3));
+echo json_encode(['ok' => true, 'pages' => $pages, 'records' => array_slice(array_merge($docs, $records), 0, 5)]);

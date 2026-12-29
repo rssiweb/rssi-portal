@@ -19,7 +19,8 @@ if (!function_exists('ps_search')) {
 
     function ps_norm(string $s): string
     {
-        return trim(preg_replace('/\s+/', ' ', mb_strtolower(preg_replace('/[^\p{L}\p{N}]+/u', ' ', $s))));
+        // \p{M}: vowel signs of Hindi and other Indian scripts (शिक्षा, स्वीकृति) are part of the word
+        return trim(preg_replace('/\s+/', ' ', mb_strtolower(preg_replace('/[^\p{L}\p{M}\p{N}]+/u', ' ', $s))));
     }
 
     /** Query words worth matching (stop words left out unless that is all there is). */
@@ -188,17 +189,22 @@ if (!function_exists('ps_search')) {
         $res = [];
         foreach (ps_index() as $p => $e) {
             $nt = ps_norm($e['title']); $ns = ps_norm($e['section']);
-            $score = 0.0; $hit = 0; $where = [];
+            $score = 0.0; $hit = 0; $where = []; $sure = 0;
             foreach ($toks as $t) {
+                $raw = max(ps_match($t, $nt), ps_match($t, $ns));
                 $best = max(ps_match($t, $nt) * 10, ps_match($t, $ns) * 4);
                 foreach ($e['fields'] as $k => [$txt, $w, $lab]) {
                     if ($txt === '') continue;
-                    $m = ps_match($t, ps_norm($txt)) * $w;
-                    if ($m > 0) { $where[$k] = true; $best = max($best, $m); }
+                    $mm = ps_match($t, ps_norm($txt));
+                    $m = $mm * $w;
+                    if ($m > 0) { $where[$k] = true; $best = max($best, $m); $raw = max($raw, $mm); }
                 }
                 if ($best > 0) { $hit++; $score += $best; }
+                if ($raw >= 0.8) $sure++;                                   // the word itself, not a near spelling
             }
             if (!$hit) continue;
+            if ($hit < count($toks) && !$sure) continue;                    // only look-alike words ("NIOS" ~ "iOS"): not a result
+            if (count($toks) >= 3 && $hit < ceil(count($toks) * 0.6)) continue;   // a long search: most of its words must be there
             if ($hit < count($toks)) $score *= 0.35 * $hit / count($toks);   // every word found ranks far higher
             if ($phrase !== '' && mb_strlen($phrase) >= 3) {
                 if (strpos($nt, $phrase) !== false) $score += 15;
@@ -268,6 +274,38 @@ if (!function_exists('ps_search')) {
      * Students, associates and applicants matching the query (name, ID, phone, email), for people who can open the
      * pages that list them. Each group: ['label', 'open' => page, 'rows' => [[id, name, sub, status, url]]].
      */
+    /**
+     * Resource Hub documents (table policy) whose name, description or category matches – for those who can open
+     * resourcehub.php. Archived ones are left out. Rows: id, name, description, category, issued on, file link, Resource Hub link.
+     */
+    function ps_documents($con, string $q, int $limit = 8): array
+    {
+        if (mb_strlen(trim($q)) < 2 || !class_exists('MenuConfig') || !MenuConfig::canAccessPage('resourcehub.php')) return [];
+        $toks = ps_tokens($q);
+        if (!$toks) return [];
+        $r = @pg_query($con, "SELECT policyid, policyname, COALESCE(remarks, '') AS remarks, COALESCE(policytype, '') AS policytype, policydoc, issuedon
+                              FROM policy WHERE COALESCE(is_inactive::text, 'false') NOT IN ('true', 't', '1')");
+        $phrase = ps_norm($q);
+        $hits = [];
+        foreach (($r ? pg_fetch_all($r) : []) ?: [] as $d) {
+            $nn = ps_norm($d['policyname']); $nr = ps_norm($d['remarks']); $nc = ps_norm($d['policytype']);
+            $score = 0.0; $hit = 0;
+            foreach ($toks as $t) {
+                $best = max(ps_match($t, $nn) * 10, ps_match($t, $nr) * 7, ps_match($t, $nc) * 3);
+                if ($best > 0) { $hit++; $score += $best; }
+            }
+            if (!$hit || $hit < ceil(count($toks) * (count($toks) >= 3 ? 0.6 : 1))) continue;
+            if ($phrase !== '' && (strpos($nn, $phrase) !== false || strpos($nr, $phrase) !== false)) $score += 20;
+            $hits[] = [$score, $d];
+        }
+        usort($hits, fn($a, $b) => $b[0] <=> $a[0]);
+        return array_map(fn($x) => [
+            'id' => (string)$x[1]['policyid'], 'name' => (string)$x[1]['policyname'], 'desc' => (string)$x[1]['remarks'],
+            'cat' => (string)$x[1]['policytype'], 'date' => $x[1]['issuedon'] ? date('j M Y', strtotime($x[1]['issuedon'])) : '',
+            'file' => (string)$x[1]['policydoc'], 'hub' => 'resourcehub.php?search=' . rawurlencode((string)$x[1]['policyname']),
+        ], array_slice($hits, 0, $limit));
+    }
+
     function ps_records($con, string $q, int $limit = 8): array
     {
         $q = trim($q);

@@ -211,6 +211,7 @@ $preview = function (?string $url) {   // a Drive link that shows inside the pag
         .rh-viewer .modal-body { padding: 0; height: 78vh; background: #f1f3f4; }
         .rh-viewer iframe { width: 100%; height: 100%; border: 0; }
         .rh-viewer .spin { position: absolute; inset: 0; display: grid; place-items: center; color: var(--sub); pointer-events: none; }
+        .rh-viewer .spin[hidden] { display: none; }
         .rh-toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); background: #1f2937; color: #fff; border-radius: 12px; padding: 10px 18px; font-size: 14px; z-index: 2000; box-shadow: 0 8px 24px rgba(0, 0, 0, .2); max-width: calc(100% - 32px); }
         @media (max-width: 576px) {
             .rh-top { padding: 14px; }
@@ -340,7 +341,7 @@ $preview = function (?string $url) {   // a Drive link that shows inside the pag
                     <button type="button" class="btn-close m-0" data-bs-dismiss="modal" aria-label="Close"></button>
                 </div>
                 <div class="modal-body position-relative">
-                    <div class="spin"><div><div class="spinner-border spinner-border-sm me-2"></div>Loading…</div></div>
+                    <div class="spin" id="rhSpin" hidden><div><div class="spinner-border spinner-border-sm me-2"></div>Loading…</div></div>
                     <iframe id="rhFrame" title="Document" allow="autoplay"></iframe>
                 </div>
             </div>
@@ -470,12 +471,16 @@ $preview = function (?string $url) {   // a Drive link that shows inside the pag
 
             // ---- each card
             const viewer = new bootstrap.Modal('#rhViewer');
-            $('#rhViewer').addEventListener('hidden.bs.modal', () => { $('#rhFrame').src = 'about:blank'; });
+            $('#rhViewer').addEventListener('hidden.bs.modal', () => { $('#rhFrame').src = 'about:blank'; $('#rhSpin').hidden = true; });
+            // "Loading…" only until the document has loaded (or after 20 seconds, so it never stays on)
+            let spinT = null;
+            $('#rhFrame').addEventListener('load', () => { if ($('#rhFrame').src !== 'about:blank') { $('#rhSpin').hidden = true; clearTimeout(spinT); } });
             grid.addEventListener('click', async (e) => {
                 const c = e.target.closest('.rh-doc'); if (!c) return;
                 if (e.target.closest('.rh-more')) { const a = $('.rh-about', c), b = e.target.closest('.rh-more'); a.classList.toggle('open'); b.textContent = a.classList.contains('open') ? 'Show less' : 'Read more'; return; }
                 if (e.target.closest('[data-view-doc]')) {
                     $('#rhViewerTitle').textContent = c.dataset.name; $('#rhViewerOpen').href = c.dataset.link;
+                    $('#rhSpin').hidden = false; clearTimeout(spinT); spinT = setTimeout(() => { $('#rhSpin').hidden = true; }, 20000);
                     $('#rhFrame').src = c.dataset.preview; viewer.show(); return;
                 }
                 if (e.target.closest('[data-copy]')) {
