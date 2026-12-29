@@ -940,6 +940,15 @@ class MenuConfig
                 ]
             ],
 
+            // Finance overview (util/finance_overview.php) – Admin, or roles given it in the Access Panel
+            'finance_overview' => [
+                'section' => 'Work',
+                'sidebar_id' => 'work',
+                'pages' => [
+                    'finance_overview.php' => ['title' => 'Finance Overview', 'show_in_menu' => true]
+                ]
+            ],
+
             'pmsLink' => [
                 'section' => 'Work',
                 'sidebar_id' => 'work',

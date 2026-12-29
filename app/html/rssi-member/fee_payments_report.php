@@ -1,6 +1,7 @@
 <?php
 require_once __DIR__ . "/../../bootstrap.php";
 include("../../util/login_util.php");
+require_once __DIR__ . "/../../util/ui_util.php";
 
 if (!isLoggedIn("aid")) {
     $_SESSION["login_redirect"] = $_SERVER["PHP_SELF"];
@@ -8,906 +9,355 @@ if (!isLoggedIn("aid")) {
     header("Location: index.php");
     exit;
 }
-
 validation();
+date_default_timezone_set('Asia/Kolkata');
 
-// Initialize filter variables
-$from_month = isset($_GET['from_month']) ? $_GET['from_month'] : '';
-$to_month = isset($_GET['to_month']) ? $_GET['to_month'] : '';
-$student_id = isset($_GET['student_id']) ? $_GET['student_id'] : '';
-$category_ids = isset($_GET['category_ids']) ? $_GET['category_ids'] : [];
+/*
+ * Fee payments report: fee payments recorded FOR a range of months (the month and year a payment was made for –
+ * fee_payments.month / academic_year – not the day it was collected), with filters for student and fee category.
+ * Same rule as before: a payment counts when its (year, month) is inside From – To; years in between count whole.
+ * Totals, month-wise and category-wise figures all come from the same rows, so they always add up.
+ * ?export=csv downloads the list.
+ */
+$h = fn($v) => htmlspecialchars((string)($v ?? ''), ENT_QUOTES, 'UTF-8');
+$inr = function ($n, int $dec = 2): string {   // ₹12,34,567.00
+    $neg = $n < 0; $n = abs((float)$n);
+    [$int, $frac] = array_pad(explode('.', number_format($n, $dec, '.', '')), 2, '');
+    if (strlen($int) > 3) $int = preg_replace('/\B(?=(\d{2})+(?!\d))/', ',', substr($int, 0, -3)) . ',' . substr($int, -3);
+    return ($neg ? '−' : '') . '₹' . $int . ($frac !== '' ? '.' . $frac : '');
+};
+$MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 
-// Check if months are selected
-$months_selected = !empty($from_month) && !empty($to_month);
+$isYm = fn($v) => is_string($v) && preg_match('/^\d{4}-(0[1-9]|1[0-2])$/', $v);
+$from_month = $isYm($_GET['from_month'] ?? '') ? $_GET['from_month'] : '';
+$to_month = $isYm($_GET['to_month'] ?? '') ? $_GET['to_month'] : '';
+if ($from_month && $to_month && $from_month > $to_month) [$from_month, $to_month] = [$to_month, $from_month];
+$student_id = trim((string)($_GET['student_id'] ?? ''));
+$category_ids = array_values(array_filter(array_map('intval', (array)($_GET['category_ids'] ?? []))));
+$months_selected = $from_month !== '' && $to_month !== '';
 
-// Initialize variables
-$has_data = false;
-$total_amount = 0;
-$total_records = 0;
-$result = null;
-$month_wise_result = null;
-$category_wise_result = null;
-$month_wise_totals = [];
-$category_wise_totals = [];
-$chart_labels = [];
-$chart_data = [];
-$pie_labels = [];
-$pie_data = [];
-$pie_colors = [];
+$categories = pg_fetch_all(pg_query($con, "SELECT id, category_name FROM fee_categories ORDER BY category_name")) ?: [];
+$catName = array_column($categories, 'category_name', 'id');
 
-// Build the query only if months are selected
+$rows = [];
+$failed = false;
 if ($months_selected) {
-    $query = "
-        SELECT 
-            fp.id,
-            fp.student_id,
-            s.studentname,
-            fp.academic_year,
-            fp.month,
-            fp.amount,
-            fp.payment_type,
-            fp.transaction_id,
-            fp.collected_by,
-            m.fullname as collector_name,
-            fp.collection_date,
-            fp.notes,
-            fc.category_name
+    [$fy, $fm] = array_map('intval', explode('-', $from_month));
+    [$ty, $tm] = array_map('intval', explode('-', $to_month));
+    $mon = "CASE fp.month WHEN 'January' THEN 1 WHEN 'February' THEN 2 WHEN 'March' THEN 3 WHEN 'April' THEN 4 WHEN 'May' THEN 5 WHEN 'June' THEN 6
+                          WHEN 'July' THEN 7 WHEN 'August' THEN 8 WHEN 'September' THEN 9 WHEN 'October' THEN 10 WHEN 'November' THEN 11 WHEN 'December' THEN 12 END";
+    $yr = "CASE WHEN TRIM(fp.academic_year::text) ~ '^[0-9]{4}$' THEN TRIM(fp.academic_year::text)::int END";
+    // same range rule as the old report: inside one year by month; across years, the first and last year by month and the years between whole
+    if ($fy === $ty) { $p = [$fy, $fm, $tm]; $where = "($yr = \$1::int AND $mon BETWEEN \$2::int AND \$3::int)"; }
+    else { $p = [$fy, $fm, $ty, $tm]; $where = "(($yr = \$1::int AND $mon >= \$2::int) OR ($yr > \$1::int AND $yr < \$3::int) OR ($yr = \$3::int AND $mon <= \$4::int))"; }
+    if ($student_id !== '') { $p[] = $student_id; $where .= ' AND fp.student_id = $' . count($p); }
+    if ($category_ids) { $p[] = '{' . implode(',', $category_ids) . '}'; $where .= ' AND fc.id = ANY($' . count($p) . '::int[])'; }
+    $r = @pg_query_params($con, "SELECT fp.id, fp.student_id, s.studentname, s.class, fp.academic_year, fp.month, $mon AS mo, fp.amount, fp.payment_type,
+                                        fp.transaction_id, fp.collected_by, m.fullname AS collector_name, fp.collection_date, fp.notes, fc.category_name
         FROM fee_payments fp
         LEFT JOIN rssimyprofile_student s ON fp.student_id = s.student_id
         LEFT JOIN rssimyaccount_members m ON fp.collected_by = m.associatenumber
         LEFT JOIN fee_categories fc ON fp.category_id = fc.id
-        WHERE 1=1
-    ";
-
-    $params = [];
-    $param_count = 0;
-
-    // Add date range filter
-    if ($months_selected) {
-        // Convert YYYY-MM to academic year and month for filtering
-        list($from_year, $from_month_num) = explode('-', $from_month);
-        list($to_year, $to_month_num) = explode('-', $to_month);
-
-        $from_month_name = date('F', mktime(0, 0, 0, $from_month_num, 1));
-        $to_month_name = date('F', mktime(0, 0, 0, $to_month_num, 1));
-
-        $from_academic_year = $from_year;
-        $to_academic_year = $to_year;
-
-        $month_order = [
-            'January' => 1,
-            'February' => 2,
-            'March' => 3,
-            'April' => 4,
-            'May' => 5,
-            'June' => 6,
-            'July' => 7,
-            'August' => 8,
-            'September' => 9,
-            'October' => 10,
-            'November' => 11,
-            'December' => 12
-        ];
-
-        $query .= " AND (";
-
-        if ($to_academic_year - $from_academic_year > 1) {
-            $query .= " (fp.academic_year::integer > $from_academic_year AND fp.academic_year::integer < $to_academic_year) OR";
-        }
-
-        if ($from_academic_year == $to_academic_year) {
-            $query .= " (fp.academic_year::integer = $from_academic_year AND 
-                CASE fp.month 
-                    WHEN 'January' THEN 1 WHEN 'February' THEN 2 WHEN 'March' THEN 3 
-                    WHEN 'April' THEN 4 WHEN 'May' THEN 5 WHEN 'June' THEN 6 
-                    WHEN 'July' THEN 7 WHEN 'August' THEN 8 WHEN 'September' THEN 9 
-                    WHEN 'October' THEN 10 WHEN 'November' THEN 11 WHEN 'December' THEN 12 
-                END BETWEEN {$month_order[$from_month_name]} AND {$month_order[$to_month_name]})";
-        } else {
-            $query .= " (fp.academic_year::integer = $from_academic_year AND 
-                CASE fp.month 
-                    WHEN 'January' THEN 1 WHEN 'February' THEN 2 WHEN 'March' THEN 3 
-                    WHEN 'April' THEN 4 WHEN 'May' THEN 5 WHEN 'June' THEN 6 
-                    WHEN 'July' THEN 7 WHEN 'August' THEN 8 WHEN 'September' THEN 9 
-                    WHEN 'October' THEN 10 WHEN 'November' THEN 11 WHEN 'December' THEN 12 
-                END >= {$month_order[$from_month_name]}) OR";
-
-            if ($to_academic_year - $from_academic_year > 1) {
-                $query .= " (fp.academic_year::integer > $from_academic_year AND fp.academic_year::integer < $to_academic_year) OR";
-            }
-
-            $query .= " (fp.academic_year::integer = $to_academic_year AND 
-                CASE fp.month 
-                    WHEN 'January' THEN 1 WHEN 'February' THEN 2 WHEN 'March' THEN 3 
-                    WHEN 'April' THEN 4 WHEN 'May' THEN 5 WHEN 'June' THEN 6 
-                    WHEN 'July' THEN 7 WHEN 'August' THEN 8 WHEN 'September' THEN 9 
-                    WHEN 'October' THEN 10 WHEN 'November' THEN 11 WHEN 'December' THEN 12 
-                END <= {$month_order[$to_month_name]})";
-        }
-
-        $query .= ")";
-    }
-
-    // Add other filters
-    if (!empty($student_id)) {
-        $param_count++;
-        $query .= " AND fp.student_id = $$param_count";
-        $params[] = $student_id;
-    }
-
-    if (!empty($category_ids) && is_array($category_ids)) {
-        $category_placeholders = [];
-        foreach ($category_ids as $category_id) {
-            $param_count++;
-            $category_placeholders[] = "$$param_count";
-            $params[] = $category_id;
-        }
-        if (!empty($category_placeholders)) {
-            $query .= " AND fc.id IN (" . implode(',', $category_placeholders) . ")";
-        }
-    }
-
-    // Add ordering
-    $query .= " ORDER BY fp.academic_year DESC, 
-        CASE fp.month 
-            WHEN 'April' THEN 1 WHEN 'May' THEN 2 WHEN 'June' THEN 3 
-            WHEN 'July' THEN 4 WHEN 'August' THEN 5 WHEN 'September' THEN 6 
-            WHEN 'October' THEN 7 WHEN 'November' THEN 8 WHEN 'December' THEN 9 
-            WHEN 'January' THEN 10 WHEN 'February' THEN 11 WHEN 'March' THEN 12 
-        END DESC, 
-        fp.collection_date DESC";
-
-    // Execute query
-    $result = pg_query_params($con, $query, $params);
-
-    // Check if we have data
-    if ($result && pg_num_rows($result) > 0) {
-        $has_data = true;
-        $total_records = pg_num_rows($result);
-
-        // Calculate total amount
-        while ($row = pg_fetch_assoc($result)) {
-            $total_amount += floatval($row['amount']);
-        }
-        pg_result_seek($result, 0); // Reset pointer to beginning
-
-        // Analytics queries
-        if ($months_selected) {
-            // Month-wise totals query
-            $month_wise_query = "
-                SELECT 
-                    fp.academic_year,
-                    fp.month,
-                    SUM(fp.amount) as month_total,
-                    COUNT(*) as payment_count
-                FROM fee_payments fp
-                LEFT JOIN fee_categories fc ON fp.category_id = fc.id
-                WHERE 1=1
-            ";
-
-            // Add the same date range conditions
-            $month_wise_query .= " AND (";
-            if ($to_academic_year - $from_academic_year > 1) {
-                $month_wise_query .= " (fp.academic_year::integer > $from_academic_year AND fp.academic_year::integer < $to_academic_year) OR";
-            }
-
-            if ($from_academic_year == $to_academic_year) {
-                $month_wise_query .= " (fp.academic_year::integer = $from_academic_year AND 
-                    CASE fp.month 
-                        WHEN 'January' THEN 1 WHEN 'February' THEN 2 WHEN 'March' THEN 3 
-                        WHEN 'April' THEN 4 WHEN 'May' THEN 5 WHEN 'June' THEN 6 
-                        WHEN 'July' THEN 7 WHEN 'August' THEN 8 WHEN 'September' THEN 9 
-                        WHEN 'October' THEN 10 WHEN 'November' THEN 11 WHEN 'December' THEN 12 
-                    END BETWEEN {$month_order[$from_month_name]} AND {$month_order[$to_month_name]})";
-            } else {
-                $month_wise_query .= " (fp.academic_year::integer = $from_academic_year AND 
-                    CASE fp.month 
-                        WHEN 'January' THEN 1 WHEN 'February' THEN 2 WHEN 'March' THEN 3 
-                        WHEN 'April' THEN 4 WHEN 'May' THEN 5 WHEN 'June' THEN 6 
-                        WHEN 'July' THEN 7 WHEN 'August' THEN 8 WHEN 'September' THEN 9 
-                        WHEN 'October' THEN 10 WHEN 'November' THEN 11 WHEN 'December' THEN 12 
-                    END >= {$month_order[$from_month_name]}) OR";
-
-                if ($to_academic_year - $from_academic_year > 1) {
-                    $month_wise_query .= " (fp.academic_year::integer > $from_academic_year AND fp.academic_year::integer < $to_academic_year) OR";
-                }
-
-                $month_wise_query .= " (fp.academic_year::integer = $to_academic_year AND 
-                    CASE fp.month 
-                        WHEN 'January' THEN 1 WHEN 'February' THEN 2 WHEN 'March' THEN 3 
-                        WHEN 'April' THEN 4 WHEN 'May' THEN 5 WHEN 'June' THEN 6 
-                        WHEN 'July' THEN 7 WHEN 'August' THEN 8 WHEN 'September' THEN 9 
-                        WHEN 'October' THEN 10 WHEN 'November' THEN 11 WHEN 'December' THEN 12 
-                    END <= {$month_order[$to_month_name]})";
-            }
-            $month_wise_query .= ")";
-
-            // Add other filters
-            if (!empty($student_id)) {
-                $month_wise_query .= " AND fp.student_id = '$student_id'";
-            }
-            if (!empty($category_ids) && is_array($category_ids)) {
-                $category_ids_str = implode("','", $category_ids);
-                $month_wise_query .= " AND fc.id IN ('$category_ids_str')";
-            }
-
-            $month_wise_query .= " GROUP BY fp.academic_year, fp.month
-                                  ORDER BY fp.academic_year DESC, 
-                                  CASE fp.month 
-                                      WHEN 'April' THEN 1 WHEN 'May' THEN 2 WHEN 'June' THEN 3 
-                                      WHEN 'July' THEN 4 WHEN 'August' THEN 5 WHEN 'September' THEN 6 
-                                      WHEN 'October' THEN 7 WHEN 'November' THEN 8 WHEN 'December' THEN 9 
-                                      WHEN 'January' THEN 10 WHEN 'February' THEN 11 WHEN 'March' THEN 12 
-                                  END DESC";
-
-            $month_wise_result = pg_query($con, $month_wise_query);
-
-            if ($month_wise_result && pg_num_rows($month_wise_result) > 0) {
-                while ($row = pg_fetch_assoc($month_wise_result)) {
-                    $month_wise_totals[] = $row;
-                    $chart_labels[] = $row['month'] . ' ' . $row['academic_year'];
-                    $chart_data[] = floatval($row['month_total']);
-                }
-            }
-
-            // Category-wise totals query
-            $category_wise_query = "
-                SELECT 
-                    fc.category_name,
-                    SUM(fp.amount) as category_total,
-                    COUNT(*) as payment_count
-                FROM fee_payments fp
-                LEFT JOIN fee_categories fc ON fp.category_id = fc.id
-                WHERE 1=1
-            ";
-
-            // Add the same date range conditions
-            $category_wise_query .= " AND (";
-            if ($to_academic_year - $from_academic_year > 1) {
-                $category_wise_query .= " (fp.academic_year::integer > $from_academic_year AND fp.academic_year::integer < $to_academic_year) OR";
-            }
-
-            if ($from_academic_year == $to_academic_year) {
-                $category_wise_query .= " (fp.academic_year::integer = $from_academic_year AND 
-                    CASE fp.month 
-                        WHEN 'January' THEN 1 WHEN 'February' THEN 2 WHEN 'March' THEN 3 
-                        WHEN 'April' THEN 4 WHEN 'May' THEN 5 WHEN 'June' THEN 6 
-                        WHEN 'July' THEN 7 WHEN 'August' THEN 8 WHEN 'September' THEN 9 
-                        WHEN 'October' THEN 10 WHEN 'November' THEN 11 WHEN 'December' THEN 12 
-                    END BETWEEN {$month_order[$from_month_name]} AND {$month_order[$to_month_name]})";
-            } else {
-                $category_wise_query .= " (fp.academic_year::integer = $from_academic_year AND 
-                    CASE fp.month 
-                        WHEN 'January' THEN 1 WHEN 'February' THEN 2 WHEN 'March' THEN 3 
-                        WHEN 'April' THEN 4 WHEN 'May' THEN 5 WHEN 'June' THEN 6 
-                        WHEN 'July' THEN 7 WHEN 'August' THEN 8 WHEN 'September' THEN 9 
-                        WHEN 'October' THEN 10 WHEN 'November' THEN 11 WHEN 'December' THEN 12 
-                    END >= {$month_order[$from_month_name]}) OR";
-
-                if ($to_academic_year - $from_academic_year > 1) {
-                    $category_wise_query .= " (fp.academic_year::integer > $from_academic_year AND fp.academic_year::integer < $to_academic_year) OR";
-                }
-
-                $category_wise_query .= " (fp.academic_year::integer = $to_academic_year AND 
-                    CASE fp.month 
-                        WHEN 'January' THEN 1 WHEN 'February' THEN 2 WHEN 'March' THEN 3 
-                        WHEN 'April' THEN 4 WHEN 'May' THEN 5 WHEN 'June' THEN 6 
-                        WHEN 'July' THEN 7 WHEN 'August' THEN 8 WHEN 'September' THEN 9 
-                        WHEN 'October' THEN 10 WHEN 'November' THEN 11 WHEN 'December' THEN 12 
-                    END <= {$month_order[$to_month_name]})";
-            }
-            $category_wise_query .= ")";
-
-            // Add other filters
-            if (!empty($student_id)) {
-                $category_wise_query .= " AND fp.student_id = '$student_id'";
-            }
-            if (!empty($category_ids) && is_array($category_ids)) {
-                $category_ids_str = implode("','", $category_ids);
-                $category_wise_query .= " AND fc.id IN ('$category_ids_str')";
-            }
-
-            $category_wise_query .= " GROUP BY fc.category_name
-                                     ORDER BY category_total DESC";
-
-            $category_wise_result = pg_query($con, $category_wise_query);
-
-            if ($category_wise_result && pg_num_rows($category_wise_result) > 0) {
-                $color_palette = ['#4e73df', '#1cc88a', '#36b9cc', '#f6c23e', '#e74a3b', '#858796', '#5a5c69', '#6f42c1', '#e83e8c', '#fd7e14'];
-                $color_index = 0;
-
-                while ($row = pg_fetch_assoc($category_wise_result)) {
-                    $category_wise_totals[] = $row;
-                    $pie_labels[] = $row['category_name'];
-                    $pie_data[] = floatval($row['category_total']);
-                    $pie_colors[] = $color_palette[$color_index % count($color_palette)];
-                    $color_index++;
-                }
-            }
-        }
-    }
+        WHERE $where
+        ORDER BY fp.id DESC", $p);
+    if ($r) $rows = pg_fetch_all($r) ?: [];
+    else { $failed = true; error_log('[fee_payments_report] ' . pg_last_error($con)); }
 }
-?>
 
-<!DOCTYPE html>
+// figures – all from the same rows
+$total_amount = 0.0; $students = []; $byMonth = []; $byCat = []; $byType = [];
+foreach ($rows as $x) {
+    $a = (float)$x['amount'];
+    $total_amount += $a;
+    $students[$x['student_id']] = true;
+    $mk = $x['academic_year'] . '|' . $x['month'];
+    $byMonth[$mk] = $byMonth[$mk] ?? ['year' => $x['academic_year'], 'month' => $x['month'], 'mo' => (int)$x['mo'], 'amount' => 0.0, 'n' => 0];
+    $byMonth[$mk]['amount'] += $a; $byMonth[$mk]['n']++;
+    $ck = $x['category_name'] ?? '';
+    $byCat[$ck] = $byCat[$ck] ?? ['name' => $ck !== '' ? $ck : 'No category', 'amount' => 0.0, 'n' => 0];
+    $byCat[$ck]['amount'] += $a; $byCat[$ck]['n']++;
+    $tk = ucfirst(strtolower(trim((string)$x['payment_type']))) ?: 'Not given';
+    $byType[$tk] = $byType[$tk] ?? ['amount' => 0.0, 'n' => 0];
+    $byType[$tk]['amount'] += $a; $byType[$tk]['n']++;
+}
+$total_records = count($rows);
+uasort($byMonth, fn($a, $b) => [(int)$a['year'], $a['mo']] <=> [(int)$b['year'], $b['mo']]);   // oldest first
+uasort($byCat, fn($a, $b) => $b['amount'] <=> $a['amount']);
+uasort($byType, fn($a, $b) => $b['amount'] <=> $a['amount']);
+
+// CSV download of the same list
+if (($_GET['export'] ?? '') === 'csv' && $months_selected && !$failed) {
+    header('Content-Type: text/csv; charset=utf-8');
+    header('Content-Disposition: attachment; filename="fee_payments_' . $from_month . '_to_' . $to_month . '.csv"');
+    $o = fopen('php://output', 'w');
+    fwrite($o, "\xEF\xBB\xBF");
+    $cell = fn($v) => (is_string($v) && $v !== '' && strpos('=+-@', $v[0]) !== false && !is_numeric($v)) ? "'" . $v : $v;
+    fputcsv($o, ['ID', 'Student ID', 'Student name', 'Class', 'Year', 'Month', 'Category', 'Amount', 'Payment type', 'Transaction ID', 'Collected by', 'Collection date', 'Notes']);
+    foreach ($rows as $x) fputcsv($o, array_map($cell, [$x['id'], $x['student_id'], $x['studentname'], $x['class'], $x['academic_year'], $x['month'], $x['category_name'],
+        number_format((float)$x['amount'], 2, '.', ''), $x['payment_type'], $x['transaction_id'], $x['collector_name'] ?: $x['collected_by'],
+        $x['collection_date'] ? date('d-m-Y', strtotime($x['collection_date'])) : '', $x['notes']]));
+    fputcsv($o, ['', '', '', '', '', '', 'Total', number_format($total_amount, 2, '.', '')]);
+    fclose($o);
+    exit;
+}
+
+$qs = fn(array $extra = []) => http_build_query(array_filter(['from_month' => $from_month, 'to_month' => $to_month, 'student_id' => $student_id, 'category_ids' => $category_ids]) + $extra);
+// quick ranges
+$now = new DateTime('first day of this month');
+$ayStart = (int)$now->format('n') >= 4 ? $now->format('Y') . '-04' : ((int)$now->format('Y') - 1) . '-04';
+$quick = [
+    'This month' => [$now->format('Y-m'), $now->format('Y-m')],
+    'Last month' => [(clone $now)->modify('-1 month')->format('Y-m'), (clone $now)->modify('-1 month')->format('Y-m')],
+    'Last 3 months' => [(clone $now)->modify('-2 month')->format('Y-m'), $now->format('Y-m')],
+    'This academic year' => [$ayStart, date('Y-m', strtotime($ayStart . '-01 +11 month'))],
+];
+$studentLabel = '';
+if ($student_id !== '') {
+    $sr = pg_query_params($con, "SELECT studentname FROM rssimyprofile_student WHERE student_id = $1", [$student_id]);
+    $studentLabel = $student_id . (($sr && ($n = pg_fetch_result($sr, 0, 0))) ? ' – ' . $n : '');
+}
+$rangeLabel = $months_selected ? date('F Y', strtotime($from_month . '-01')) . ($from_month !== $to_month ? ' – ' . date('F Y', strtotime($to_month . '-01')) : '') : '';
+?>
+<!doctype html>
 <html lang="en">
 
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
     <?php include 'includes/meta.php' ?>
-    
-    <!-- Favicons -->
     <link href="../img/favicon.ico" rel="icon">
-    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.2.3/dist/css/bootstrap.min.css" rel="stylesheet" integrity="sha384-rbsA2VBKQhggwzxH7pPCaAqO46MgnOM80zW1RWuH61DGLwZJEdK2Kadq2F9CUG65" crossorigin="anonymous">
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css">
-    <!-- Template Main CSS File -->
     <link href="../assets_new/css/style.css?v=1.1.0" rel="stylesheet">
-
-    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css">
-    <link rel="stylesheet" type="text/css" href="https://cdn.datatables.net/1.13.4/css/dataTables.bootstrap5.min.css">
-    <link href="https://cdn.jsdelivr.net/npm/select2@4.0.13/dist/css/select2.min.css" rel="stylesheet" />
-    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <link href="../assets_new/css/rssi-modern.css?v=1.0.0" rel="stylesheet">
+    <link href="https://cdn.jsdelivr.net/npm/select2@4.0.13/dist/css/select2.min.css" rel="stylesheet">
+    <link href="https://cdn.jsdelivr.net/npm/select2-bootstrap-5-theme@1.3.0/dist/select2-bootstrap-5-theme.min.css" rel="stylesheet">
+    <link rel="stylesheet" href="https://cdn.datatables.net/2.1.4/css/dataTables.bootstrap5.css">
+    <?= ui_css() ?>
     <style>
-        .card {
-            box-shadow: 0 0.15rem 1.75rem 0 rgba(58, 59, 69, 0.15);
-            border: 1px solid #e3e6f0;
-        }
-
-        .table th {
-            background-color: #4e73df;
-            color: white;
-        }
-
-        .total-row {
-            background-color: #f8f9fc;
-            font-weight: bold;
-        }
-
-        .filter-section {
-            background-color: #f8f9fc;
-            border-radius: 0.35rem;
-            padding: 1rem;
-            margin-bottom: 1rem;
-        }
-
-        .summary-card {
-            transition: transform 0.2s;
-        }
-
-        .summary-card:hover {
-            transform: translateY(-5px);
-        }
-
-        .alert-warning {
-            border-left: 4px solid #ffc107;
-        }
-
-        .analytics-section {
-            margin-bottom: 2rem;
-        }
-
-        .chart-container {
-            position: relative;
-            height: 300px;
-            width: 100%;
-        }
-
-        .analytics-card {
-            height: 100%;
-        }
-
-        .no-data-message {
-            padding: 3rem 1rem;
-            text-align: center;
-            color: #6c757d;
-        }
-
-        .no-data-message i {
-            font-size: 3rem;
-            margin-bottom: 1rem;
-            opacity: 0.5;
-        }
+        .fr-bar { padding: 14px 16px; display: grid; grid-template-columns: minmax(330px, 1.5fr) minmax(0, 1fr) minmax(0, 1.2fr) auto; gap: 12px; align-items: end; }
+        .fr-bar > div { min-width: 0; }
+        .fr-range input { flex: 1 1 0; min-width: 0; }
+        @media (max-width: 1199px) { .fr-bar { grid-template-columns: 1fr 1fr; } }
+        @media (max-width: 575px) { .fr-bar { grid-template-columns: 1fr; } }
+        .fr-range { display: flex; gap: 6px; align-items: center; }
+        .fr-range span { color: var(--rm-sub); font-size: .84rem; }
+        .fr-quick { padding: 0 16px 12px; display: flex; gap: 6px; flex-wrap: wrap; }
+        .fr-quick a { font-size: .8rem; padding: 4px 10px; border-radius: 999px; background: #eef1f5; color: #374151; text-decoration: none; }
+        .fr-quick a:hover, .fr-quick a.on { background: var(--rm-brand-soft); color: var(--rm-brand); }
+        .fr-head { display: flex; align-items: center; gap: 10px; padding: 14px 16px 6px; flex-wrap: wrap; }
+        .fr-head h2 { font-size: 1rem; font-weight: 700; margin: 0; color: #1f2937; }
+        .fr-head .ui-sub { margin-left: auto; }
+        .fr-grid { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); gap: 16px; }
+        @media (max-width: 991px) { .fr-grid { grid-template-columns: 1fr; } }
+        .fr-chart { position: relative; height: 260px; padding: 0 12px 8px; }
+        .fr-scroll { max-height: 320px; overflow: auto; }
+        .fr-bar-cell { display: block; height: 5px; border-radius: 3px; background: #8fd3ae; margin-top: 4px; }
+        .rm-stats.fr4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+        @media (max-width: 767px) { .rm-stats.fr4 { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+        #paymentsTable td .meta { font-size: .76rem; color: var(--rm-sub); }
+        #paymentsTable td.note { max-width: 240px; white-space: normal; font-size: .82rem; color: #475569; }
+        .dt-container .dt-search input, .dt-container .dt-length select { border-radius: 9px; }
+        .fr-list .dt-layout-row { padding: 6px 12px; }
+        .select2-container--bootstrap-5 .select2-selection { border-radius: 8px; min-height: 38px; }
     </style>
 </head>
 
-<body>
+<body class="rm">
     <?php include 'includes/header.php'; ?>
     <?php include 'inactive_session_expire_check.php'; ?>
 
     <main id="main" class="main">
-
         <div class="pagetitle">
             <h1><?php echo getPageTitle(); ?></h1>
             <?php echo generateDynamicBreadcrumb(); ?>
-        </div><!-- End Page Title -->
+        </div>
 
-        <section class="section dashboard">
-            <div class="row">
-
-                <!-- Reports -->
-                <div class="col-12">
-                    <div class="card">
-
-                        <div class="card-body">
-                            <br>
-                            <div class="container-fluid">
-                                <div class="row">
-                                    <div class="col-12">
-                                        <div class="card mt-4">
-                                            <div class="card-body">
-                                                <!-- Summary Cards - Only show if we have data -->
-                                                <?php if ($months_selected && $has_data): ?>
-                                                    <div class="row mt-4 mb-4">
-                                                        <div class="col-md-3">
-                                                            <div class="card summary-card bg-primary text-white">
-                                                                <div class="card-body mt-2">
-                                                                    <div class="d-flex justify-content-between">
-                                                                        <div>
-                                                                            <div class="text-white-50 small">Total Records</div>
-                                                                            <div class="fs-5 fw-bold"><?php echo $total_records; ?></div>
-                                                                        </div>
-                                                                        <div class="col-auto">
-                                                                            <i class="fas fa-list fa-2x text-white-50"></i>
-                                                                        </div>
-                                                                    </div>
-                                                                </div>
-                                                            </div>
-                                                        </div>
-                                                        <div class="col-md-3">
-                                                            <div class="card summary-card bg-success text-white">
-                                                                <div class="card-body mt-2">
-                                                                    <div class="d-flex justify-content-between">
-                                                                        <div>
-                                                                            <div class="text-white-50 small">Total Amount</div>
-                                                                            <div class="fs-5 fw-bold">₹<?php echo number_format($total_amount, 2); ?></div>
-                                                                        </div>
-                                                                        <div class="col-auto">
-                                                                            <i class="fas fa-rupee-sign fa-2x text-white-50"></i>
-                                                                        </div>
-                                                                    </div>
-                                                                </div>
-                                                            </div>
-                                                        </div>
-                                                    </div>
-                                                <?php endif; ?>
-
-                                                <!-- Filter Section -->
-                                                <div class="filter-section">
-                                                    <form method="GET" class="row g-3">
-                                                        <div class="col-md-6">
-                                                            <label class="form-label">Month Range *</label>
-                                                            <div class="input-group">
-                                                                <input type="month" class="form-control" id="from_month" name="from_month"
-                                                                    value="<?php echo htmlspecialchars($from_month); ?>" required>
-                                                                <span class="input-group-text">to</span>
-                                                                <input type="month" class="form-control" id="to_month" name="to_month"
-                                                                    value="<?php echo htmlspecialchars($to_month); ?>" required>
-                                                            </div>
-                                                            <div class="form-text text-danger">Please select both From and To months to view results</div>
-                                                        </div>
-                                                        <div class="col-md-3">
-                                                            <label for="student_id" class="form-label">Student ID</label>
-                                                            <select class="form-select" id="student_id" name="student_id">
-                                                                <?php if (!empty($student_id)): ?>
-                                                                    <option value="<?php echo htmlspecialchars($student_id); ?>" selected>
-                                                                        <?php echo htmlspecialchars($student_id); ?>
-                                                                    </option>
-                                                                <?php endif; ?>
-                                                            </select>
-                                                        </div>
-                                                        <div class="col-md-3">
-                                                            <label for="category_ids" class="form-label">Fee Categories</label>
-                                                            <select class="form-select" id="category_ids" name="category_ids[]" multiple="multiple">
-                                                                <?php foreach ($category_ids as $id): ?>
-                                                                    <option value="<?php echo $id; ?>" selected></option>
-                                                                <?php endforeach; ?>
-                                                            </select>
-                                                        </div>
-                                                        <div class="col-12">
-                                                            <button type="submit" class="btn btn-primary">
-                                                                <i class="fas fa-filter me-1"></i> Apply Filters
-                                                            </button>
-                                                            <a href="fee_payments_report.php" class="btn btn-secondary">
-                                                                <i class="fas fa-redo me-1"></i> Reset
-                                                            </a>
-                                                        </div>
-                                                    </form>
-                                                </div>
-
-                                                <!-- No Data Alert -->
-                                                <?php if ($months_selected && !$has_data): ?>
-                                                    <div class="alert alert-info alert-dismissible fade show mt-4" role="alert">
-                                                        <i class="fas fa-info-circle me-2"></i>
-                                                        <strong>No data found</strong> for the selected criteria. Please try different filters.
-                                                    </div>
-                                                <?php endif; ?>
-
-                                                <!-- Analytics Section - Only show if we have data -->
-                                                <?php if ($months_selected && $has_data): ?>
-                                                    <div class="analytics-section">
-                                                        <div class="row">
-                                                            <!-- Month-wise Collection -->
-                                                            <div class="col-md-6 mb-4">
-                                                                <div class="card analytics-card">
-                                                                    <div class="card-header">
-                                                                        <h5 class="card-title mb-0">
-                                                                            <i class="fas fa-calendar-alt me-2"></i>
-                                                                            Month-wise Collection
-                                                                        </h5>
-                                                                    </div>
-                                                                    <div class="card-body">
-                                                                        <?php if (!empty($month_wise_totals)): ?>
-                                                                            <div class="chart-container">
-                                                                                <canvas id="monthChart"></canvas>
-                                                                            </div>
-                                                                            <div class="table-responsive mt-3">
-                                                                                <table class="table table-sm table-bordered">
-                                                                                    <thead>
-                                                                                        <tr>
-                                                                                            <th>Academic Year</th>
-                                                                                            <th>Month</th>
-                                                                                            <th>Total Amount</th>
-                                                                                            <th>Payments</th>
-                                                                                        </tr>
-                                                                                    </thead>
-                                                                                    <tbody>
-                                                                                        <?php foreach ($month_wise_totals as $month_data): ?>
-                                                                                            <tr>
-                                                                                                <td><?php echo htmlspecialchars($month_data['academic_year']); ?></td>
-                                                                                                <td><?php echo htmlspecialchars($month_data['month']); ?></td>
-                                                                                                <td>₹<?php echo number_format($month_data['month_total'], 2); ?></td>
-                                                                                                <td><?php echo htmlspecialchars($month_data['payment_count']); ?></td>
-                                                                                            </tr>
-                                                                                        <?php endforeach; ?>
-                                                                                    </tbody>
-                                                                                </table>
-                                                                            </div>
-                                                                        <?php else: ?>
-                                                                            <div class="no-data-message">
-                                                                                <i class="fas fa-chart-line"></i><br>
-                                                                                No analytics data available for month-wise collection.
-                                                                            </div>
-                                                                        <?php endif; ?>
-                                                                    </div>
-                                                                </div>
-                                                            </div>
-
-                                                            <!-- Category-wise Collection -->
-                                                            <div class="col-md-6 mb-4">
-                                                                <div class="card analytics-card">
-                                                                    <div class="card-header">
-                                                                        <h5 class="card-title mb-0">
-                                                                            <i class="fas fa-chart-pie me-2"></i>
-                                                                            Category-wise Collection
-                                                                        </h5>
-                                                                    </div>
-                                                                    <div class="card-body">
-                                                                        <?php if (!empty($category_wise_totals)): ?>
-                                                                            <div class="chart-container">
-                                                                                <canvas id="categoryChart"></canvas>
-                                                                            </div>
-                                                                            <div class="table-responsive mt-3">
-                                                                                <table class="table table-sm table-bordered">
-                                                                                    <thead>
-                                                                                        <tr>
-                                                                                            <th>Category</th>
-                                                                                            <th>Total Amount</th>
-                                                                                            <th>Payments</th>
-                                                                                        </tr>
-                                                                                    </thead>
-                                                                                    <tbody>
-                                                                                        <?php foreach ($category_wise_totals as $category_data): ?>
-                                                                                            <tr>
-                                                                                                <td><?php echo htmlspecialchars($category_data['category_name']); ?></td>
-                                                                                                <td>₹<?php echo number_format($category_data['category_total'], 2); ?></td>
-                                                                                                <td><?php echo htmlspecialchars($category_data['payment_count']); ?></td>
-                                                                                            </tr>
-                                                                                        <?php endforeach; ?>
-                                                                                    </tbody>
-                                                                                </table>
-                                                                            </div>
-                                                                        <?php else: ?>
-                                                                            <div class="no-data-message">
-                                                                                <i class="fas fa-chart-pie"></i><br>
-                                                                                No analytics data available for category-wise collection.
-                                                                            </div>
-                                                                        <?php endif; ?>
-                                                                    </div>
-                                                                </div>
-                                                            </div>
-                                                        </div>
-                                                    </div>
-                                                <?php endif; ?>
-
-                                                <!-- Results Section -->
-                                                <div class="table-responsive">
-                                                    <?php if (!$months_selected): ?>
-                                                        <div class="alert alert-warning alert-dismissible fade show" role="alert">
-                                                            <i class="fas fa-exclamation-triangle me-2"></i>
-                                                            <strong>Please select a month range</strong> to view fee payments data. Choose both "From" and "To" months above and click "Apply Filters".
-                                                        </div>
-                                                    <?php elseif ($has_data): ?>
-                                                        <table class="table table-bordered table-hover" id="paymentsTable">
-                                                            <thead>
-                                                                <tr>
-                                                                    <th>ID</th>
-                                                                    <th>Student ID</th>
-                                                                    <th>Student Name</th>
-                                                                    <th>Academic Year</th>
-                                                                    <th>Month</th>
-                                                                    <th>Category</th>
-                                                                    <th>Amount</th>
-                                                                    <th>Payment Type</th>
-                                                                    <th>Transaction ID</th>
-                                                                    <th>Collected By</th>
-                                                                    <th>Collection Date</th>
-                                                                    <th>Notes</th>
-                                                                </tr>
-                                                            </thead>
-                                                            <tbody>
-                                                                <?php while ($row = pg_fetch_assoc($result)): ?>
-                                                                    <tr>
-                                                                        <td><?php echo htmlspecialchars($row['id']); ?></td>
-                                                                        <td><?php echo htmlspecialchars($row['student_id']); ?></td>
-                                                                        <td><?php echo htmlspecialchars($row['studentname'] ?? ''); ?></td>
-                                                                        <td><?php echo htmlspecialchars($row['academic_year']); ?></td>
-                                                                        <td><?php echo htmlspecialchars($row['month']); ?></td>
-                                                                        <td><?php echo htmlspecialchars($row['category_name']); ?></td>
-                                                                        <td>₹<?php echo number_format($row['amount'], 2); ?></td>
-                                                                        <td><?php echo htmlspecialchars($row['payment_type']); ?></td>
-                                                                        <td><?php echo htmlspecialchars($row['transaction_id'] ?? ''); ?></td>
-                                                                        <td><?php echo htmlspecialchars($row['collector_name']); ?></td>
-                                                                        <td><?php echo date('d-M-Y', strtotime($row['collection_date'])); ?></td>
-                                                                        <td><?php echo htmlspecialchars($row['notes'] ?? ''); ?></td>
-                                                                    </tr>
-                                                                <?php endwhile; ?>
-                                                            </tbody>
-                                                        </table>
-                                                    <?php endif; ?>
-                                                </div>
-                                            </div>
-                                        </div>
-                                    </div>
-                                </div>
-                            </div>
+        <section class="section">
+            <!-- Filters -->
+            <form method="get" class="ui-card mb-3" id="frForm">
+                <div class="fr-bar">
+                    <div>
+                        <label class="form-label">Fees for months <span class="text-danger">*</span></label>
+                        <div class="fr-range">
+                            <input type="month" class="form-control" id="from_month" name="from_month" value="<?= $h($from_month) ?>" required aria-label="From month">
+                            <span>to</span>
+                            <input type="month" class="form-control" id="to_month" name="to_month" value="<?= $h($to_month) ?>" required aria-label="To month">
                         </div>
                     </div>
-                </div><!-- End Reports -->
-            </div>
-        </section>
+                    <div>
+                        <label class="form-label" for="student_id">Student</label>
+                        <select class="form-select" id="student_id" name="student_id">
+                            <?php if ($student_id !== ''): ?><option value="<?= $h($student_id) ?>" selected><?= $h($studentLabel) ?></option><?php endif; ?>
+                        </select>
+                    </div>
+                    <div>
+                        <label class="form-label" for="category_ids">Fee categories</label>
+                        <select class="form-select" id="category_ids" name="category_ids[]" multiple>
+                            <?php foreach ($categories as $c): ?><option value="<?= (int)$c['id'] ?>" <?= in_array((int)$c['id'], $category_ids, true) ? 'selected' : '' ?>><?= $h($c['category_name']) ?></option><?php endforeach; ?>
+                        </select>
+                    </div>
+                    <div class="d-flex gap-2">
+                        <button type="submit" class="btn btn-primary"><i class="bi bi-funnel"></i> Show</button>
+                        <a href="fee_payments_report.php" class="btn btn-light" title="Clear filters"><i class="bi bi-arrow-counterclockwise"></i></a>
+                    </div>
+                </div>
+                <div class="fr-quick">
+                    <span class="ui-sub me-1 align-self-center">Quick:</span>
+                    <?php foreach ($quick as $label => [$a, $b]): ?>
+                        <a href="?<?= $h(http_build_query(array_filter(['from_month' => $a, 'to_month' => $b, 'student_id' => $student_id, 'category_ids' => $category_ids]))) ?>" class="<?= $a === $from_month && $b === $to_month ? 'on' : '' ?>"><?= $h($label) ?></a>
+                    <?php endforeach; ?>
+                </div>
+            </form>
 
-    </main><!-- End #main -->
+            <?php if (!$months_selected): ?>
+                <div class="ui-card"><div class="rm-empty py-5"><i class="bi bi-calendar-range d-block mb-2" style="font-size:2rem"></i>Choose the months the fees were paid <b>for</b> (From and To), or pick a quick range above.</div></div>
+            <?php elseif ($failed): ?>
+                <div class="alert alert-danger">Couldn't load the payments right now. Please try again.</div>
+            <?php elseif (!$rows): ?>
+                <div class="ui-card"><div class="rm-empty py-5">No fee payments for <?= $h($rangeLabel) ?><?= $student_id !== '' || $category_ids ? ' with these filters' : '' ?>.</div></div>
+            <?php else: ?>
+                <div class="d-flex align-items-baseline gap-2 mb-2 flex-wrap">
+                    <b style="font-size:1.02rem"><?= $h($rangeLabel) ?></b>
+                    <span class="ui-sub">fees paid for these months<?= $studentLabel ? ' · ' . $h($studentLabel) : '' ?><?= $category_ids ? ' · ' . $h(implode(', ', array_map(fn($i) => $catName[$i] ?? $i, $category_ids))) : '' ?></span>
+                    <a class="btn btn-sm btn-outline-secondary ms-auto" href="?<?= $h($qs(['export' => 'csv'])) ?>"><i class="bi bi-download"></i> Download CSV</a>
+                </div>
+
+                <div class="rm-stats fr4">
+                    <div class="rm-stat hl"><i class="bi bi-currency-rupee"></i><div class="k">Total amount</div><div class="v"><?= $inr($total_amount) ?></div><div class="n">Sum of all payments below</div></div>
+                    <div class="rm-stat"><i class="bi bi-receipt"></i><div class="k">Payments</div><div class="v"><?= $total_records ?></div><div class="n">Average <?= $inr($total_amount / $total_records) ?></div></div>
+                    <div class="rm-stat"><i class="bi bi-people"></i><div class="k">Students</div><div class="v"><?= count($students) ?></div><div class="n">Paid at least once</div></div>
+                    <div class="rm-stat"><i class="bi bi-wallet2"></i><div class="k">How paid</div><div class="v" style="font-size:1rem; line-height:1.5"><?php foreach (array_slice($byType, 0, 3, true) as $t => $v): ?><div><?= $h($t) ?> <span class="ui-sub"><?= $inr($v['amount'], 0) ?></span></div><?php endforeach; ?></div></div>
+                </div>
+
+                <div class="fr-grid mb-3">
+                    <div class="ui-card">
+                        <div class="fr-head"><h2>Month-wise collection</h2><span class="ui-sub">By the month the fee was for</span></div>
+                        <div class="fr-chart"><canvas id="monthChart" aria-label="Collection by month"></canvas></div>
+                        <div class="fr-scroll">
+                            <table class="ui-t">
+                                <thead><tr><th>Year</th><th>Month</th><th class="num">Payments</th><th class="num">Amount</th></tr></thead>
+                                <tbody>
+                                    <?php foreach (array_reverse($byMonth) as $m): ?>
+                                        <tr><td><?= $h($m['year']) ?></td><td><?= $h($m['month']) ?></td><td class="num"><?= $m['n'] ?></td><td class="num"><?= $inr($m['amount']) ?></td></tr>
+                                    <?php endforeach; ?>
+                                </tbody>
+                                <tfoot><tr><th colspan="2">Total</th><th class="num"><?= $total_records ?></th><th class="num"><?= $inr($total_amount) ?></th></tr></tfoot>
+                            </table>
+                        </div>
+                    </div>
+                    <div class="ui-card">
+                        <div class="fr-head"><h2>Category-wise collection</h2></div>
+                        <div class="fr-chart" style="height:220px"><canvas id="categoryChart" aria-label="Collection by category"></canvas></div>
+                        <div class="fr-scroll">
+                            <table class="ui-t">
+                                <thead><tr><th>Category</th><th class="num">Payments</th><th class="num">Amount</th></tr></thead>
+                                <tbody>
+                                    <?php foreach ($byCat as $c): $pc = $total_amount > 0 ? 100 * $c['amount'] / $total_amount : 0; ?>
+                                        <tr><td><?= $h($c['name']) ?> <span class="ui-sub">· <?= number_format($pc, $pc < 1 && $pc > 0 ? 1 : 0) ?>%</span><span class="fr-bar-cell" style="width:<?= round($pc) ?>%"></span></td>
+                                            <td class="num"><?= $c['n'] ?></td><td class="num"><?= $inr($c['amount']) ?></td></tr>
+                                    <?php endforeach; ?>
+                                </tbody>
+                                <tfoot><tr><th>Total</th><th class="num"><?= $total_records ?></th><th class="num"><?= $inr($total_amount) ?></th></tr></tfoot>
+                            </table>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="ui-card mb-4 fr-list">
+                    <div class="fr-head"><h2>Payments</h2><span class="ui-sub"><?= $total_records ?> payments · <?= $inr($total_amount) ?></span>
+                        <button type="button" class="btn btn-sm btn-primary" id="frShow"><i class="bi bi-list-ul"></i> Show payments</button></div>
+                    <div class="ui-sub px-3 pb-3" id="frHint">The list of single payments is hidden. Click <b>Show payments</b> to see it, or download the CSV.</div>
+                    <div class="table-responsive" id="frList" hidden>
+                        <table class="ui-t" id="paymentsTable">
+                            <thead><tr><th>ID</th><th>Student</th><th>For</th><th>Category</th><th class="num">Amount</th><th>Paid by</th><th>Collected</th><th>Notes</th></tr></thead>
+                            <tbody></tbody>
+                        </table>
+                        <template id="frRows">
+                                <?php foreach ($rows as $x): $cd = $x['collection_date'] ? strtotime($x['collection_date']) : null; ?>
+                                    <tr>
+                                        <td data-order="<?= (int)$x['id'] ?>"><?= $h($x['id']) ?></td>
+                                        <td><?= $h($x['studentname'] ?: '–') ?><div class="meta"><?= $h($x['student_id']) ?><?= $x['class'] ? ' · Class ' . $h($x['class']) : '' ?></div></td>
+                                        <td data-order="<?= (int)$x['academic_year'] * 100 + (int)$x['mo'] ?>"><?= $h($x['month'] . ' ' . $x['academic_year']) ?></td>
+                                        <td><?= $h($x['category_name'] ?? '–') ?></td>
+                                        <td class="num" data-order="<?= (float)$x['amount'] ?>"><?= $inr($x['amount']) ?></td>
+                                        <td><?= $h(ucfirst((string)$x['payment_type'])) ?><?= $x['transaction_id'] ? '<div class="meta">' . $h($x['transaction_id']) . '</div>' : '' ?></td>
+                                        <td data-order="<?= $cd ?: 0 ?>"><?= $cd ? date('d M Y', $cd) : '–' ?><div class="meta"><?= $h($x['collector_name'] ?: $x['collected_by']) ?></div></td>
+                                        <td class="note"><?= $h($x['notes'] ?? '') ?></td>
+                                    </tr>
+                                <?php endforeach; ?>
+                        </template>
+                    </div>
+                </div>
+            <?php endif; ?>
+        </section>
+    </main>
 
     <a href="#" class="back-to-top d-flex align-items-center justify-content-center"><i class="bi bi-arrow-up-short"></i></a>
     <script src="https://code.jquery.com/jquery-3.7.1.min.js"></script>
-    <!-- Vendor JS Files -->
-    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.2.3/dist/js/bootstrap.bundle.min.js" integrity="sha384-kenU1KFdBIe4zVF0s0G1M5b4hcpxyD9F7jL+jjXkk+Q2h455rYXK/7HAuoJl+0I4" crossorigin="anonymous"></script>
-    <script src="https://cdn.datatables.net/1.13.4/js/jquery.dataTables.min.js"></script>
-    <script src="https://cdn.datatables.net/1.13.4/js/dataTables.bootstrap5.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
+    <script src="https://cdn.datatables.net/2.1.4/js/dataTables.js"></script>
+    <script src="https://cdn.datatables.net/2.1.4/js/dataTables.bootstrap5.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/select2@4.0.13/dist/js/select2.min.js"></script>
-    <!-- Template Main JS File -->
+    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
     <script src="../assets_new/js/main.js"></script>
-
     <script>
-        $(document).ready(function() {
-            // Initialize DataTable only if we have data and table exists
-            <?php if ($months_selected && $has_data): ?>
-                $('#paymentsTable').DataTable({
-                    "pageLength": 25,
-                    "order": [
-                        [0, 'desc']
-                    ],
-                    "dom": '<"row"<"col-md-6"l><"col-md-6"f>>rt<"row"<"col-md-6"i><"col-md-6"p>>'
+        (function() {
+            const inr = v => '₹' + Math.round(v).toLocaleString('en-IN');
+            // months: To can't be before From
+            const f = document.getElementById('from_month'), t = document.getElementById('to_month');
+            const fix = () => { if (f.value && t.value && f.value > t.value) t.value = f.value; };
+            f.addEventListener('change', () => { if (!t.value) t.value = f.value; fix(); });
+            t.addEventListener('change', fix);
+
+            if (window.jQuery && jQuery.fn.select2) {
+                jQuery('#student_id').select2({
+                    theme: 'bootstrap-5', width: '100%', placeholder: 'Any student', allowClear: true, minimumInputLength: 2,
+                    ajax: { url: 'fetch_students.php', dataType: 'json', delay: 250, data: p => ({ q: p.term }), processResults: d => ({ results: d.results || [] }), cache: true }
                 });
-            <?php endif; ?>
-
-            // Date validation - ensure to_month is not before from_month
-            $('#from_month, #to_month').change(function() {
-                const fromMonth = $('#from_month').val();
-                const toMonth = $('#to_month').val();
-
-                if (fromMonth && toMonth && fromMonth > toMonth) {
-                    alert('To Month cannot be before From Month');
-                    $('#to_month').val(fromMonth);
+                jQuery('#category_ids').select2({ theme: 'bootstrap-5', width: '100%', placeholder: 'All categories', allowClear: true, closeOnSelect: false });
+            }
+            // single payments only when asked for
+            const showBtn = document.getElementById('frShow');
+            if (showBtn) showBtn.addEventListener('click', () => {
+                const list = document.getElementById('frList'), tpl = document.getElementById('frRows');
+                if (tpl) {
+                    document.querySelector('#paymentsTable tbody').appendChild(tpl.content);
+                    tpl.remove();
+                    if (window.jQuery && jQuery.fn.DataTable) jQuery('#paymentsTable').DataTable({ pageLength: 25, order: [[0, 'desc']], language: { search: '', searchPlaceholder: 'Search payments' } });
                 }
+                const open = list.hidden;
+                list.hidden = !open;
+                document.getElementById('frHint').hidden = open;
+                showBtn.innerHTML = open ? '<i class="bi bi-eye-slash"></i> Hide payments' : '<i class="bi bi-list-ul"></i> Show payments';
             });
 
-            // Initialize Charts only if we have data
-            <?php if ($months_selected && $has_data && !empty($chart_labels) && !empty($chart_data)): ?>
-                // Month-wise Line Chart
-                const monthCtx = document.getElementById('monthChart');
-                if (monthCtx) {
-                    const monthChart = new Chart(monthCtx.getContext('2d'), {
-                        type: 'line',
-                        data: {
-                            labels: <?php echo json_encode($chart_labels); ?>,
-                            datasets: [{
-                                label: 'Collection Amount (₹)',
-                                data: <?php echo json_encode($chart_data); ?>,
-                                backgroundColor: 'rgba(78, 115, 223, 0.1)',
-                                borderColor: '#4e73df',
-                                borderWidth: 2,
-                                pointBackgroundColor: '#4e73df',
-                                pointBorderColor: '#ffffff',
-                                pointBorderWidth: 2,
-                                pointRadius: 5,
-                                pointHoverRadius: 7,
-                                fill: true,
-                                tension: 0.3
-                            }]
-                        },
-                        options: {
-                            responsive: true,
-                            maintainAspectRatio: false,
-                            scales: {
-                                y: {
-                                    beginAtZero: true,
-                                    ticks: {
-                                        callback: function(value) {
-                                            return '₹' + value.toLocaleString();
-                                        }
-                                    },
-                                    grid: {
-                                        drawBorder: false
-                                    }
-                                },
-                                x: {
-                                    grid: {
-                                        display: false
-                                    }
-                                }
-                            },
-                            plugins: {
-                                tooltip: {
-                                    callbacks: {
-                                        label: function(context) {
-                                            return 'Amount: ₹' + context.parsed.y.toLocaleString();
-                                        }
-                                    }
-                                },
-                                legend: {
-                                    display: true,
-                                    position: 'top',
-                                }
-                            },
-                            interaction: {
-                                intersect: false,
-                                mode: 'index'
-                            }
-                        }
-                    });
-                }
-            <?php endif; ?>
-
-            <?php if ($months_selected && $has_data && !empty($pie_labels) && !empty($pie_data)): ?>
-                // Category-wise Pie Chart
-                const categoryCtx = document.getElementById('categoryChart');
-                if (categoryCtx) {
-                    const categoryChart = new Chart(categoryCtx.getContext('2d'), {
-                        type: 'pie',
-                        data: {
-                            labels: <?php echo json_encode($pie_labels); ?>,
-                            datasets: [{
-                                data: <?php echo json_encode($pie_data); ?>,
-                                backgroundColor: <?php echo json_encode($pie_colors); ?>,
-                                borderWidth: 1
-                            }]
-                        },
-                        options: {
-                            responsive: true,
-                            maintainAspectRatio: false,
-                            plugins: {
-                                legend: {
-                                    position: 'right',
-                                },
-                                tooltip: {
-                                    callbacks: {
-                                        label: function(context) {
-                                            const label = context.label || '';
-                                            const value = context.parsed || 0;
-                                            const total = context.dataset.data.reduce((a, b) => a + b, 0);
-                                            const percentage = Math.round((value / total) * 100);
-                                            return `${label}: ₹${value.toLocaleString()} (${percentage}%)`;
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    });
-                }
-            <?php endif; ?>
-        });
-    </script>
-    <script>
-        $(document).ready(function() {
-            // Initialize Select2 for student IDs
-            $('#student_id').select2({
-                ajax: {
-                    url: 'fetch_students.php',
-                    dataType: 'json',
-                    delay: 250,
-                    data: function(params) {
-                        return {
-                            q: params.term,
-                            //isActive: true
-                        };
-                    },
-                    processResults: function(data) {
-                        return {
-                            results: data.results || []
-                        };
-                    },
-                    cache: true
-                },
-                minimumInputLength: 2,
-                placeholder: 'Select student',
-                allowClear: true,
-            });
-        });
-    </script>
-    <script>
-        $(document).ready(function() {
-            // Initialize Select2 for categories
-            $('#category_ids').select2({
-                placeholder: "Select Fee Categories",
-                allowClear: true,
-                ajax: {
-                    url: "fetch_fee_categories.php",
-                    type: "GET",
-                    dataType: "json",
-                    delay: 250,
-                    data: function(params) {
-                        return {
-                            search: params.term
-                        };
-                    },
-                    processResults: function(data) {
-                        return {
-                            results: $.map(data, function(item) {
-                                return {
-                                    id: item.id,
-                                    text: item.category_name
-                                };
-                            })
-                        };
-                    }
-                }
-            });
-
-            // Load preselected category names
-            <?php if (!empty($category_ids)): ?>
-                $.ajax({
-                    url: "fetch_fee_categories.php",
-                    type: "GET",
-                    data: {
-                        preload: "<?php echo implode(',', $category_ids); ?>"
-                    },
-                    dataType: "json",
-                    success: function(data) {
-                        $('#category_ids').empty();
-                        data.forEach(function(item) {
-                            var option = new Option(item.category_name, item.id, true, true);
-                            $('#category_ids').append(option).trigger('change');
-                        });
+            <?php if ($rows): ?>
+            if (window.Chart) {
+                const M = <?= json_encode(array_values(array_map(fn($m) => [substr($m['month'], 0, 3) . ' ' . $m['year'], round($m['amount'], 2), $m['n']], $byMonth)), JSON_HEX_TAG) ?>;
+                new Chart(document.getElementById('monthChart'), {
+                    type: 'bar',
+                    data: { labels: M.map(m => m[0]), datasets: [{ label: 'Collected', data: M.map(m => m[1]), backgroundColor: '#5c8fe6', borderRadius: 4, maxBarThickness: 34 }] },
+                    options: {
+                        maintainAspectRatio: false, plugins: { legend: { display: false }, tooltip: { callbacks: { label: c => inr(c.parsed.y) + ' · ' + M[c.dataIndex][2] + ' payments' } } },
+                        scales: { y: { beginAtZero: true, ticks: { callback: v => v >= 1e5 ? '₹' + (v / 1e5).toFixed(1) + 'L' : v >= 1e3 ? '₹' + Math.round(v / 1e3) + 'k' : '₹' + v } }, x: { grid: { display: false } } }
                     }
                 });
+                const C = <?= json_encode(array_values(array_map(fn($c) => [$c['name'], round($c['amount'], 2)], $byCat)), JSON_HEX_TAG) ?>;
+                const PAL = ['#3567d6', '#18a06b', '#f0a330', '#e5534b', '#7c5cd6', '#2bb0c8', '#d6578f', '#8a9a1b', '#64748b', '#b86e2f'];
+                new Chart(document.getElementById('categoryChart'), {
+                    type: 'doughnut',
+                    data: { labels: C.map(c => c[0]), datasets: [{ data: C.map(c => c[1]), backgroundColor: C.map((c, i) => PAL[i % PAL.length]), borderWidth: 1 }] },
+                    options: {
+                        maintainAspectRatio: false, cutout: '58%',
+                        plugins: { legend: { position: 'right', labels: { boxWidth: 12, font: { size: 11 } } },
+                                   tooltip: { callbacks: { label: c => { const tot = c.dataset.data.reduce((a, b) => a + b, 0); return c.label + ': ' + inr(c.parsed) + ' (' + Math.round(100 * c.parsed / tot) + '%)'; } } } }
+                    }
+                });
+            }
             <?php endif; ?>
-        });
+        })();
     </script>
 </body>
 
 </html>
-
-<?php
-// Close database connections
-if (isset($result) && $result) {
-    pg_free_result($result);
-}
-if (isset($month_wise_result) && $month_wise_result) {
-    pg_free_result($month_wise_result);
-}
-if (isset($category_wise_result) && $category_wise_result) {
-    pg_free_result($category_wise_result);
-}
-?>
