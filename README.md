@@ -116,36 +116,48 @@ GROUP BY
     q.correct_option
 ORDER BY q.id;
 
-<!-- Delete incorrect Test-->
+<!-- preview what will be deleted (changes nothing)-->
 
 select * from test_user_exams WHERE user_id = '876408595169' and exam_id IN (27,31)
 
-WITH target_exams AS MATERIALIZED (
-    SELECT id
-    FROM test_user_exams
-    WHERE user_id = '876408595169' and exam_id IN (27,31)
-),
-deleted_answers AS (
-    DELETE FROM test_user_answers
-    WHERE user_exam_id IN (SELECT id FROM target_exams)
-    RETURNING id
-),
-deleted_sessions AS (
-    DELETE FROM test_user_sessions
-    WHERE user_exam_id IN (SELECT id FROM target_exams)
-      AND (SELECT COUNT(*) FROM deleted_answers) >= 0
-    RETURNING id
-),
-deleted_exams AS (
-    DELETE FROM test_user_exams
-    WHERE id IN (SELECT id FROM target_exams)
-      AND (SELECT COUNT(*) FROM deleted_sessions) >= 0
-    RETURNING id
-)
+SELECT 'attempts (test_user_exams)'   AS what, COUNT(*) FROM test_user_exams    WHERE user_id = '876408595169'
+UNION ALL
+SELECT 'sessions (test_user_sessions)', COUNT(*) FROM test_user_sessions
+    WHERE user_exam_id IN (SELECT id FROM test_user_exams WHERE user_id = '876408595169')
+UNION ALL
+SELECT 'answers (test_user_answers)',   COUNT(*) FROM test_user_answers
+    WHERE user_exam_id IN (SELECT id FROM test_user_exams WHERE user_id = '876408595169')
+UNION ALL
+SELECT 'feedback (test_exam_feedback)', COUNT(*) FROM test_exam_feedback
+    WHERE user_id = '876408595169'
+       OR user_exam_id IN (SELECT id FROM test_user_exams WHERE user_id = '876408595169');
+
+
+       <!-------------delete everything in one transaction-------------------->
+
+       BEGIN;
+
+DELETE FROM test_user_answers
+WHERE user_exam_id IN (SELECT id FROM test_user_exams WHERE user_id = '876408595169');
+
+DELETE FROM test_exam_feedback
+WHERE user_id = '876408595169'
+   OR user_exam_id IN (SELECT id FROM test_user_exams WHERE user_id = '876408595169');
+
+DELETE FROM test_user_sessions
+WHERE user_exam_id IN (SELECT id FROM test_user_exams WHERE user_id = '876408595169');
+
+DELETE FROM test_user_exams
+WHERE user_id = '876408595169';
+
+-- Check: all four should now be 0
 SELECT
-    (SELECT COUNT(*) FROM deleted_answers) AS deleted_answers,
-    (SELECT COUNT(*) FROM deleted_sessions) AS deleted_sessions,
-    (SELECT COUNT(*) FROM deleted_exams) AS deleted_exams;
+  (SELECT COUNT(*) FROM test_user_exams WHERE user_id = '876408595169') AS attempts_left,
+  (SELECT COUNT(*) FROM test_exam_feedback WHERE user_id = '876408595169') AS feedback_left,
+  (SELECT COUNT(*) FROM test_user_sessions s LEFT JOIN test_user_exams e ON e.id = s.user_exam_id WHERE e.id IS NULL) AS orphan_sessions,
+  (SELECT COUNT(*) FROM test_user_answers a LEFT JOIN test_user_exams e ON e.id = a.user_exam_id WHERE e.id IS NULL) AS orphan_answers;
+
+COMMIT;   -- if the counts aren't what you expected, run ROLLBACK; instead
 
 
     <!--Delete question along with options !>

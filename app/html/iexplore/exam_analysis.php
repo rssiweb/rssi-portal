@@ -287,9 +287,6 @@ $fmtNum = fn($n) => rtrim(rtrim(number_format((float) $n, 1, '.', ''), '0'), '.'
         .an .qnav a.wrong { background: var(--bad-soft); color: var(--bad); }
         .an .qnav a.skipped { background: #f1f3f7; color: var(--sub); }
         .an .q { border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; margin-bottom: 12px; scroll-margin-top: 80px; }
-        .an .q.right { border-left: 4px solid var(--ok); }
-        .an .q.wrong { border-left: 4px solid var(--bad); }
-        .an .q.skipped { border-left: 4px solid #c7ced9; }
         .an .q .head { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; font-size: .78rem; color: var(--sub); margin-bottom: 6px; }
         .an .pill { border-radius: 20px; padding: 2px 10px; font-size: .75rem; font-weight: 600; }
         .an .pill.right { background: var(--ok-soft); color: var(--ok); }

@@ -1,6 +1,7 @@
 <?php
 require_once __DIR__ . "/../../bootstrap.php";
 include("../../util/login_util.php");
+require_once __DIR__ . "/../../util/ui_util.php";
 
 ob_start();
 
@@ -56,75 +57,77 @@ $inr = fn($n) => '₹' . number_format((float)$n, 2);
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <?php include 'includes/meta.php' ?>
     <link href="../img/favicon.ico" rel="icon">
-    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.2.3/dist/css/bootstrap.min.css" rel="stylesheet">
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css">
     <link href="../assets_new/css/style.css?v=1.1.0" rel="stylesheet">
+    <link href="../assets_new/css/rssi-modern.css?v=1.0.0" rel="stylesheet">
+    <?= ui_css() ?>
     <style>
-        .cf { --line: #eceff4; --sub: #6b7280; --soft: #f6f8fb; --ink: #1f2937; --in: #0b8043; --in-bg: #e6f4ea; --out: #c5221f; --out-bg: #fdecea; }
-        .cf-card { background: #fff; border-radius: 16px; box-shadow: 0 1px 2px rgba(15, 23, 42, .04), 0 6px 18px rgba(15, 23, 42, .05); padding: 18px 20px; margin-bottom: 18px; }
-        .cf-card h2 { font-size: 17px; font-weight: 600; color: var(--ink); margin: 0; }
+        .cf { --line: var(--rm-line); --sub: var(--rm-sub); --soft: var(--rm-soft); --ink: var(--rm-ink); --in: #18794e; --in-bg: #e9f5ee; --out: #b3261e; --out-bg: #fdeeec; --in-bar: #5bb98a; --out-bar: #ec8a80; }
+        .cf-card { background: #fff; border: 1px solid var(--rm-line); border-radius: var(--rm-radius); padding: 16px 18px; margin-bottom: 16px; }
+        .cf-card h2 { font-size: 1rem; font-weight: 700; color: var(--ink); margin: 0; }
+        .cf-card h2 i { color: var(--rm-brand); }
         .cf-sub { color: var(--sub); font-size: 13px; }
         /* top */
-        .cf-top { display: grid; grid-template-columns: 1.25fr 1fr 1fr 1fr; gap: 14px; margin-bottom: 18px; }
-        .cf-bal { background: linear-gradient(135deg, #1e3c72 0%, #2a5298 100%); color: #fff; border-radius: 16px; padding: 18px 20px; box-shadow: 0 10px 25px -8px rgba(30, 60, 114, .45); }
-        .cf-bal small { opacity: .8; font-size: 13px; }
-        .cf-bal b { display: block; font-size: 30px; line-height: 1.15; margin: 4px 0 6px; }
-        .cf-bal b.neg { color: #fecaca; }
-        .cf-bal { position: relative; }
-        .cf-bal.busy::after { content: ''; position: absolute; top: 18px; right: 18px; width: 16px; height: 16px; border: 2px solid rgba(255,255,255,.35); border-top-color: #fff; border-radius: 50%; animation: cfspin .8s linear infinite; }
+        .cf-top { display: grid; grid-template-columns: 1.25fr 1fr 1fr 1fr; gap: 12px; margin-bottom: 16px; }
+        .cf-bal { background: var(--rm-brand-soft); border: 1px solid #cfdcf8; color: var(--ink); border-radius: var(--rm-radius); padding: 14px 18px; position: relative; }
+        .cf-bal small { color: var(--sub); font-size: .78rem; text-transform: uppercase; letter-spacing: .04em; }
+        .cf-bal small i { color: var(--rm-brand); }
+        .cf-bal b { display: block; font-size: 1.75rem; line-height: 1.2; margin: 2px 0 4px; color: #1d4ab0; }
+        .cf-bal b.neg { color: var(--out); }
+        .cf-bal.busy::after { content: ''; position: absolute; top: 16px; right: 16px; width: 15px; height: 15px; border: 2px solid #cfdcf8; border-top-color: var(--rm-brand); border-radius: 50%; animation: cfspin .8s linear infinite; }
         @keyframes cfspin { to { transform: rotate(360deg); } }
-        .cf-bal .all { font-size: 12.5px; opacity: .8; display: flex; gap: 12px; flex-wrap: wrap; }
-        .cf-stat { background: #fff; border-radius: 16px; padding: 16px 18px; box-shadow: 0 1px 2px rgba(15, 23, 42, .04), 0 6px 18px rgba(15, 23, 42, .05); }
-        .cf-stat small { color: var(--sub); font-size: 13px; display: flex; align-items: center; gap: 6px; }
-        .cf-stat small i { width: 24px; height: 24px; border-radius: 8px; display: grid; place-items: center; font-size: 13px; }
-        .cf-stat b { display: block; font-size: 22px; color: var(--ink); margin-top: 6px; }
+        .cf-bal .all { font-size: .78rem; color: var(--sub); display: flex; gap: 12px; flex-wrap: wrap; }
+        .cf-stat { background: #fff; border: 1px solid var(--rm-line); border-radius: var(--rm-radius); padding: 14px 16px; }
+        .cf-stat small { color: var(--sub); font-size: .78rem; text-transform: uppercase; letter-spacing: .04em; display: flex; align-items: center; gap: 6px; }
+        .cf-stat small i { width: 22px; height: 22px; border-radius: 7px; display: grid; place-items: center; font-size: 12px; }
+        .cf-stat b { display: block; font-size: 1.4rem; color: var(--ink); margin-top: 4px; }
         .cf-load { display: inline-block; height: 1em; width: 7.5em; max-width: 100%; vertical-align: -2px; border-radius: 8px; background: linear-gradient(90deg, #eef1f5 25%, #e2e6ec 37%, #eef1f5 63%); background-size: 400% 100%; animation: cfsk 1.3s ease infinite; }
-        .cf-bal .cf-load { background: linear-gradient(90deg, rgba(255,255,255,.18) 25%, rgba(255,255,255,.32) 37%, rgba(255,255,255,.18) 63%); background-size: 400% 100%; }
-        .cf-sum.loading { display: block; }
+                .cf-sum.loading { display: block; }
         .cf-sum.loading .cf-load { display: block; height: 12px; width: 100%; margin: 10px 0; }
         .cf-sum.loading .cf-load:nth-child(odd) { width: 70%; }
-        .cf-stat .in { background: var(--in-bg); color: var(--in); } .cf-stat .out { background: var(--out-bg); color: var(--out); } .cf-stat .net { background: #e8f0fe; color: #1a73e8; }
+        .cf-stat .in { background: var(--in-bg); color: var(--in); } .cf-stat .out { background: var(--out-bg); color: var(--out); } .cf-stat .net { background: var(--rm-brand-soft); color: var(--rm-brand); }
         /* entry */
         .cf-entry-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; }
         .cf-entry-head .bal { margin-left: auto; font-size: 13px; color: var(--sub); }
         .cf-entry-head .bal b { color: var(--ink); }
-        .cf-row { display: grid; grid-template-columns: 150px 140px 1fr 150px 1.2fr 150px 34px; gap: 8px; align-items: start; padding: 10px; border-radius: 14px; background: var(--soft); margin-bottom: 8px; }
+        .cf-row { display: grid; grid-template-columns: 150px 140px 1fr 150px 1.2fr 150px 34px; gap: 8px; align-items: start; padding: 10px; border-radius: 12px; background: var(--soft); border: 1px solid #eef1f5; margin-bottom: 8px; }
         .cf-row label.l { display: none; font-size: 12px; color: var(--sub); font-weight: 600; margin-bottom: 2px; }
-        .cf-type { display: grid; grid-template-columns: 1fr 1fr; background: #fff; border: 1px solid #dde3ea; border-radius: 10px; overflow: hidden; height: 34px; }
-        .cf-type label { display: grid; place-items: center; font-size: 13px; font-weight: 600; cursor: pointer; color: #4b5563; margin: 0; }
+        .cf-type { display: grid; grid-template-columns: 1fr 1fr; background: #fff; border: 1px solid var(--rm-line); border-radius: 9px; overflow: hidden; height: 34px; padding: 2px; gap: 2px; }
+        .cf-type label { display: grid; place-items: center; font-size: 13px; font-weight: 600; cursor: pointer; color: #6b7280; margin: 0; border-radius: 7px; transition: background .15s, color .15s; }
         .cf-type input { display: none; }
-        .cf-type label:has(input[value=earning]:checked) { background: var(--in); color: #fff; }
-        .cf-type label:has(input[value=expense]:checked) { background: var(--out); color: #fff; }
-        .cf-row .form-control, .cf-row .form-select { height: 34px; font-size: 14px; border-radius: 10px; border-color: #dde3ea; }
+        .cf-type label:has(input[value=earning]:checked) { background: var(--in-bg); color: var(--in); }
+        .cf-type label:has(input[value=expense]:checked) { background: var(--out-bg); color: var(--out); }
+        .cf-row .form-control, .cf-row .form-select { height: 34px; font-size: 14px; border-radius: 9px; border-color: var(--rm-line); }
         .cf-amt { position: relative; }
         .cf-amt span { position: absolute; left: 10px; top: 50%; transform: translateY(-50%); color: var(--sub); font-size: 14px; }
         .cf-amt input { padding-left: 22px; font-weight: 600; }
         .cf-file { position: relative; }
-        .cf-file label.btn { width: 100%; height: 34px; border-radius: 10px; border: 1px dashed #b9c3d0; background: #fff; font-size: 13px; color: #4b5563; display: flex; align-items: center; justify-content: center; gap: 6px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; padding: 0 8px; }
-        .cf-file label.btn.has { border-style: solid; border-color: #8ab4f8; color: #1967d2; background: #f3f7ff; }
+        .cf-file label.btn { width: 100%; height: 34px; border-radius: 9px; border: 1px dashed #c3cdd9; background: #fff; font-size: 13px; color: #4b5563; display: flex; align-items: center; justify-content: center; gap: 6px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; padding: 0 8px; }
+        .cf-file label.btn.has { border-style: solid; border-color: #cfdcf8; color: var(--rm-brand); background: var(--rm-brand-soft); }
         .cf-file input { position: absolute; width: 1px; height: 1px; opacity: 0; }
         .cf-rm { border: 0; background: none; color: #9aa3af; width: 34px; height: 34px; border-radius: 10px; }
         .cf-rm:hover:not(:disabled) { color: var(--out); background: #fff; }
         .cf-rm:disabled { opacity: .3; }
-        .cf-row.bad { box-shadow: 0 0 0 2px #f28b82 inset; }
+        .cf-row.bad { box-shadow: 0 0 0 2px #f3b4ae inset; background: #fffafa; }
         .cf-entry-foot { display: flex; align-items: center; gap: 10px 16px; flex-wrap: wrap; margin-top: 10px; }
         .cf-entry-foot .tot { font-size: 14px; color: var(--sub); flex: 1; }
         .cf-entry-foot .tot b.in { color: var(--in); } .cf-entry-foot .tot b.out { color: var(--out); }
-        .cf-entry-foot .btn { border-radius: 10px; font-weight: 600; white-space: nowrap; }
-        .cf-warn { border-radius: 12px; padding: 9px 12px; font-size: 13.5px; margin-top: 10px; display: none; }
+        .cf-entry-foot .btn { border-radius: 9px; font-weight: 600; white-space: nowrap; }
+        .cf-warn { border-radius: 10px; padding: 9px 12px; font-size: 13.5px; margin-top: 10px; display: none; }
         .cf-warn.on { display: block; }
-        .cf-warn.bad { background: var(--out-bg); color: #8c1d18; }
-        .cf-warn.ok { background: var(--in-bg); color: #0d5323; }
+        .cf-warn.bad { background: var(--out-bg); color: var(--rm-bad); }
+        .cf-warn.ok { background: var(--in-bg); color: var(--rm-ok); }
         /* history */
         .cf-filters { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 12px 0; }
-        .cf-chip { border: 1px solid #dde3ea; background: #fff; border-radius: 20px; padding: 5px 13px; font-size: 13.5px; font-weight: 500; color: #374151; }
-        .cf-chip:hover { border-color: #b9c3d0; }
-        .cf-chip.on { background: #1f2937; border-color: #1f2937; color: #fff; }
-        .cf-seg { display: inline-flex; background: #eef1f5; border-radius: 10px; padding: 3px; }
+        .cf-chip { border: 1px solid var(--rm-line); background: #fff; border-radius: 20px; padding: 4px 12px; font-size: 13px; font-weight: 500; color: #374151; }
+        .cf-chip:hover { border-color: #cfdcf8; background: #f8faff; }
+        .cf-chip.on { background: var(--rm-brand-soft); border-color: #cfdcf8; color: #1d4ab0; font-weight: 600; }
+        .cf-seg { display: inline-flex; background: #f1f4f8; border-radius: 9px; padding: 3px; }
         .cf-seg button { border: 0; background: none; border-radius: 8px; padding: 4px 11px; font-size: 13px; font-weight: 600; color: #4b5563; }
         .cf-seg button.on { background: #fff; color: var(--ink); box-shadow: 0 1px 2px rgba(0, 0, 0, .08); }
         .cf-seg button.on[data-type=earning] { color: var(--in); } .cf-seg button.on[data-type=expense] { color: var(--out); }
-        .cf-filters .form-select, .cf-filters .form-control { width: auto; height: 34px; font-size: 13.5px; border-radius: 10px; }
+        .cf-filters .form-select, .cf-filters .form-control { width: auto; height: 34px; font-size: 13.5px; border-radius: 9px; border-color: var(--rm-line); }
         .cf-find { position: relative; flex: 1 1 220px; }
         .cf-find i { position: absolute; left: 11px; top: 50%; transform: translateY(-50%); color: #9aa3af; }
         .cf-find input { width: 100% !important; padding-left: 32px; }
@@ -133,13 +136,13 @@ $inr = fn($n) => '₹' . number_format((float)$n, 2);
         .cf-range { font-size: 13px; color: var(--sub); }
         .cf-range.err { color: var(--out); }
         /* range summary */
-        .cf-sum { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; background: var(--soft); border-radius: 14px; padding: 14px; margin-bottom: 14px; }
+        .cf-sum { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; background: var(--soft); border: 1px solid #eef1f5; border-radius: 12px; padding: 14px; margin-bottom: 14px; }
         .cf-sum h3 { font-size: 13px; font-weight: 700; margin: 0 0 8px; display: flex; justify-content: space-between; }
         .cf-sum h3.in { color: var(--in); } .cf-sum h3.out { color: var(--out); }
         .cf-bar { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 10px; font-size: 13px; margin-bottom: 6px; }
         .cf-bar .t { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #374151; }
         .cf-bar .v { font-weight: 600; color: var(--ink); }
-        .cf-bar .track { grid-column: 1 / -1; height: 6px; background: #e3e7ee; border-radius: 4px; overflow: hidden; }
+        .cf-bar .track { grid-column: 1 / -1; height: 6px; background: #edf0f5; border-radius: 4px; overflow: hidden; }
         .cf-bar .track i { display: block; height: 100%; border-radius: 4px; }
         .cf-sum .net { grid-column: 1 / -1; display: flex; gap: 18px; flex-wrap: wrap; font-size: 14px; border-top: 1px solid #e3e7ee; padding-top: 10px; }
         .cf-sum .net b.in { color: var(--in); } .cf-sum .net b.out { color: var(--out); }
@@ -150,7 +153,7 @@ $inr = fn($n) => '₹' . number_format((float)$n, 2);
         .cf-table tr:last-child td { border-bottom: 0; }
         .cf-table .amt { text-align: right; font-weight: 700; white-space: nowrap; }
         .cf-table .amt.in { color: var(--in); } .cf-table .amt.out { color: var(--out); }
-        .cf-dot { width: 32px; height: 32px; border-radius: 10px; display: grid; place-items: center; font-size: 15px; flex: none; }
+        .cf-dot { width: 30px; height: 30px; border-radius: 9px; display: grid; place-items: center; font-size: 15px; flex: none; }
         .cf-dot.in { background: var(--in-bg); color: var(--in); } .cf-dot.out { background: var(--out-bg); color: var(--out); }
         .cf-what { display: flex; gap: 10px; align-items: center; }
         .cf-what b { display: block; font-weight: 600; color: var(--ink); }
@@ -160,14 +163,14 @@ $inr = fn($n) => '₹' . number_format((float)$n, 2);
         .cf-rcpt { font-size: 13px; text-decoration: none; white-space: nowrap; }
         .cf-pages { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 12px; font-size: 13px; color: var(--sub); }
         .cf-pages .btns { display: flex; gap: 4px; }
-        .cf-pages button { border: 1px solid #dde3ea; background: #fff; border-radius: 9px; min-width: 34px; height: 34px; font-weight: 600; color: #374151; font-size: 13px; }
-        .cf-pages button.on { background: #1f2937; color: #fff; border-color: #1f2937; }
+        .cf-pages button { border: 1px solid var(--rm-line); background: #fff; border-radius: 9px; min-width: 34px; height: 34px; font-weight: 600; color: #374151; font-size: 13px; }
+        .cf-pages button.on { background: var(--rm-brand-soft); color: #1d4ab0; border-color: #cfdcf8; }
         .cf-pages button:disabled { opacity: .4; }
         .cf-empty { text-align: center; color: var(--sub); padding: 34px 10px; }
         .cf-empty i { font-size: 32px; color: #c3cfe2; display: block; margin-bottom: 6px; }
         .cf-skel td { padding: 14px 10px; } .cf-skel span { display: block; height: 14px; border-radius: 6px; background: linear-gradient(90deg, #f1f3f6 25%, #e8ebf0 37%, #f1f3f6 63%); background-size: 400% 100%; animation: cfsk 1.3s ease infinite; }
         @keyframes cfsk { 0% { background-position: 100% 50%; } 100% { background-position: 0 50%; } }
-        .cf-toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); background: #1f2937; color: #fff; border-radius: 12px; padding: 10px 18px; font-size: 14px; z-index: 2000; box-shadow: 0 8px 24px rgba(0, 0, 0, .2); }
+        .cf-toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); background: #18794e; color: #fff; border-radius: 12px; padding: 10px 18px; font-size: 14px; z-index: 2000; box-shadow: 0 8px 24px rgba(0, 0, 0, .2); }
         @media (max-width: 1199px) {
             .cf-row { grid-template-columns: 1fr 1fr 1fr; }
             .cf-row label.l { display: block; }
@@ -197,7 +200,7 @@ $inr = fn($n) => '₹' . number_format((float)$n, 2);
     </style>
 </head>
 
-<body>
+<body class="rm">
     <?php include 'includes/header.php'; ?>
     <?php include 'inactive_session_expire_check.php'; ?>
 
@@ -301,7 +304,7 @@ $inr = fn($n) => '₹' . number_format((float)$n, 2);
     </template>
 
     <a href="#" class="back-to-top d-flex align-items-center justify-content-center"><i class="bi bi-arrow-up-short"></i></a>
-    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.2.3/dist/js/bootstrap.bundle.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
     <script src="../assets_new/js/main.js"></script>
     <script>
         (function() {
@@ -487,8 +490,8 @@ $inr = fn($n) => '₹' . number_format((float)$n, 2);
                     const bars = (list, total, color) => list.length ? list.map(c => `<div class="cf-bar"><span class="t" title="${esc(c.category)}">${esc(c.category)}</span><span class="v">${money(c.total)}</span><span class="track"><i style="width:${total ? Math.max(2, c.total / total * 100) : 0}%;background:${color}"></i></span></div>`).join('') : '<div class="cf-sub">Nothing in this period.</div>';
                     const t = res.totals;
                     box.innerHTML = `
-                        <div><h3 class="in"><span><i class="bi bi-arrow-down-left me-1"></i>Money in</span><span>${money(t.earnings)}</span></h3>${bars(res.categories.earnings, t.earnings, 'var(--in)')}</div>
-                        <div><h3 class="out"><span><i class="bi bi-arrow-up-right me-1"></i>Money out</span><span>${money(t.expenses)}</span></h3>${bars(res.categories.expenses, t.expenses, 'var(--out)')}</div>
+                        <div><h3 class="in"><span><i class="bi bi-arrow-down-left me-1"></i>Money in</span><span>${money(t.earnings)}</span></h3>${bars(res.categories.earnings, t.earnings, 'var(--in-bar)')}</div>
+                        <div><h3 class="out"><span><i class="bi bi-arrow-up-right me-1"></i>Money out</span><span>${money(t.expenses)}</span></h3>${bars(res.categories.expenses, t.expenses, 'var(--out-bar)')}</div>
                         <div class="net"><span>${esc(fmtDate(res.meta.from))} – ${esc(fmtDate(res.meta.to))} · ${res.meta.days} day${res.meta.days > 1 ? 's' : ''}</span><span class="ms-auto">Net <b class="${t.net < 0 ? 'out' : 'in'}">${t.net < 0 ? '−' : '+'} ${money(Math.abs(t.net))}</b></span></div>`;
                     box.classList.remove('loading'); box.hidden = false;
                 }).catch(() => { box.classList.remove('loading'); box.hidden = true; });

@@ -442,21 +442,11 @@ if ($fsR && ($fsRow = pg_fetch_assoc($fsR))) $fsStats = array_map('intval', $fsR
     <link href="../assets_new/css/rssi-modern.css?v=1.0.0" rel="stylesheet">
     <?= ui_css() ?>
     <style>
-        .fee-type-badge {
-            font-size: 0.75rem;
-        }
-
-        .one-time {
-            background-color: #6f42c1;
-        }
-
-        .recurring {
-            background-color: #20c997;
-        }
-
-        .on-demand {
-            background-color: #fd7e14;
-        }
+        /* fee type capsules – soft colours, like the portal's other pills */
+        .fee-type-badge { display: inline-block; font-size: .72rem; font-weight: 600; padding: 2px 9px; border-radius: 20px; background: #f1f3f6; color: #4b5563; }
+        .fee-type-badge.one-time { background: #f1ecff; color: #6a4bd1; }
+        .fee-type-badge.recurring { background: #e9f5ee; color: #18794e; }
+        .fee-type-badge.on-demand { background: #fff4e5; color: #a65b06; }
 
         .btn-deactivate {
             min-width: 100px;
@@ -518,9 +508,7 @@ if ($fsR && ($fsRow = pg_fetch_assoc($fsR))) $fsStats = array_map('intval', $fsR
             vertical-align: middle;
         }
 
-        .badge {
-            font-weight: 500;
-        }
+        .badge { font-weight: 600; }
 
         .bootstrap-select .dropdown-menu {
             max-height: 300px;
@@ -649,6 +637,32 @@ if ($fsR && ($fsRow = pg_fetch_assoc($fsR))) $fsStats = array_map('intval', $fsR
         .fs-csvh { padding: 10px 14px; font-weight: 700; background: var(--rm-brand-soft); color: var(--rm-brand); }
         .rm .table thead th { font-size: .7rem; text-transform: uppercase; letter-spacing: .04em; color: var(--rm-sub); background: #fafbfc; }
         .rm .filter-btn, .rm .reset-btn { margin-top: 0; }
+        /* filter card */
+        .fs-filter { background: #fff; border: 1px solid var(--rm-line); border-radius: 12px; padding: 12px 16px 14px; }
+        .fs-fhead { display: flex; align-items: baseline; gap: 10px; margin-bottom: 8px; } .fs-fhead b { font-size: .95rem; color: #1f2937; }
+        .fs-fgrid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px 12px; align-items: end; }
+        .fs-fgrid > div { min-width: 0; }
+        .fs-fgrid .fs-fbtn { display: flex; gap: 8px; justify-content: flex-end; grid-column: span 4; }
+        @media (max-width: 1199px) { .fs-fgrid { grid-template-columns: repeat(3, minmax(0, 1fr)); } .fs-fgrid .fs-fbtn { grid-column: span 2; } }
+        @media (max-width: 767px) { .fs-fgrid { grid-template-columns: 1fr 1fr; } .fs-fgrid .fs-fbtn { grid-column: 1 / -1; } }
+        @media (max-width: 480px) { .fs-fgrid { grid-template-columns: 1fr; } }
+        .fs-seg { display: inline-flex; background: #f1f4f8; border-radius: 9px; padding: 3px; width: 100%; }
+        .fs-seg label { flex: 1; text-align: center; margin: 0; padding: 5px 8px; border-radius: 7px; font-size: .84rem; font-weight: 600; color: #4b5563; cursor: pointer; }
+        .fs-seg input { display: none; }
+        .fs-seg label:has(input:checked) { background: #fff; color: var(--rm-brand); box-shadow: 0 1px 2px rgba(15, 23, 42, .08); }
+        /* multi-select pickers (Select2) in the portal style */
+        .rm .select2-container--bootstrap-5 .select2-selection { border-radius: 9px; border-color: var(--rm-line); min-height: 38px; font-size: .9rem; }
+        .rm .select2-container--bootstrap-5.select2-container--focus .select2-selection { border-color: #9ab8f0; box-shadow: 0 0 0 3px rgba(53, 103, 214, .10); }
+        .rm .select2-container--bootstrap-5 .select2-selection--multiple .select2-selection__rendered .select2-selection__choice { background: var(--rm-brand-soft); border: 1px solid #cfdcf8; color: #1d4ab0; border-radius: 20px; font-size: .8rem; padding: 1px 8px; }
+        .rm .select2-container--bootstrap-5 .select2-selection--multiple .select2-selection__choice__remove { filter: hue-rotate(200deg); }
+        .rm .select2-container--bootstrap-5 .select2-dropdown { border-color: var(--rm-line); border-radius: 10px; box-shadow: 0 8px 24px rgba(15, 23, 42, .12); }
+        .rm .select2-container--bootstrap-5 .select2-results__option--highlighted { background: var(--rm-brand-soft) !important; color: #1d4ab0 !important; }
+        .rm .select2-container--bootstrap-5 .select2-results__option--selected { background: #f1f4f8; color: #1f2937; }
+        .fs-filter .select2-container--bootstrap-5 .select2-selection--multiple { display: flex; flex-wrap: wrap; align-items: center; padding: 3px 34px 3px 8px; }
+        .fs-filter .select2-container--bootstrap-5 .select2-selection--multiple .select2-selection__rendered { display: inline-flex !important; flex-wrap: wrap; gap: 3px; margin: 0; padding: 0; }
+        .fs-filter .select2-container--bootstrap-5 .select2-selection--multiple .select2-selection__rendered .select2-selection__choice { margin: 0; }
+        .fs-filter .select2-container--bootstrap-5 .select2-selection--multiple .select2-search { flex: 1 1 50px; display: inline-block; }
+        .fs-filter .select2-container--bootstrap-5 .select2-selection--multiple .select2-search .select2-search__field { margin: 0; height: 24px; width: 100% !important; }
     </style>
     <!-- CSS Library Files -->
     <link rel="stylesheet" href="https://cdn.datatables.net/2.1.4/css/dataTables.bootstrap5.css">
@@ -755,7 +769,7 @@ if ($fsR && ($fsRow = pg_fetch_assoc($fsR))) $fsStats = array_map('intval', $fsR
                                                                         <div class="fee-row">
                                                                             <div class="d-flex justify-content-between align-items-center mb-2">
                                                                                 <span class="fw-medium"><?= $category['category_name'] ?></span>
-                                                                                <span class="badge fee-type-badge <?= strtolower(str_replace(' ', '-', $category['fee_type'])) ?>">
+                                                                                <span class="fee-type-badge <?= strtolower(str_replace(' ', '-', $category['fee_type'])) ?>">
                                                                                     <?= $category['fee_type'] ?>
                                                                                 </span>
                                                                             </div>
@@ -779,92 +793,44 @@ if ($fsR && ($fsRow = pg_fetch_assoc($fsR))) $fsStats = array_map('intval', $fsR
                                                 </form>
                                                 </div></div>
                                                 <!-- Filter Section -->
-                                                <div class="filter-section mb-4">
-                                                    <h5><i class="fas fa-filter me-2"></i>Filter Standard Fee Structure</h5>
-                                                    <form method="get" action="">
-                                                        <div class="row">
-                                                            <div class="col-md-3">
-                                                                <label for="filter_class" class="form-label">Class</label>
-                                                                <select name="filter_class[]" id="filter_class" class="form-select select2" multiple="multiple">
-                                                                    <?php foreach ($classes as $class): ?>
-                                                                        <option value="<?= htmlspecialchars($class['class']) ?>"
-                                                                            <?= in_array((string)$class['class'], array_map('strval', $filterClass), true) ? 'selected' : '' ?>>
-                                                                            <?= htmlspecialchars($class['class']) ?>
-                                                                        </option>
-                                                                    <?php endforeach; ?>
-                                                                </select>
-                                                            </div>
-
-                                                            <div class="col-md-3">
-                                                                <label for="filter_student_type" class="form-label">Plans</label>
-                                                                <select name="filter_student_type[]" id="filter_student_type" class="form-select select2" multiple="multiple">
-                                                                    <?php foreach ($names as $name): ?>
-                                                                        <option value="<?= htmlspecialchars($name) ?>"
-                                                                            <?= in_array((string)$name, array_map('strval', $filterStudentType), true) ? 'selected' : '' ?>>
-                                                                            <?= htmlspecialchars($name) ?>
-                                                                        </option>
-                                                                    <?php endforeach; ?>
-                                                                </select>
-                                                            </div>
-                                                            <div class="col-md-3">
-                                                                <label for="filter_location" class="form-label">Location</label>
-                                                                <select name="filter_location[]" id="filter_location" class="form-select select2" multiple="multiple">
-                                                                    <?php foreach ($locations as $loc): ?>
-                                                                        <option value="<?= (int)$loc['id'] ?>"
-                                                                            <?= in_array((int)$loc['id'], array_map('intval', $filterLocation), true) ? 'selected' : '' ?>>
-                                                                            <?= htmlspecialchars($loc['name']) ?>
-                                                                        </option>
-                                                                    <?php endforeach; ?>
-                                                                </select>
-                                                            </div>
-
-                                                            <div class="col-md-3">
-                                                                <label for="filter_division" class="form-label">Division</label>
-                                                                <select name="filter_division[]" id="filter_division" class="form-select select2" multiple="multiple">
-                                                                    <?php foreach ($divisions as $division): ?>
-                                                                        <option value="<?= htmlspecialchars($division) ?>"
-                                                                            <?= in_array((string)$division, array_map('strval', $filterDivision), true) ? 'selected' : '' ?>>
-                                                                            <?= htmlspecialchars($division) ?>
-                                                                        </option>
-                                                                    <?php endforeach; ?>
-                                                                </select>
-                                                            </div>
-
-                                                            <div class="col-md-3">
-                                                                <label for="filter_category" class="form-label">Fee Type</label>
-                                                                <select name="filter_category[]" id="filter_category" class="form-select select2" multiple="multiple">
-                                                                    <?php foreach ($categories as $category): ?>
-                                                                        <option value="<?= $category['id'] ?>"
-                                                                            <?= in_array((int)$category['id'], array_map('intval', $filterCategory), true) ? 'selected' : '' ?>>
-                                                                            <?= htmlspecialchars($category['category_name']) ?>
-                                                                        </option>
-                                                                    <?php endforeach; ?>
-                                                                </select>
-                                                            </div>
-
-                                                            <div class="col-md-3">
-                                                                <label for="filter_status" class="form-label">Status</label>
-                                                                <select name="filter_status" id="filter_status" class="form-select select2">
-                                                                    <option value="">-- Select Status --</option>
-                                                                    <option value="active" <?= (isset($filterStatus) && $filterStatus === 'active') ? 'selected' : '' ?>>Active</option>
-                                                                    <option value="inactive" <?= (isset($filterStatus) && $filterStatus === 'inactive') ? 'selected' : '' ?>>Inactive</option>
-                                                                </select>
-                                                            </div>
-                                                            <!-- Add this to both filter forms (standard and student-specific) -->
-                                                            <input type="hidden" name="tab" value="<?= isset($_GET['tab']) ? htmlspecialchars($_GET['tab']) : 'multiple' ?>">
-
-                                                            <div class="col-md-3 align-self-end">
-                                                                <button type="submit" class="btn btn-primary filter-btn">
-                                                                    <i class="fas fa-filter me-1"></i> Apply Filters
-                                                                </button>
-                                                                <a href="fee_structure_management.php" class="btn btn-secondary reset-btn">
-                                                                    <i class="fas fa-times me-1"></i> Reset
-                                                                </a>
-                                                            </div>
+                                                <?php $fActive = count($filterClass) + count($filterStudentType) + count($filterLocation) + count($filterDivision) + count($filterCategory) + ($filterStatus !== '' && $filterStatus !== null ? 1 : 0); ?>
+                                                <form method="get" action="" class="fs-filter mb-4" id="fsFilter">
+                                                    <div class="fs-fhead">
+                                                        <b><i class="bi bi-funnel me-1"></i> Find fees</b>
+                                                        <span class="ui-sub"><?= $fActive ? $fActive . ' filter' . ($fActive === 1 ? '' : 's') . ' on' : 'Choose one or more filters' ?></span>
+                                                    </div>
+                                                    <div class="fs-fgrid">
+                                                        <div><label for="filter_class" class="form-label">Class</label>
+                                                            <select name="filter_class[]" id="filter_class" class="form-select fs-multi" multiple data-placeholder="All classes">
+                                                                <?php foreach ($classes as $class): ?><option value="<?= htmlspecialchars($class['class']) ?>" <?= in_array((string)$class['class'], array_map('strval', $filterClass), true) ? 'selected' : '' ?>><?= htmlspecialchars($class['class']) ?></option><?php endforeach; ?>
+                                                            </select></div>
+                                                        <div><label for="filter_student_type" class="form-label">Plan</label>
+                                                            <select name="filter_student_type[]" id="filter_student_type" class="form-select fs-multi" multiple data-placeholder="All plans">
+                                                                <?php foreach ($names as $name): ?><option value="<?= htmlspecialchars($name) ?>" <?= in_array((string)$name, array_map('strval', $filterStudentType), true) ? 'selected' : '' ?>><?= htmlspecialchars($name) ?></option><?php endforeach; ?>
+                                                            </select></div>
+                                                        <div><label for="filter_location" class="form-label">Location</label>
+                                                            <select name="filter_location[]" id="filter_location" class="form-select fs-multi" multiple data-placeholder="All locations">
+                                                                <?php foreach ($locations as $loc): ?><option value="<?= (int)$loc['id'] ?>" <?= in_array((int)$loc['id'], array_map('intval', $filterLocation), true) ? 'selected' : '' ?>><?= htmlspecialchars($loc['name']) ?></option><?php endforeach; ?>
+                                                            </select></div>
+                                                        <div><label for="filter_division" class="form-label">Division</label>
+                                                            <select name="filter_division[]" id="filter_division" class="form-select fs-multi" multiple data-placeholder="All divisions">
+                                                                <?php foreach ($divisions as $division): ?><option value="<?= htmlspecialchars($division) ?>" <?= in_array((string)$division, array_map('strval', $filterDivision), true) ? 'selected' : '' ?>><?= htmlspecialchars($division) ?></option><?php endforeach; ?>
+                                                            </select></div>
+                                                        <div><label for="filter_category" class="form-label">Fee type</label>
+                                                            <select name="filter_category[]" id="filter_category" class="form-select fs-multi" multiple data-placeholder="All fee types">
+                                                                <?php foreach ($categories as $category): ?><option value="<?= $category['id'] ?>" <?= in_array((int)$category['id'], array_map('intval', $filterCategory), true) ? 'selected' : '' ?>><?= htmlspecialchars($category['category_name']) ?></option><?php endforeach; ?>
+                                                            </select></div>
+                                                        <div><label class="form-label d-block">Status</label>
+                                                            <div class="fs-seg" role="radiogroup" aria-label="Status">
+                                                                <?php foreach (['' => 'All', 'active' => 'Active', 'inactive' => 'Inactive'] as $v => $l): ?><label><input type="radio" name="filter_status" value="<?= $v ?>" <?= (string)($filterStatus ?? '') === (string)$v ? 'checked' : '' ?>><?= $l ?></label><?php endforeach; ?>
+                                                            </div></div>
+                                                        <input type="hidden" name="tab" value="<?= isset($_GET['tab']) ? htmlspecialchars($_GET['tab']) : 'multiple' ?>">
+                                                        <div class="fs-fbtn">
+                                                            <button type="submit" class="btn btn-primary" id="fsGo"><i class="bi bi-search me-1"></i>Show fees</button>
+                                                            <?php if ($fActive): ?><a href="fee_structure_management.php" class="btn btn-light">Clear</a><?php endif; ?>
                                                         </div>
-                                                    </form>
-
-                                                </div>
+                                                    </div>
+                                                </form>
 
                                                 <!-- Standard Fee Structure Table -->
                                                 <div class="mb-4">
@@ -911,9 +877,9 @@ if ($fsR && ($fsRow = pg_fetch_assoc($fsR))) $fsStats = array_map('intval', $fsR
                                                                                 empty($filterClass) && empty($filterStudentType) && empty($filterCategory)
                                                                                 && empty($filterDivision) && empty($filterStatus) && empty($filterLocation)
                                                                             ): ?>
-                                                                                Please select at least one filter to view the fee structure.
+                                                                                <div class="rm-empty py-4"><i class="bi bi-funnel d-block mb-1" style="font-size:1.6rem"></i>Choose a class, plan, location or fee type above and press <b>Show fees</b>.</div>
                                                                             <?php else: ?>
-                                                                                No fee structure found matching your criteria.
+                                                                                <div class="rm-empty py-4">No fees match these filters.</div>
                                                                             <?php endif; ?>
                                                                         </td>
                                                                     </tr>
@@ -931,7 +897,7 @@ if ($fsR && ($fsRow = pg_fetch_assoc($fsR))) $fsStats = array_map('intval', $fsR
                                                                             <td><?= $fee['class'] ?></td>
                                                                             <td><?= $fee['student_type'] ?></td>
                                                                             <td><?= htmlspecialchars($fee['location_name'] ?? 'All') ?></td>
-                                                                            <td><?= $fee['category_name'] ?></td>
+                                                                            <td><?= htmlspecialchars($fee['category_name']) ?><?php if (!empty($fee['fee_type'])): ?> <span class="fee-type-badge <?= strtolower(str_replace(' ', '-', $fee['fee_type'])) ?>"><?= htmlspecialchars($fee['fee_type']) ?></span><?php endif; ?></td>
                                                                             <td>₹<?= number_format($fee['amount'], 2) ?></td>
                                                                             <td><?= date('d-M-Y', strtotime($fee['effective_from'])) ?></td>
                                                                             <td>
@@ -1199,7 +1165,7 @@ if ($fsR && ($fsRow = pg_fetch_assoc($fsR))) $fsStats = array_map('intval', $fsR
                                                                                 <td><?= htmlspecialchars($fee['class']) ?></td>
                                                                                 <td><?= htmlspecialchars($fee['category_name']) ?></td>
                                                                                 <td>
-                                                                                    <span class="badge fee-type-badge <?= strtolower(str_replace(' ', '-', $fee['fee_type'])) ?>">
+                                                                                    <span class="fee-type-badge <?= strtolower(str_replace(' ', '-', $fee['fee_type'])) ?>">
                                                                                         <?= htmlspecialchars($fee['fee_type']) ?>
                                                                                     </span>
                                                                                 </td>
@@ -1462,6 +1428,7 @@ if ($fsR && ($fsRow = pg_fetch_assoc($fsR))) $fsStats = array_map('intval', $fsR
             }
 
             // Bulk Selection Functionality
+            window.setupBulkActions = setupBulkActions;   // also used by the table's redraw callback (another script block)
             function setupBulkActions(tableType) {
                 const selectAll = $(`#selectAll${tableType}`);
                 const checkboxes = $(`.fee-checkbox[data-fee-type="${tableType.toLowerCase()}"]`);
@@ -1795,6 +1762,11 @@ if ($fsR && ($fsRow = pg_fetch_assoc($fsR))) $fsStats = array_map('intval', $fsR
                 allowClear: true,
                 theme: 'bootstrap-5'
             });
+            // filter pickers: type to search, pick several, chips show what is chosen
+            $('.fs-multi').each(function() {
+                $(this).select2({ width: '100%', theme: 'bootstrap-5', placeholder: this.dataset.placeholder, allowClear: true, closeOnSelect: false });
+            });
+            $('#fsFilter').on('submit', function() { $('#fsGo').prop('disabled', true).html('<span class="spinner-border spinner-border-sm me-1"></span>Loading…'); });
         });
     </script>
 
@@ -2009,9 +1981,9 @@ if ($fsR && ($fsRow = pg_fetch_assoc($fsR))) $fsStats = array_map('intval', $fsR
 
                 data.forEach(record => {
                     const rowClass = record.is_valid ? '' : 'table-danger';
-                    const statusClass = record.status === 'Error' ? 'badge bg-danger' :
-                        record.status === 'Imported' ? 'badge bg-success' :
-                        record.status === 'Pending' ? 'badge bg-warning' : 'badge bg-secondary';
+                    const statusClass = record.status === 'Error' ? 'rm-pill bad' :
+                        record.status === 'Imported' ? 'rm-pill ok' :
+                        record.status === 'Pending' ? 'rm-pill wait' : 'rm-pill muted';
 
                     const row = `
                 <tr class="${rowClass}">

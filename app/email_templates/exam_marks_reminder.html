@@ -1,0 +1,31 @@
+{{subject}}
+Reminder: please enter the exam marks that are still missing. Open the marks entry page: {{link}}
+<!DOCTYPE html>
+<html>
+
+<head>
+    <title>Exam marks reminder</title>
+</head>
+
+<body style="font-family: Arial, Helvetica, sans-serif; color: #222; line-height: 1.5;">
+    <p>Dear {{teacher_name}},</p>
+    <p>The marks below for <b>{{exam_label}}</b> are not complete yet. Please enter them on the portal as soon as possible.</p>
+    <table cellpadding="6" cellspacing="0" style="border-collapse: collapse; font-size: 14px;">
+        <tr style="background: #f3f5f8;">
+            <th align="left" style="border: 1px solid #dde2ea;">Subject</th>
+            <th align="left" style="border: 1px solid #dde2ea;">Class</th>
+            <th align="left" style="border: 1px solid #dde2ea;">Part</th>
+            <th align="left" style="border: 1px solid #dde2ea;">Exam date</th>
+            <th align="right" style="border: 1px solid #dde2ea;">Marks missing</th>
+            <th align="left" style="border: 1px solid #dde2ea;"></th>
+        </tr>
+        {{rows_html}}
+    </table>
+    <p>{{note_html}}</p>
+    <p><a href="{{link}}" style="display:inline-block;background:#4154f1;color:#fff;text-decoration:none;padding:9px 18px;border-radius:6px;">Open marks entry</a></p>
+    <p>Regards,<br>{{sender_name}}<br>Rina Shiksha Sahayak Foundation</p>
+    <p style="color:#777;font-size:12px;">If the button does not work, copy this link into your browser: {{link}}</p>
+    <p style="color:#777;font-size:12px;">This is a system generated email.</p>
+</body>
+
+</html>
