@@ -2,6 +2,7 @@
 require_once __DIR__ . "/../../bootstrap.php";
 include("../../util/login_util.php");
 require_once __DIR__ . "/../../util/ui_util.php";
+require_once __DIR__ . "/../../util/report_card.php";   // rc_exam_attendance(): same absent rule as the report card
 
 if (!isLoggedIn("aid")) {
     $_SESSION["login_redirect"] = $_SERVER["PHP_SELF"];
@@ -16,6 +17,9 @@ date_default_timezone_set('Asia/Kolkata');
  * Marks entry for one exam (exam_id). Admins and Offline Managers see every exam; a teacher sees exams they examine.
  * Saving works as before: only changed marks are written (empty = clear, not a number = ignored), each change goes to
  * exam_update_history. A disabled (unlinked) exam is read-only. Saving now also checks that the person may edit the exam.
+ * Each written / viva box also shows the attendance on that exam date by the report card's rule (util/report_card.php):
+ * absent there means the report card prints A and counts 0 whatever is typed, unless a re-exam is recorded (reexam.php).
+ * Marks can still be entered – the page only explains what the report card will do.
  */
 $h = fn($v) => htmlspecialchars((string)($v ?? ''), ENT_QUOTES, 'UTF-8');
 $canAll = $role === 'Admin' || $role === 'Offline Manager';
@@ -128,6 +132,19 @@ $W = $exam && stripos((string)$exam['exam_mode'], 'Written') !== false;
 $V = $exam && stripos((string)$exam['exam_mode'], 'Viva') !== false;
 $fw = $exam ? (float)$exam['full_marks_written'] : 0; $fv = $exam ? (float)$exam['full_marks_viva'] : 0;
 $num = fn($v) => $v === null || $v === '' ? '' : (strpos((string)$v, '.') !== false ? rtrim(rtrim((string)$v, '0'), '.') : (string)$v);   // 80.00 → 80, 0 stays 0
+$att = $exam ? rc_exam_attendance($con, $exam_id) : [];
+$cnt = ['w' => ['A' => 0, 'R' => 0], 'v' => ['A' => 0, 'R' => 0]];
+foreach ($results as $r) foreach (['w', 'v'] as $m) { $c = $att[$r['student_id']][$m] ?? null; if (isset($cnt[$m][$c])) $cnt[$m][$c]++; }
+$fmtShort = fn($d) => $d ? date('j M', strtotime($d)) : '';
+/** small line under a marks box: only for absent / re-exam / holiday – nothing for the usual case */
+$attNote = function (?string $code, ?string $date) use ($fmtShort): string {
+    switch ($code) {
+        case 'A': return '<div class="att a" data-att="A">Absent on ' . $fmtShort($date) . '</div>';
+        case 'R': return '<div class="att">Re-exam recorded</div>';
+        case 'H': return '<div class="att">Holiday / no class that day</div>';
+        default: return '';
+    }
+};
 $gotW = count(array_filter($results, fn($r) => $r['written_marks'] !== null));
 $gotV = count(array_filter($results, fn($r) => $r['viva_marks'] !== null));
 ?>
@@ -170,6 +187,13 @@ $gotV = count(array_filter($results, fn($r) => $r['viva_marks'] !== null));
         .mu-bar { position: sticky; bottom: 0; z-index: 20; background: rgba(255, 255, 255, .96); backdrop-filter: blur(6px); border-top: 1px solid var(--rm-line); padding: 10px 16px; display: flex; align-items: center; gap: 12px; flex-wrap: wrap; border-radius: 0 0 var(--rm-radius) var(--rm-radius); }
         .mu-bar .chg { color: #8a5a00; font-size: .86rem; }
         .mu-bar .last { margin-left: auto; font-size: .8rem; color: var(--rm-sub); }
+        table.ui-t.mu .att { font-size: .72rem; color: var(--rm-sub); margin-top: 3px; text-align: right; padding-right: 30px; white-space: nowrap; }
+        table.ui-t.mu .att.a { color: #b3261e; }
+        table.ui-t.mu .att.warn { color: #8a5a00; white-space: normal; max-width: 230px; margin-left: auto; }
+        table.ui-t.mu .att.warn a { color: inherit; text-decoration: underline; }
+        table.ui-t.mu input.mk.absent-typed { border-color: #f0a330; }
+        .mu-att { font-size: .8rem; color: var(--rm-sub); margin-top: 10px; }
+        .mu-att b { color: #374151; font-weight: 600; }
     </style>
 </head>
 
@@ -212,6 +236,14 @@ $gotV = count(array_filter($results, fn($r) => $r['viva_marks'] !== null));
                             <?php if ($W): ?><div><div class="ui-sub">Written entered <b id="pW"><?= $gotW ?></b> / <?= count($results) ?></div><div class="bar"><i id="bW" style="width:<?= count($results) ? round(100 * $gotW / count($results)) : 0 ?>%"></i></div></div><?php endif; ?>
                             <?php if ($V): ?><div><div class="ui-sub">Viva entered <b id="pV"><?= $gotV ?></b> / <?= count($results) ?></div><div class="bar"><i id="bV" style="width:<?= count($results) ? round(100 * $gotV / count($results)) : 0 ?>%"></i></div></div><?php endif; ?>
                         </div>
+                        <?php $parts = [];
+                        foreach (['w' => $W ? 'Written' : null, 'v' => $V ? 'Viva' : null] as $m => $lbl) {
+                            if (!$lbl || (!$cnt[$m]['A'] && !$cnt[$m]['R'])) continue;
+                            $parts[] = '<b>' . $lbl . '</b> ' . implode(' · ', array_filter([$cnt[$m]['A'] ? $cnt[$m]['A'] . ' absent' : '', $cnt[$m]['R'] ? $cnt[$m]['R'] . ' re-exam' : '']));
+                        }
+                        if ($parts): ?>
+                            <div class="mu-att">Attendance on the exam date: <?= implode(' &nbsp;·&nbsp; ', $parts) ?>. Absent students show <b>A</b> on the report card and get 0, unless a re-exam is recorded.</div>
+                        <?php endif; ?>
                     </div>
                     <div class="mu-facts">
                         <?php if ($W): ?>
@@ -229,7 +261,8 @@ $gotV = count(array_filter($results, fn($r) => $r['viva_marks'] !== null));
                     <input type="hidden" name="exam_id" value="<?= $h($exam['exam_id']) ?>">
                     <div class="mu-tools">
                         <input type="search" class="form-control form-control-sm" id="muSearch" placeholder="Find a student" aria-label="Find a student">
-                        <span class="ui-sub">Enter moves to the next box · leave a box empty to clear a mark</span>
+                        <?php if ($cnt['w']['A'] || $cnt['v']['A']): ?><label class="form-check-label small d-inline-flex align-items-center gap-1"><input type="checkbox" class="form-check-input m-0" id="muAbsent"> Show only absent</label><?php endif; ?>
+                        <span class="ui-sub ms-auto">Enter moves to the next box · leave a box empty to clear a mark</span>
                     </div>
                     <fieldset <?= $readOnly ? 'disabled' : '' ?>>
                         <div class="table-responsive">
@@ -239,13 +272,14 @@ $gotV = count(array_filter($results, fn($r) => $r['viva_marks'] !== null));
                                     <?php if ($V): ?><th class="num">Viva</th><?php endif; ?>
                                     <?php if ($W && $V): ?><th class="num">Total</th><?php endif; ?></tr></thead>
                                 <tbody>
-                                    <?php foreach ($results as $i => $row): $k = $h($row['exam_id'] . '_' . $row['student_id']); ?>
-                                        <tr data-find="<?= $h(mb_strtolower($row['student_id'] . ' ' . $row['studentname'])) ?>">
+                                    <?php foreach ($results as $i => $row): $k = $h($row['exam_id'] . '_' . $row['student_id']);
+                                        $aw = $W ? ($att[$row['student_id']]['w'] ?? null) : null; $av = $V ? ($att[$row['student_id']]['v'] ?? null) : null; ?>
+                                        <tr data-absent="<?= ($aw === 'A' || $av === 'A') ? 1 : 0 ?>" data-find="<?= $h(mb_strtolower($row['student_id'] . ' ' . $row['studentname'])) ?>">
                                             <td class="ui-sub"><?= $i + 1 ?></td>
                                             <td><?= $h($row['studentname']) ?><div class="meta"><?= $h($row['student_id']) ?> · <?= $h($row['category']) ?></div></td>
                                             <td><?= $h($row['class']) ?></td>
-                                            <?php if ($W): ?><td class="num text-nowrap"><input type="number" step="0.01" min="0" max="<?= $h($num($exam['full_marks_written'])) ?>" class="form-control form-control-sm d-inline-block mk" data-m="w" data-orig="<?= $h($num($row['written_marks'])) ?>" name="written_marks[<?= $k ?>]" value="<?= $h($num($row['written_marks'])) ?>" aria-label="Written marks for <?= $h($row['studentname']) ?>"><span class="of">/ <?= $h($num($exam['full_marks_written'])) ?></span></td><?php endif; ?>
-                                            <?php if ($V): ?><td class="num text-nowrap"><input type="number" step="0.01" min="0" max="<?= $h($num($exam['full_marks_viva'])) ?>" class="form-control form-control-sm d-inline-block mk" data-m="v" data-orig="<?= $h($num($row['viva_marks'])) ?>" name="viva_marks[<?= $k ?>]" value="<?= $h($num($row['viva_marks'])) ?>" aria-label="Viva marks for <?= $h($row['studentname']) ?>"><span class="of">/ <?= $h($num($exam['full_marks_viva'])) ?></span></td><?php endif; ?>
+                                            <?php if ($W): ?><td class="num text-nowrap"><input type="number" step="0.01" min="0" max="<?= $h($num($exam['full_marks_written'])) ?>" class="form-control form-control-sm d-inline-block mk" data-m="w" data-orig="<?= $h($num($row['written_marks'])) ?>" name="written_marks[<?= $k ?>]" value="<?= $h($num($row['written_marks'])) ?>"<?= $aw === 'A' ? ' placeholder="A" data-absent="1"' : '' ?> aria-label="Written marks for <?= $h($row['studentname']) ?>"><span class="of">/ <?= $h($num($exam['full_marks_written'])) ?></span><?= $attNote($aw, $exam['exam_date_written']) ?></td><?php endif; ?>
+                                            <?php if ($V): ?><td class="num text-nowrap"><input type="number" step="0.01" min="0" max="<?= $h($num($exam['full_marks_viva'])) ?>" class="form-control form-control-sm d-inline-block mk" data-m="v" data-orig="<?= $h($num($row['viva_marks'])) ?>" name="viva_marks[<?= $k ?>]" value="<?= $h($num($row['viva_marks'])) ?>"<?= $av === 'A' ? ' placeholder="A" data-absent="1"' : '' ?> aria-label="Viva marks for <?= $h($row['studentname']) ?>"><span class="of">/ <?= $h($num($exam['full_marks_viva'])) ?></span><?= $attNote($av, $exam['exam_date_viva']) ?></td><?php endif; ?>
                                             <?php if ($W && $V): ?><td class="num tot"></td><?php endif; ?>
                                         </tr>
                                     <?php endforeach; ?>
@@ -281,6 +315,17 @@ $gotV = count(array_filter($results, fn($r) => $r['viva_marks'] !== null));
                     const changed = val !== i.dataset.orig && !(val !== '' && i.dataset.orig !== '' && +val === +i.dataset.orig);
                     i.classList.toggle('chg', changed && !isBad); if (changed) chg++;
                     if (val !== '') { if (i.dataset.m === 'w') w++; else v++; }
+                    // absent by attendance but a mark typed: say what the report card will do
+                    if (i.dataset.absent) {
+                        const note = i.parentElement.querySelector('.att');
+                        const typed = val !== '';
+                        i.classList.toggle('absent-typed', typed);
+                        if (note) {
+                            if (!note.dataset.base) note.dataset.base = note.textContent;
+                            note.className = 'att ' + (typed ? 'warn' : 'a');
+                            note.innerHTML = typed ? note.dataset.base + ' – the report card will show A, not this mark. Record a <a href="reexam.php" target="_blank">re-exam</a> or correct the attendance.' : note.dataset.base;
+                        }
+                    }
                 });
                 form.querySelectorAll('tbody tr').forEach(tr => {
                     const t = tr.querySelector('.tot'); if (!t) return;
@@ -304,10 +349,12 @@ $gotV = count(array_filter($results, fn($r) => $r['viva_marks'] !== null));
                 });
                 i.addEventListener('wheel', e => { if (document.activeElement === i) e.preventDefault(); }, { passive: false });   // no accidental scroll changes
             });
-            document.getElementById('muSearch').addEventListener('input', e => {
-                const q = e.target.value.trim().toLowerCase();
-                form.querySelectorAll('tbody tr').forEach(tr => tr.style.display = !q || tr.dataset.find.includes(q) ? '' : 'none');
-            });
+            const filterRows = () => {
+                const q = document.getElementById('muSearch').value.trim().toLowerCase(), ab = document.getElementById('muAbsent');
+                form.querySelectorAll('tbody tr').forEach(tr => tr.style.display = (!q || tr.dataset.find.includes(q)) && (!ab || !ab.checked || tr.dataset.absent === '1') ? '' : 'none');
+            };
+            document.getElementById('muSearch').addEventListener('input', filterRows);
+            if (document.getElementById('muAbsent')) document.getElementById('muAbsent').addEventListener('change', filterRows);
             form.addEventListener('submit', () => { dirty = false; });
             window.addEventListener('beforeunload', e => { if (dirty) { e.preventDefault(); e.returnValue = ''; } });
             refresh();

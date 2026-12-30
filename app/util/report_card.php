@@ -77,6 +77,60 @@ function rc_punch_days($con, string $studentId, string $from, string $to): strin
     return $cache[$k] = '{' . implode(',', $days) . '}';
 }
 
+/**
+ * Attendance status of a student on an exam date – the one rule used by the report card and by marks entry
+ * (rssi-member/exam_marks_upload.php), so both always agree. Needs the student row aliased "student".
+ *   $dt       SQL for the exam date        $present  SQL that is true when the student punched in that day
+ *   $sid      SQL for the student id (for the re-exam check)
+ * Result: 'A' absent (a class day that has passed, no punch, no re-exam) – the report card shows A and counts 0;
+ *         'P' present; 'R' re-exam recorded for that date; 'H' holiday or class-day exception;
+ *         'F' date still to come (or today before class starts); 'N' not counted (no date, before admission, not a class day).
+ * The report card only acts on 'A'.
+ */
+function rc_att_case_sql(string $dt, string $present, string $sid): string
+{
+    return "CASE
+                    WHEN $dt IS NULL OR $dt < student.doa THEN 'N'
+                    WHEN $present THEN 'P'
+                    WHEN EXISTS (SELECT 1 FROM holidays h JOIN office_locations ol ON ol.id = h.location
+                                 WHERE h.holiday_date = $dt AND ol.id::text = student.preferredbranch::text) THEN 'H'
+                    WHEN EXISTS (SELECT 1 FROM student_class_days_exceptions e JOIN student_exception_mapping m ON e.exception_id = m.exception_id
+                                 WHERE m.student_id = student.student_id AND e.exception_date = $dt) THEN 'H'
+                    WHEN EXISTS (SELECT 1 FROM reexamination r WHERE r.student_id = $sid AND r.date = $dt) THEN 'R'
+                    WHEN EXISTS (SELECT 1 FROM student_class_days cw JOIN office_locations ol ON ol.id = cw.location
+                                 WHERE cw.category = student.category AND ol.id::text = student.preferredbranch::text
+                                   AND cw.effective_from <= $dt AND (cw.effective_to IS NULL OR cw.effective_to >= $dt)
+                                   AND LOWER(cw.class_days) LIKE '%' || (ARRAY['sun','mon','tue','wed','thu','fri','sat'])[EXTRACT(DOW FROM $dt)::int + 1] || '%'
+                                   AND ($dt < CURRENT_DATE OR ($dt = CURRENT_DATE AND CURRENT_TIME >= cw.class_start_time))) THEN 'A'
+                    WHEN $dt >= CURRENT_DATE THEN 'F'
+                    ELSE 'N'
+                END";
+}
+
+/**
+ * Written / viva attendance status of every student of one exam (see rc_att_case_sql), for marks entry.
+ * Returns [student_id => ['w' => code|null, 'v' => code|null, 're' => re-exam date or null]] – null when that part has no date.
+ */
+function rc_exam_attendance($con, string $examId): array
+{
+    $present = "EXISTS (SELECT 1 FROM attendance a WHERE TRIM(a.user_id::text) = TRIM(student.student_id::text) AND a.punch_in >= d.dt AND a.punch_in < (d.dt + 1))";
+    $r = @pg_query_params($con, "
+        SELECT emd.student_id, att.w, att.v
+        FROM exam_marks_data emd
+        JOIN exams ON exams.exam_id = emd.exam_id
+        JOIN rssimyprofile_student student ON student.student_id = emd.student_id
+        LEFT JOIN LATERAL (
+            SELECT MAX(s.status) FILTER (WHERE d.kind = 'W') AS w, MAX(s.status) FILTER (WHERE d.kind = 'V') AS v
+            FROM (VALUES ('W', exams.exam_date_written::date), ('V', exams.exam_date_viva::date)) AS d(kind, dt)
+            CROSS JOIN LATERAL (SELECT CASE WHEN d.dt IS NULL THEN NULL ELSE " . rc_att_case_sql('d.dt', $present, 'emd.student_id') . " END AS status) s
+        ) att ON true
+        WHERE emd.exam_id = $1", [$examId]);
+    if (!$r) { error_log('[rc_exam_attendance] ' . pg_last_error($con)); return []; }
+    $out = [];
+    foreach (pg_fetch_all($r) ?: [] as $x) $out[$x['student_id']] = ['w' => $x['w'], 'v' => $x['v']];
+    return $out;
+}
+
 /** Every subject row of every exam of the academic year, with absent status per component. */
 function rc_marks($con, string $studentId, string $academicYear): array
 {
@@ -96,21 +150,7 @@ function rc_marks($con, string $studentId, string $academicYear): array
                    MAX(s.status) FILTER (WHERE d.kind = 'V') AS viva_attendance_status
             FROM (VALUES ('W', exams.exam_date_written::date), ('V', exams.exam_date_viva::date)) AS d(kind, dt)
             CROSS JOIN LATERAL (
-                SELECT CASE
-                    WHEN d.dt IS NULL OR d.dt < student.doa THEN NULL
-                    WHEN d.dt = ANY($3::date[]) THEN 'P'
-                    WHEN EXISTS (SELECT 1 FROM holidays h JOIN office_locations ol ON ol.id = h.location
-                                 WHERE h.holiday_date = d.dt AND ol.id::text = student.preferredbranch::text) THEN NULL
-                    WHEN EXISTS (SELECT 1 FROM student_class_days_exceptions e JOIN student_exception_mapping m ON e.exception_id = m.exception_id
-                                 WHERE m.student_id = student.student_id AND e.exception_date = d.dt) THEN NULL
-                    WHEN EXISTS (SELECT 1 FROM reexamination r WHERE r.student_id = exam_marks_data.student_id AND r.date = d.dt) THEN NULL
-                    WHEN EXISTS (SELECT 1 FROM student_class_days cw JOIN office_locations ol ON ol.id = cw.location
-                                 WHERE cw.category = student.category AND ol.id::text = student.preferredbranch::text
-                                   AND cw.effective_from <= d.dt AND (cw.effective_to IS NULL OR cw.effective_to >= d.dt)
-                                   AND LOWER(cw.class_days) LIKE '%' || (ARRAY['sun','mon','tue','wed','thu','fri','sat'])[EXTRACT(DOW FROM d.dt)::int + 1] || '%'
-                                   AND (d.dt < CURRENT_DATE OR (d.dt = CURRENT_DATE AND CURRENT_TIME >= cw.class_start_time))) THEN 'A'
-                    ELSE NULL
-                END AS status
+                SELECT " . rc_att_case_sql('d.dt', 'd.dt = ANY($3::date[])', 'exam_marks_data.student_id') . " AS status
             ) s
         ) att ON true
         WHERE exam_marks_data.student_id = $1 AND exams.academic_year = $2", [$studentId, $academicYear, $punch]);
