@@ -142,7 +142,10 @@ $byCat = array_count_values(array_column($rows, 'category'));
                 <button class="btn btn-light btn-sm"><i class="bi bi-search"></i> Search</button>
                 <?php if ($search !== '' || $fcat !== '' || $selected_academic_year !== $current_academic_year): ?><a href="ams.php" class="btn btn-link btn-sm">Clear</a><?php endif; ?>
                 <span class="rm-meta ms-2"><?= count($rows) ?> notice<?= count($rows) === 1 ? '' : 's' ?><?php foreach ($byCat as $c => $n) echo ' · ' . $h($c) . ' ' . $n; ?></span>
-                <?php if ($canAdd): ?><button type="button" class="btn btn-primary btn-sm ms-auto" data-bs-toggle="modal" data-bs-target="#addModal"><i class="bi bi-plus-lg"></i> New notice</button><?php endif; ?>
+                <?php if ($canAdd): ?>
+                    <a href="notice_compose.php" class="btn btn-outline-primary btn-sm ms-auto"><i class="bi bi-pencil-square"></i> Write notice</a>
+                    <button type="button" class="btn btn-primary btn-sm" data-bs-toggle="modal" data-bs-target="#addModal"><i class="bi bi-plus-lg"></i> New notice</button>
+                <?php endif; ?>
             </form>
 
             <?php if (!$rows): ?>
@@ -161,7 +164,7 @@ $byCat = array_count_values(array_column($rows, 'category'));
                                 <div class="rm-meta mt-1"><?= $h(date('d M Y, g:i a', strtotime($n['date']))) ?> · <?= $h($n['issuedby_name'] ?: $n['issuedby']) ?></div>
                             </div>
                             <div class="am-side">
-                                <?php if (!empty($n['url'])): ?><a class="am-icon" href="<?= $h($n['url']) ?>" target="_blank" rel="noopener" title="Open document"><i class="bi bi-file-earmark-text"></i></a><?php endif; ?>
+                                <?php if (!empty($n['url'])): ?><a class="am-icon" href="<?= $h($n['url']) ?>" target="_blank" rel="noopener" title="<?= !empty($n['composed']) && $n['composed'] !== 'f' ? 'Open notice (share link)' : 'Open document' ?>"><i class="bi <?= !empty($n['composed']) && $n['composed'] !== 'f' ? 'bi-patch-check' : 'bi-file-earmark-text' ?>"></i></a><?php endif; ?>
                                 <?php if ($canEdit): ?><button type="button" class="am-icon js-edit" title="Edit details" data-id="<?= $h($n['noticeid']) ?>" data-subject="<?= $h($plain($n['subject'])) ?>" data-body="<?= $h($body) ?>"><i class="bi bi-pencil"></i></button><?php endif; ?>
                             </div>
                             <?php if ($body !== ''): ?>

@@ -1,0 +1,155 @@
+<?php
+/*
+ * Monthly ration eligibility (rssi-member/ration_eligibility.php). Needs migrations/ration_eligibility.sql.
+ *
+ * Each student category is linked to a rule set (several categories can share one) or marked not eligible.
+ * For a check you choose the ration month, the attendance date range and the month fees must be cleared up to.
+ * Every active student is then checked in this order:
+ *   1. attendance %   – same rule as the report card / attendance summary (rc_attendance in util/report_card.php)
+ *   2. payment plan   – the student's plan (Basic, Premium, …) in the ration month must be one the rule set allows
+ *   3. fees           – nothing due up to the "fees cleared up to" month (same calculation as Fee collection, util/fee_ledger.php)
+ *   4. ID card        – no ID card order whose payment is still pending (Paid / Fee Waived are fine); can be waived per student
+ * Students who pass every check that applies are eligible.
+ */
+require_once __DIR__ . '/report_card.php';
+require_once __DIR__ . '/fee_ledger.php';
+
+const RA_ID_PAID = ['paid', 'fee waived'];
+
+function ra_q($con, string $sql, array $p = []): array
+{
+    $r = @pg_query_params($con, $sql, $p);
+    if (!$r) { error_log('[ration] ' . pg_last_error($con)); return []; }
+    return pg_fetch_all($r) ?: [];
+}
+
+function ra_ready($con): bool
+{
+    $r = @pg_query($con, "SELECT to_regclass('public.ration_rule_sets') IS NOT NULL AND to_regclass('public.ration_category_rules') IS NOT NULL AND to_regclass('public.ration_runs') IS NOT NULL");
+    return $r && pg_fetch_result($r, 0, 0) === 't';
+}
+
+function ra_rule_sets($con): array
+{
+    $out = [];
+    foreach (ra_q($con, "SELECT id, name, min_attendance, array_to_json(plans) AS plans, require_fees, require_id_card FROM ration_rule_sets ORDER BY name") as $x) {
+        $x['plans'] = json_decode($x['plans'] ?: '[]', true) ?: [];
+        $x['require_fees'] = $x['require_fees'] === 't';
+        $x['require_id_card'] = $x['require_id_card'] === 't';
+        $x['min_attendance'] = (float)$x['min_attendance'];
+        $out[(int)$x['id']] = $x;
+    }
+    return $out;
+}
+
+/** category => rule set id (null = not eligible); categories with no row are "not set". */
+function ra_category_rules($con): array
+{
+    $out = [];
+    foreach (ra_q($con, "SELECT category, rule_set_id FROM ration_category_rules") as $x) $out[$x['category']] = $x['rule_set_id'] !== null ? (int)$x['rule_set_id'] : null;
+    return $out;
+}
+
+function ra_categories($con): array
+{
+    return array_column(ra_q($con, "SELECT DISTINCT category FROM rssimyprofile_student WHERE filterstatus = 'Active' AND category IS NOT NULL AND category <> '' ORDER BY 1"), 'category');
+}
+
+function ra_plans($con): array
+{
+    return array_column(ra_q($con, "SELECT DISTINCT category_type FROM student_category_history WHERE category_type IS NOT NULL AND category_type <> '' ORDER BY 1"), 'category_type');
+}
+
+/** Students with an ID card order still waiting for payment: student_id => "Unpaid (New, Ordered)". */
+function ra_unpaid_id_cards($con, array $ids): array
+{
+    if (!$ids) return [];
+    $out = [];
+    foreach (ra_q($con, "SELECT student_id, COALESCE(NULLIF(payment_status, ''), 'Not paid') AS pay, order_type, status FROM id_card_orders
+            WHERE student_id = ANY($1::text[]) AND LOWER(COALESCE(payment_status, '')) <> ALL($2::text[])
+              AND LOWER(COALESCE(status, '')) NOT IN ('cancelled', 'canceled', 'rejected')
+            ORDER BY order_date DESC NULLS LAST", [fl_pg_array($ids), fl_pg_array(RA_ID_PAID)]) as $x)
+        $out[$x['student_id']] = $out[$x['student_id']] ?? ($x['pay'] . ' (' . trim($x['order_type'] . ', ' . $x['status'], ', ') . ')');
+    return $out;
+}
+
+/**
+ * The check. Returns ['rows' => [...], 'counts' => [...]]; each row:
+ *   id, name, class, category, type ("LKG/Premium"), plan, att (% or null), due (up to the fees month), idcard (text or ''),
+ *   rule (rule set name or null), status: eligible | not_eligible_category | no_rule | attendance | plan | fees | id_card,
+ *   fails (every check that failed), id_only (true when the ID card is the only thing that stops the student)
+ */
+function ra_check($con, string $rationYm, string $attFrom, string $attTo, string $feesYm, string $centre = '', array $waived = []): array
+{
+    $sets = ra_rule_sets($con);
+    $catRule = ra_category_rules($con);
+    [$ry, $rm] = explode('-', $rationYm);
+    [$fy, $fm] = explode('-', $feesYm);
+    $base = ['status' => 'Active', 'year' => $ry, 'month' => $rm];
+    if ($centre !== '') $base['location'] = $centre;
+    $students = fl_fetch_students($con, $base);
+    $students = array_values(array_filter($students, fn($s) => $s['filterstatus'] === 'Active'));
+    $ids = array_column($students, 'student_id');
+    // plan in the ration month, and dues up to the fees month
+    $planRows = [];
+    foreach (fl_compute($con, $students, $ry, $rm) as $r) $planRows[$r['student_id']] = $r;
+    $dueRows = $planRows;
+    if ($feesYm !== $rationYm) {
+        $dueRows = [];
+        foreach (fl_compute($con, $students, $fy, $fm) as $r) $dueRows[$r['student_id']] = $r;
+    }
+    $idc = ra_unpaid_id_cards($con, $ids);
+    $waived = array_flip($waived);
+    $rows = []; $counts = ['all' => 0, 'eligible' => 0, 'attendance' => 0, 'plan' => 0, 'fees' => 0, 'id_card' => 0, 'not_eligible_category' => 0, 'no_rule' => 0, 'id_only' => 0, 'waived' => 0];
+    foreach ($students as $s) {
+        $sid = $s['student_id'];
+        $pr = $planRows[$sid] ?? [];
+        $row = ['id' => $sid, 'name' => $s['studentname'], 'class' => $s['class'], 'category' => $s['category'],
+                'type' => !empty($pr['no_active_plan']) ? '' : html_entity_decode((string)($pr['student_type'] ?? ''), ENT_QUOTES, 'UTF-8'),
+                'plan' => $pr['plan_type'] ?? '', 'att' => null, 'due' => round((float)($dueRows[$sid]['due_amount'] ?? 0), 2),
+                'idcard' => $idc[$sid] ?? '', 'rule' => null, 'fails' => [], 'id_only' => false, 'waived' => isset($waived[$sid])];
+        $counts['all']++;
+        if (!array_key_exists($s['category'], $catRule)) { $row['status'] = 'no_rule'; $counts['no_rule']++; $rows[] = $row; continue; }
+        $set = $catRule[$s['category']] !== null ? ($sets[$catRule[$s['category']]] ?? null) : null;
+        if (!$set) { $row['status'] = 'not_eligible_category'; $counts['not_eligible_category']++; $rows[] = $row; continue; }
+        $row['rule'] = $set['name'];
+        [$pct] = rc_attendance($con, $sid, $attFrom, $attTo);
+        $row['att'] = $pct;
+        if ($pct === null || $pct < $set['min_attendance']) $row['fails'][] = 'attendance';
+        if ($set['plans'] && !in_array($row['plan'], $set['plans'], true)) $row['fails'][] = 'plan';
+        if ($set['require_fees'] && $row['due'] > 0.009) $row['fails'][] = 'fees';
+        $idFail = $set['require_id_card'] && $row['idcard'] !== '';
+        if ($idFail && !$row['waived']) $row['fails'][] = 'id_card';
+        $row['id_only'] = $idFail && count(array_diff($row['fails'], ['id_card'])) === 0;   // only the ID card stands in the way
+        if ($row['id_only']) $counts['id_only']++;
+        if ($idFail && $row['waived'] && !array_diff($row['fails'], ['id_card'])) $counts['waived']++;
+        $row['status'] = $row['fails'] ? $row['fails'][0] : 'eligible';
+        $counts[$row['status']]++;
+        $rows[] = $row;
+    }
+    usort($rows, fn($a, $b) => [$a['status'] !== 'eligible', $a['class'], $a['name']] <=> [$b['status'] !== 'eligible', $b['class'], $b['name']]);
+    return ['rows' => $rows, 'counts' => $counts];
+}
+
+/** The ration notice text in the organisation's usual Hindi wording, with the eligible students' table. */
+function ra_notice_body(string $rationYm, string $distDate, string $distTime, array $eligible): string
+{
+    $e = fn($v) => htmlspecialchars((string)($v ?? ''), ENT_QUOTES, 'UTF-8');
+    $hiMonths = ['जनवरी', 'फरवरी', 'मार्च', 'अप्रैल', 'मई', 'जून', 'जुलाई', 'अगस्त', 'सितंबर', 'अक्टूबर', 'नवंबर', 'दिसंबर'];
+    $hiDays = ['रविवार', 'सोमवार', 'मंगलवार', 'बुधवार', 'गुरुवार', 'शुक्रवार', 'शनिवार'];
+    $mon = $hiMonths[(int)substr($rationYm, 5, 2) - 1];
+    $ts = strtotime($distDate) ?: time();
+    $dd = (int)date('j', $ts) . ' ' . $hiMonths[(int)date('n', $ts) - 1] . ' ' . date('Y', $ts) . ' (' . $hiDays[(int)date('w', $ts)] . ')';
+    $time = $distTime !== '' ? ' को ' . $e($distTime) . ' बजे' : ' को';
+    $h = '<p><b>प्रिय अभिभावकगण,</b></p>';
+    $h .= '<p>सभी अभिभावकों को सूचित किया जाता है कि ' . $mon . ' माह का राशन दिनांक ' . $e($dd) . $time . ' वितरित किया जाएगा।</p>';
+    $h .= '<p>जिन बच्चों को राशन प्राप्त होगा, उनके नाम निम्नलिखित हैं:</p>';
+    $h .= '<table><thead><tr><th>Student ID</th><th>Name</th><th>Class</th><th>Type</th><th>Attendance</th></tr></thead><tbody>';
+    foreach ($eligible as $r) {
+        $att = $r['att'] === null ? '' : rtrim(rtrim(number_format((float)$r['att'], 2, '.', ''), '0'), '.') . '%';
+        $h .= '<tr><td>' . $e($r['id']) . '</td><td>' . $e($r['name']) . '</td><td>' . $e($r['class']) . '</td><td>' . $e($r['type']) . '</td><td style="text-align:right">' . $e($att) . '</td></tr>';
+    }
+    $h .= '</tbody></table>';
+    $h .= '<p>सभी संबंधित अभिभावकों से अनुरोध है कि कृपया निर्धारित दिनांक एवं समय पर उपस्थित होकर अपने बच्चे का राशन प्राप्त करें।</p><p>धन्यवाद।</p>';
+    return $h;
+}

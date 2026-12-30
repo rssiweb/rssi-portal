@@ -1,0 +1,377 @@
+<?php
+require_once __DIR__ . "/../../bootstrap.php";
+include("../../util/login_util.php");
+require_once __DIR__ . "/../../util/ui_util.php";
+require_once __DIR__ . "/../../util/ration_util.php";
+
+if (!isLoggedIn("aid")) {
+    $_SESSION["login_redirect"] = $_SERVER["PHP_SELF"];
+    $_SESSION["login_redirect_params"] = $_GET;
+    header("Location: index.php");
+    exit;
+}
+validation();
+date_default_timezone_set('Asia/Kolkata');
+
+/*
+ * Ration eligibility (Admins and Offline Managers; rules: Admin). Rules and the order of the checks are explained in
+ * util/ration_util.php. Monthly check → review (waive unpaid ID cards for chosen students) → "Create ration notice",
+ * which opens Write notice (notice_compose.php) with the usual Hindi text and the eligible students' table ready to publish.
+ * Every check that leads to a notice is kept in ration_runs. Needs migrations/ration_eligibility.sql.
+ */
+require_once __DIR__ . '/config/menu_config.php';
+$h = fn($v) => htmlspecialchars((string)($v ?? ''), ENT_QUOTES, 'UTF-8');
+$isAdmin = $role === 'Admin';
+$canUse = $isAdmin || $role === 'Offline Manager' || (class_exists('MenuConfig') && MenuConfig::canAccessPage('ration_eligibility.php'));
+if (!$canUse) { http_response_code(403); exit('You do not have access to this page.'); }
+$ready = ra_ready($con);
+$me = (string)$associatenumber;
+$isYm = fn($v) => is_string($v) && preg_match('/^\d{4}-(0[1-9]|1[0-2])$/', $v);
+$isD = fn($v) => is_string($v) && preg_match('/^\d{4}-\d{2}-\d{2}$/', $v) && strtotime($v);
+$flash = $_SESSION['ra_flash'] ?? null; unset($_SESSION['ra_flash']);
+$back = function (string $msg, bool $ok = true, string $tab = 'rules') { $_SESSION['ra_flash'] = [$ok, $msg]; header('Location: ration_eligibility.php?tab=' . $tab); exit; };
+
+/* ------------------------------------------------------------ rules (Admin) */
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && in_array($_POST['action'] ?? '', ['set_save', 'set_delete', 'cats_save'], true)) {
+    if (!$isAdmin) $back('Only an Admin can change the rules.', false);
+    if (!$ready) $back('Please run migrations/ration_eligibility.sql first.', false);
+    $a = $_POST['action'];
+    if ($a === 'set_save') {
+        $id = (int)($_POST['id'] ?? 0);
+        $name = trim(mb_substr((string)($_POST['name'] ?? ''), 0, 80));
+        $att = (float)($_POST['min_attendance'] ?? 0);
+        $plans = array_values(array_intersect(ra_plans($con), (array)($_POST['plans'] ?? [])));
+        if ($name === '' || $att < 0 || $att > 100) $back('Give the rule set a name and an attendance % between 0 and 100.', false);
+        $p = [$name, $att, fl_pg_array($plans), !empty($_POST['require_fees']) ? 't' : 'f', !empty($_POST['require_id_card']) ? 't' : 'f', $me];
+        $r = $id ? pg_query_params($con, "UPDATE ration_rule_sets SET name = $1, min_attendance = $2, plans = $3::text[], require_fees = $4, require_id_card = $5, updated_by = $6, updated_at = now() WHERE id = $7", array_merge($p, [$id]))
+                 : pg_query_params($con, "INSERT INTO ration_rule_sets (name, min_attendance, plans, require_fees, require_id_card, updated_by) VALUES ($1, $2, $3::text[], $4, $5, $6)", $p);
+        $back($r ? 'Rule set "' . $name . '" saved.' : 'Could not save the rule set.', (bool)$r);
+    }
+    if ($a === 'set_delete') {
+        $r = pg_query_params($con, "DELETE FROM ration_rule_sets WHERE id = $1", [(int)($_POST['id'] ?? 0)]);
+        $back($r ? 'Rule set deleted. Categories that used it are now "not eligible" until you choose another.' : 'Could not delete.', (bool)$r);
+    }
+    if ($a === 'cats_save') {
+        $sets = ra_rule_sets($con);
+        pg_query($con, 'BEGIN');
+        $ok = true;
+        foreach (ra_categories($con) as $c) {
+            $v = (string)($_POST['cat'][$c] ?? '');
+            if ($v === '') { $ok = $ok && pg_query_params($con, "DELETE FROM ration_category_rules WHERE category = $1", [$c]); continue; }
+            $rid = $v === 'none' ? null : ((int)$v && isset($sets[(int)$v]) ? (int)$v : null);
+            $ok = $ok && pg_query_params($con, "INSERT INTO ration_category_rules (category, rule_set_id, updated_by, updated_at) VALUES ($1, $2, $3, now())
+                ON CONFLICT (category) DO UPDATE SET rule_set_id = EXCLUDED.rule_set_id, updated_by = EXCLUDED.updated_by, updated_at = now()", [$c, $rid, $me]);
+        }
+        pg_query($con, $ok ? 'COMMIT' : 'ROLLBACK');
+        $back($ok ? 'Categories saved.' : 'Could not save the categories.', $ok);
+    }
+}
+
+/* ------------------------------------------------------------ the check */
+$src = $_SERVER['REQUEST_METHOD'] === 'POST' ? $_POST : $_GET;
+$tab = in_array($_GET['tab'] ?? '', ['check', 'rules', 'history'], true) ? $_GET['tab'] : 'check';
+$prevM = date('Y-m', strtotime('first day of last month'));
+$rationYm = $isYm($src['ration_month'] ?? '') ? $src['ration_month'] : date('Y-m');
+$attFrom = $isD($src['att_from'] ?? '') ? $src['att_from'] : $prevM . '-01';
+$attTo = $isD($src['att_to'] ?? '') ? $src['att_to'] : date('Y-m-t', strtotime($prevM . '-01'));
+if ($attFrom > $attTo) [$attFrom, $attTo] = [$attTo, $attFrom];
+$feesYm = $isYm($src['fees_through'] ?? '') ? $src['fees_through'] : $rationYm;
+$centre = preg_match('/^\d+$/', (string)($src['centre'] ?? '')) ? (string)$src['centre'] : '';
+$waived = array_values(array_filter(array_map('strval', (array)($src['waive'] ?? []))));
+$run = !empty($src['run']) && $ready;
+$res = $run ? ra_check($con, $rationYm, $attFrom, $attTo, $feesYm, $centre, $waived) : null;
+
+// create the ration notice: keep the check, hand the text to Write notice
+if ($run && ($_POST['action'] ?? '') === 'notice') {
+    $elig = array_values(array_filter($res['rows'], fn($r) => $r['status'] === 'eligible'));
+    $dist = $isD($_POST['dist_date'] ?? '') ? $_POST['dist_date'] : date('Y-m-t', strtotime($rationYm . '-01'));
+    $time = trim(mb_substr((string)($_POST['dist_time'] ?? ''), 0, 20));
+    $keep = array_map(fn($r) => ['id' => $r['id'], 'name' => $r['name'], 'class' => $r['class'], 'type' => $r['type'], 'attendance' => $r['att']], $elig);
+    $rr = pg_query_params($con, "INSERT INTO ration_runs (ration_month, att_from, att_to, fees_through, centre, waived_id_card, eligible, summary, created_by)
+        VALUES ($1, $2, $3, $4, NULLIF($5, ''), $6::text[], $7::jsonb, $8::jsonb, $9) RETURNING id",
+        [$rationYm, $attFrom, $attTo, $feesYm, $centre, fl_pg_array($waived), json_encode($keep, JSON_UNESCAPED_UNICODE), json_encode($res['counts']), $me]);
+    $runId = $rr ? (int)pg_fetch_result($rr, 0, 0) : 0;
+    $key = 'ration' . $runId . '_' . bin2hex(random_bytes(3));
+    $_SESSION['nt_prefill'][$key] = ['category' => 'Public', 'subject' => 'Ration distribution – ' . date('F Y', strtotime($rationYm . '-01')),
+        'body' => ra_notice_body($rationYm, $dist, $time, $elig), 'copy_to' => "Notice Board\nAnnouncement Portal", 'ration_run' => $runId];
+    header('Location: notice_compose.php?prefill=' . urlencode($key));
+    exit;
+}
+
+$sets = $ready ? ra_rule_sets($con) : [];
+$catRule = $ready ? ra_category_rules($con) : [];
+$cats = ra_categories($con);
+$plans = ra_plans($con);
+$centres = pg_fetch_all(pg_query($con, "SELECT id, name FROM office_locations WHERE is_active = true ORDER BY name")) ?: [];
+$unset = array_values(array_filter($cats, fn($c) => !array_key_exists($c, $catRule)));
+$history = $ready ? ra_q($con, "SELECT r.id, r.ration_month, r.att_from, r.att_to, r.fees_through, jsonb_array_length(r.eligible) AS n, r.created_at, r.notice_id,
+        COALESCE(m.fullname, r.created_by) AS who, n.refnumber, n.url FROM ration_runs r LEFT JOIN rssimyaccount_members m ON m.associatenumber = r.created_by
+        LEFT JOIN notice n ON n.noticeid = r.notice_id ORDER BY r.created_at DESC LIMIT 36") : [];
+$why = ['eligible' => ['Eligible', 'ok'], 'attendance' => ['Attendance', 'bad'], 'plan' => ['Plan', 'bad'], 'fees' => ['Fees due', 'bad'],
+        'id_card' => ['ID card unpaid', 'wait'], 'not_eligible_category' => ['Category not eligible', 'muted'], 'no_rule' => ['Category not set', 'muted']];
+$inr = fn($n) => '₹' . number_format((float)$n, 0);
+$mLabel = fn($ym) => date('F Y', strtotime($ym . '-01'));
+?>
+<!doctype html>
+<html lang="en">
+
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <?php include 'includes/meta.php' ?>
+    <link href="../img/favicon.ico" rel="icon">
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css">
+    <link href="../assets_new/css/style.css?v=1.1.0" rel="stylesheet">
+    <link href="../assets_new/css/rssi-modern.css?v=1.0.0" rel="stylesheet">
+    <?= ui_css() ?>
+    <style>
+        .re-form { padding: 14px 16px; display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)) auto; gap: 12px; align-items: end; }
+        @media (max-width: 1199px) { .re-form { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+        @media (max-width: 575px) { .re-form { grid-template-columns: 1fr; } }
+        .re-form .range { display: flex; gap: 6px; align-items: center; }
+        .re-form .range span { color: var(--rm-sub); font-size: .82rem; }
+        .re-head { display: flex; align-items: center; gap: 10px; padding: 14px 16px 8px; flex-wrap: wrap; }
+        .re-head h2 { font-size: 1rem; font-weight: 700; margin: 0; color: #1f2937; }
+        .re-tools { display: flex; gap: 8px; padding: 0 16px 10px; align-items: center; flex-wrap: wrap; }
+        .re-seg { display: inline-flex; background: #eef1f5; border-radius: 9px; padding: 3px; }
+        .re-seg button { border: 0; background: none; padding: 5px 12px; border-radius: 7px; font-size: .84rem; font-weight: 600; color: var(--rm-sub); }
+        .re-seg button.on { background: #fff; color: var(--rm-brand); box-shadow: 0 1px 2px rgba(15, 23, 42, .08); }
+        table.ui-t td .meta { font-size: .76rem; color: var(--rm-sub); }
+        table.ui-t td.why { font-size: .8rem; color: #4b5563; }
+        .re-note { border-left: 3px solid #f0a330; background: #fffaf0; padding: 10px 14px; border-radius: 0 10px 10px 0; font-size: .88rem; }
+        .re-notice { padding: 14px 16px; display: flex; gap: 12px; align-items: end; flex-wrap: wrap; border-top: 1px solid var(--rm-line); background: #fafbfd; }
+        .re-rules td, .re-rules th { vertical-align: middle; }
+        .re-cats { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 10px 16px; padding: 4px 16px 16px; }
+        .re-cats label { font-size: .84rem; font-weight: 600; color: #374151; margin-bottom: 3px; display: block; }
+    </style>
+</head>
+
+<body class="rm">
+    <?php include 'includes/header.php'; ?>
+    <?php include 'inactive_session_expire_check.php'; ?>
+
+    <main id="main" class="main">
+        <div class="pagetitle">
+            <h1>Ration eligibility</h1>
+            <nav><ol class="breadcrumb"><li class="breadcrumb-item"><a href="home.php">Home</a></li><li class="breadcrumb-item active">Ration eligibility</li></ol></nav>
+        </div>
+
+        <section class="section">
+            <?php if (!$ready): ?><div class="alert alert-warning">Please run <code>migrations/ration_eligibility.sql</code> first.</div><?php endif; ?>
+            <?php if ($flash): ?><div class="alert alert-<?= $flash[0] ? 'success' : 'danger' ?> py-2"><?= $h($flash[1]) ?></div><?php endif; ?>
+
+            <div class="ui-card mb-3">
+                <div class="ui-tabs">
+                    <a href="?tab=check" class="<?= $tab === 'check' ? 'on' : '' ?>">Monthly check</a>
+                    <a href="?tab=rules" class="<?= $tab === 'rules' ? 'on' : '' ?>">Rules<?php if ($unset): ?><span class="cnt" title="Categories without a rule"><?= count($unset) ?></span><?php endif; ?></a>
+                    <a href="?tab=history" class="<?= $tab === 'history' ? 'on' : '' ?>">Past checks<span class="cnt"><?= count($history) ?></span></a>
+                </div>
+
+                <?php if ($tab === 'check'): ?>
+                    <form method="post" id="reForm" class="re-form">
+                        <input type="hidden" name="run" value="1">
+                        <div><label class="form-label" for="rm">Ration month</label><input type="month" class="form-control" id="rm" name="ration_month" value="<?= $h($rationYm) ?>" required></div>
+                        <div style="grid-column: span 2"><label class="form-label">Attendance from – to</label>
+                            <div class="range"><input type="date" class="form-control" name="att_from" value="<?= $h($attFrom) ?>" required aria-label="Attendance from"><span>to</span><input type="date" class="form-control" name="att_to" value="<?= $h($attTo) ?>" required aria-label="Attendance to"></div></div>
+                        <div><label class="form-label" for="ft">Fees cleared up to</label><input type="month" class="form-control" id="ft" name="fees_through" value="<?= $h($feesYm) ?>" required></div>
+                        <div><label class="form-label" for="ce">Centre</label>
+                            <select class="form-select" id="ce" name="centre"><option value="">All centres</option><?php foreach ($centres as $c): ?><option value="<?= (int)$c['id'] ?>" <?= $centre === (string)$c['id'] ? 'selected' : '' ?>><?= $h($c['name']) ?></option><?php endforeach; ?></select></div>
+                        <div><button class="btn btn-primary" type="submit" <?= $ready ? '' : 'disabled' ?> id="reRun"><i class="bi bi-play-circle"></i> Check</button></div>
+                        <?php foreach ($waived as $w): ?><input type="hidden" name="waive[]" value="<?= $h($w) ?>"><?php endforeach; ?>
+                    </form>
+                <?php endif; ?>
+            </div>
+
+            <?php if ($tab === 'check'): ?>
+                <?php if (!$res): ?>
+                    <div class="ui-card"><div class="rm-empty py-5"><i class="bi bi-basket d-block mb-2" style="font-size:2rem"></i>Choose the ration month, the attendance dates and the month fees must be cleared up to, then press <b>Check</b>.
+                        <?php if ($unset): ?><div class="mt-2 ui-sub"><?= count($unset) ?> categor<?= count($unset) === 1 ? 'y has' : 'ies have' ?> no rule yet (<?= $h(implode(', ', $unset)) ?>) – set them under <a href="?tab=rules">Rules</a>.</div><?php endif; ?></div></div>
+                <?php else: $c = $res['counts']; ?>
+                    <div class="rm-stats">
+                        <div class="rm-stat hl"><i class="bi bi-basket"></i><div class="k">Eligible</div><div class="v"><?= $c['eligible'] ?></div><div class="n">of <?= $c['all'] ?> active students</div></div>
+                        <div class="rm-stat"><i class="bi bi-calendar-x"></i><div class="k">Attendance / plan</div><div class="v"><?= $c['attendance'] ?> / <?= $c['plan'] ?></div><div class="n">Not eligible – first reason</div></div>
+                        <div class="rm-stat"><i class="bi bi-cash-coin"></i><div class="k">Fees due</div><div class="v"><?= $c['fees'] ?></div><div class="n">Up to <?= $h($mLabel($feesYm)) ?></div></div>
+                        <div class="rm-stat"><i class="bi bi-person-vcard"></i><div class="k">ID card unpaid</div><div class="v"><?= $c['id_card'] ?></div><div class="n"><?= $c['waived'] ? $c['waived'] . ' waived · ' : '' ?><?= $c['not_eligible_category'] + $c['no_rule'] ?> in categories without ration</div></div>
+                    </div>
+
+                    <?php $idOnly = array_values(array_filter($res['rows'], fn($r) => $r['id_only'])); if ($idOnly): ?>
+                        <div class="re-note mb-3"><b><?= count($idOnly) ?> student<?= count($idOnly) === 1 ? ' is' : 's are' ?> held back only by an unpaid ID card.</b>
+                            Tick <i>Waive</i> on the ones who should still get ration this month, then press <b>Apply</b>. Waiving here doesn't change the ID card order.</div>
+                    <?php endif; ?>
+
+                    <div class="ui-card mb-3">
+                        <div class="re-head"><h2><?= $h($mLabel($rationYm)) ?></h2><span class="ui-sub">Attendance <?= $h(date('j M', strtotime($attFrom))) ?> – <?= $h(date('j M Y', strtotime($attTo))) ?> · fees cleared up to <?= $h($mLabel($feesYm)) ?><?= $centre !== '' ? ' · ' . $h(array_column($centres, 'name', 'id')[$centre] ?? '') : '' ?></span></div>
+                        <div class="re-tools">
+                            <div class="re-seg" role="tablist">
+                                <button type="button" class="on" data-show="eligible">Eligible (<?= $c['eligible'] ?>)</button>
+                                <button type="button" data-show="not">Not eligible (<?= $c['all'] - $c['eligible'] ?>)</button>
+                                <?php if ($idOnly): ?><button type="button" data-show="idonly">ID card only (<?= count($idOnly) ?>)</button><?php endif; ?>
+                                <button type="button" data-show="all">All (<?= $c['all'] ?>)</button>
+                            </div>
+                            <input type="search" class="form-control form-control-sm" id="reFind" placeholder="Find a student" style="max-width:240px">
+                            <button type="button" class="btn btn-sm btn-outline-primary ms-auto" id="reApply" hidden><i class="bi bi-arrow-repeat"></i> Apply waivers</button>
+                        </div>
+                        <div class="table-responsive">
+                            <table class="ui-t" id="reTable">
+                                <thead><tr><th>Student</th><th>Class / type</th><th>Category</th><th class="num">Attendance</th><th class="num">Fees due</th><th>ID card</th><th>Result</th></tr></thead>
+                                <tbody>
+                                    <?php foreach ($res['rows'] as $r): [$wl, $wc] = $why[$r['status']];
+                                        $grp = $r['status'] === 'eligible' ? 'eligible' : 'not'; ?>
+                                        <tr data-g="<?= $grp ?>" data-idonly="<?= $r['id_only'] ? 1 : 0 ?>" data-find="<?= $h(mb_strtolower($r['id'] . ' ' . $r['name'])) ?>">
+                                            <td><?= $h($r['name']) ?><div class="meta"><?= $h($r['id']) ?></div></td>
+                                            <td><?= $h($r['class']) ?><div class="meta"><?= $h($r['type'] ?: 'No active plan') ?></div></td>
+                                            <td><?= $h($r['category']) ?><div class="meta"><?= $h($r['rule'] ?? '') ?></div></td>
+                                            <td class="num<?= in_array('attendance', $r['fails'], true) ? ' text-danger' : '' ?>"><?= $r['att'] === null ? ($r['rule'] ? '<span class="meta">no class days</span>' : '') : $h(rtrim(rtrim(number_format($r['att'], 2), '0'), '.')) . '%' ?></td>
+                                            <td class="num<?= in_array('fees', $r['fails'], true) ? ' text-danger' : '' ?>"><?= $r['rule'] ? ($r['due'] > 0.009 ? $inr($r['due']) : '<span class="meta">clear</span>') : '' ?></td>
+                                            <td><?php if ($r['idcard'] !== ''): ?><span class="<?= in_array('id_card', $r['fails'], true) ? 'text-danger' : 'meta' ?>"><?= $h($r['idcard']) ?></span>
+                                                    <?php if ($r['id_only'] || $r['waived']): ?><div><label class="small"><input type="checkbox" class="form-check-input re-waive" value="<?= $h($r['id']) ?>" <?= $r['waived'] ? 'checked' : '' ?>> Waive</label></div><?php endif; ?>
+                                                <?php endif; ?></td>
+                                            <td class="why"><span class="rm-pill <?= $wc ?>"><?= $h($wl) ?></span>
+                                                <?php if (count($r['fails']) > 1): ?><div class="meta mt-1">also <?= $h(implode(', ', array_map(fn($f) => strtolower($why[$f][0]), array_slice($r['fails'], 1)))) ?></div><?php endif; ?>
+                                                <?php if ($r['waived'] && $r['status'] === 'eligible'): ?><div class="meta mt-1">ID card waived</div><?php endif; ?></td>
+                                        </tr>
+                                    <?php endforeach; ?>
+                                </tbody>
+                            </table>
+                        </div>
+                        <form method="post" class="re-notice" id="reNoticeForm">
+                            <input type="hidden" name="run" value="1"><input type="hidden" name="action" value="notice">
+                            <?php foreach (['ration_month' => $rationYm, 'att_from' => $attFrom, 'att_to' => $attTo, 'fees_through' => $feesYm, 'centre' => $centre] as $k => $v): ?><input type="hidden" name="<?= $k ?>" value="<?= $h($v) ?>"><?php endforeach; ?>
+                            <?php foreach ($waived as $w): ?><input type="hidden" name="waive[]" value="<?= $h($w) ?>"><?php endforeach; ?>
+                            <div><b>Ration notice</b><div class="ui-sub">Opens Write notice with the usual text and the <?= $c['eligible'] ?> eligible students – check it there and publish.</div></div>
+                            <div class="ms-auto"><label class="form-label" for="dd">Distribution date</label><input type="date" class="form-control" id="dd" name="dist_date" value="<?= $h(date('Y-m-t', strtotime($rationYm . '-01'))) ?>" required></div>
+                            <div><label class="form-label" for="dt">Time <span class="ui-sub">(optional)</span></label><input type="text" class="form-control" id="dt" name="dist_time" placeholder="e.g. 4:00" maxlength="20" style="width:110px"></div>
+                            <div><button class="btn btn-primary" <?= $c['eligible'] ? '' : 'disabled' ?>><i class="bi bi-file-earmark-text"></i> Create ration notice</button></div>
+                        </form>
+                    </div>
+                <?php endif; ?>
+
+            <?php elseif ($tab === 'rules'): ?>
+                <div class="ui-card mb-3">
+                    <div class="re-head"><h2>Rule sets</h2><span class="ui-sub">A rule set can be shared by several categories.</span>
+                        <?php if ($isAdmin): ?><button type="button" class="btn btn-sm btn-primary ms-auto" data-bs-toggle="modal" data-bs-target="#setModal" data-set="{}"><i class="bi bi-plus-lg"></i> Add rule set</button><?php endif; ?></div>
+                    <div class="table-responsive">
+                        <table class="ui-t re-rules">
+                            <thead><tr><th>Name</th><th class="num">Min. attendance</th><th>Payment plans</th><th>Fees cleared</th><th>ID card paid</th><th>Used by</th><?php if ($isAdmin): ?><th></th><?php endif; ?></tr></thead>
+                            <tbody>
+                                <?php if (!$sets): ?><tr><td colspan="7"><div class="rm-empty">No rule sets yet.</div></td></tr><?php endif; ?>
+                                <?php foreach ($sets as $s): $used = array_keys(array_filter($catRule, fn($v) => $v === (int)$s['id'])); ?>
+                                    <tr><td><b><?= $h($s['name']) ?></b></td><td class="num"><?= $h(rtrim(rtrim(number_format($s['min_attendance'], 2), '0'), '.')) ?>%</td>
+                                        <td><?= $s['plans'] ? $h(implode(', ', $s['plans'])) : '<span class="ui-sub">Any plan</span>' ?></td>
+                                        <td><?= $s['require_fees'] ? 'Required' : '<span class="ui-sub">Not checked</span>' ?></td>
+                                        <td><?= $s['require_id_card'] ? 'Required' : '<span class="ui-sub">Not checked</span>' ?></td>
+                                        <td><?= $used ? $h(implode(', ', $used)) : '<span class="ui-sub">–</span>' ?></td>
+                                        <?php if ($isAdmin): ?><td class="text-end text-nowrap">
+                                            <button type="button" class="btn btn-sm btn-light" data-bs-toggle="modal" data-bs-target="#setModal" data-set="<?= $h(json_encode($s)) ?>"><i class="bi bi-pencil"></i></button>
+                                            <form method="post" class="d-inline" onsubmit="return confirm('Delete this rule set?')"><input type="hidden" name="action" value="set_delete"><input type="hidden" name="id" value="<?= (int)$s['id'] ?>"><button class="btn btn-sm btn-light text-danger"><i class="bi bi-trash"></i></button></form>
+                                        </td><?php endif; ?></tr>
+                                <?php endforeach; ?>
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+                <form method="post" class="ui-card mb-4">
+                    <input type="hidden" name="action" value="cats_save">
+                    <div class="re-head"><h2>Categories</h2><span class="ui-sub">Choose the rule set for each category, or mark it not eligible.</span></div>
+                    <div class="re-cats">
+                        <?php foreach ($cats as $c): $v = array_key_exists($c, $catRule) ? ($catRule[$c] === null ? 'none' : (string)$catRule[$c]) : ''; ?>
+                            <div><label for="cat_<?= $h(md5($c)) ?>"><?= $h($c) ?></label>
+                                <select class="form-select form-select-sm" id="cat_<?= $h(md5($c)) ?>" name="cat[<?= $h($c) ?>]" <?= $isAdmin ? '' : 'disabled' ?>>
+                                    <option value="" <?= $v === '' ? 'selected' : '' ?>>Not set</option>
+                                    <option value="none" <?= $v === 'none' ? 'selected' : '' ?>>Not eligible for ration</option>
+                                    <?php foreach ($sets as $s): ?><option value="<?= (int)$s['id'] ?>" <?= $v === (string)$s['id'] ? 'selected' : '' ?>><?= $h($s['name']) ?></option><?php endforeach; ?>
+                                </select></div>
+                        <?php endforeach; ?>
+                    </div>
+                    <?php if ($isAdmin): ?><div class="px-3 pb-3"><button class="btn btn-primary" <?= $ready ? '' : 'disabled' ?>>Save categories</button></div><?php endif; ?>
+                </form>
+
+            <?php else: ?>
+                <div class="ui-card mb-4">
+                    <div class="re-head"><h2>Past checks</h2><span class="ui-sub">Each check that produced a ration notice.</span></div>
+                    <div class="table-responsive">
+                        <table class="ui-t">
+                            <thead><tr><th>Month</th><th>Attendance</th><th>Fees up to</th><th class="num">Eligible</th><th>Checked by</th><th>Notice</th></tr></thead>
+                            <tbody>
+                                <?php if (!$history): ?><tr><td colspan="6"><div class="rm-empty">No checks yet.</div></td></tr><?php endif; ?>
+                                <?php foreach ($history as $x): ?>
+                                    <tr><td><b><?= $h($mLabel($x['ration_month'])) ?></b></td><td><?= $h(date('j M', strtotime($x['att_from']))) ?> – <?= $h(date('j M Y', strtotime($x['att_to']))) ?></td>
+                                        <td><?= $h($mLabel($x['fees_through'])) ?></td><td class="num"><?= (int)$x['n'] ?></td>
+                                        <td><?= $h($x['who']) ?><div class="meta ui-sub"><?= $h(date('j M Y, g:i a', strtotime($x['created_at']))) ?></div></td>
+                                        <td><?= $x['url'] ? '<a href="' . $h($x['url']) . '" target="_blank" rel="noopener">' . $h($x['refnumber']) . '</a>' : '<span class="ui-sub">Not published</span>' ?></td></tr>
+                                <?php endforeach; ?>
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            <?php endif; ?>
+        </section>
+    </main>
+
+    <?php if ($isAdmin && $tab === 'rules'): ?>
+        <div class="modal fade" id="setModal" tabindex="-1" aria-hidden="true">
+            <div class="modal-dialog modal-dialog-centered"><form method="post" class="modal-content">
+                <input type="hidden" name="action" value="set_save"><input type="hidden" name="id" id="sId">
+                <div class="modal-header"><h5 class="modal-title" id="sTitle">Rule set</h5><button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button></div>
+                <div class="modal-body">
+                    <label class="form-label" for="sName">Name</label><input class="form-control mb-2" id="sName" name="name" maxlength="80" required placeholder="e.g. Kalpana Buds – Premium">
+                    <label class="form-label" for="sAtt">Minimum attendance %</label><input type="number" class="form-control mb-2" id="sAtt" name="min_attendance" min="0" max="100" step="0.01" required value="75">
+                    <div class="form-label">Payment plans allowed <span class="ui-sub">(none ticked = any plan)</span></div>
+                    <div class="d-flex flex-wrap gap-3 mb-2"><?php foreach ($plans as $pl): ?><label class="small"><input type="checkbox" class="form-check-input me-1 s-plan" name="plans[]" value="<?= $h($pl) ?>"><?= $h($pl) ?></label><?php endforeach; ?></div>
+                    <div class="form-check"><input class="form-check-input" type="checkbox" id="sFees" name="require_fees" value="1" checked><label class="form-check-label" for="sFees">Fees must be cleared (up to the month chosen in the check)</label></div>
+                    <div class="form-check"><input class="form-check-input" type="checkbox" id="sId2" name="require_id_card" value="1" checked><label class="form-check-label" for="sId2">ID card orders must be paid (can be waived per student in the check)</label></div>
+                </div>
+                <div class="modal-footer"><button type="button" class="btn btn-light" data-bs-dismiss="modal">Cancel</button><button class="btn btn-primary">Save</button></div>
+            </form></div>
+        </div>
+    <?php endif; ?>
+
+    <a href="#" class="back-to-top d-flex align-items-center justify-content-center"><i class="bi bi-arrow-up-short"></i></a>
+    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
+    <script src="../assets_new/js/main.js"></script>
+    <script>
+        (function() {
+            const $ = id => document.getElementById(id);
+            if ($('reForm')) $('reForm').addEventListener('submit', () => { $('reRun').disabled = true; $('reRun').innerHTML = '<span class="spinner-border spinner-border-sm"></span> Checking…'; });
+            // list filters
+            const tbl = $('reTable');
+            if (tbl) {
+                let show = 'eligible';
+                const draw = () => {
+                    const q = $('reFind').value.trim().toLowerCase();
+                    tbl.querySelectorAll('tbody tr').forEach(tr => {
+                        const g = show === 'all' || (show === 'idonly' ? tr.dataset.idonly === '1' : tr.dataset.g === show);
+                        tr.style.display = g && (!q || tr.dataset.find.includes(q)) ? '' : 'none';
+                    });
+                };
+                document.querySelectorAll('[data-show]').forEach(b => b.addEventListener('click', () => { document.querySelectorAll('[data-show]').forEach(x => x.classList.toggle('on', x === b)); show = b.dataset.show; draw(); }));
+                $('reFind').addEventListener('input', draw);
+                draw();
+                // waivers: re-run the check with the ticked students
+                const start = [...document.querySelectorAll('.re-waive:checked')].map(c => c.value).sort().join(',');
+                document.addEventListener('change', e => {
+                    if (!e.target.classList.contains('re-waive')) return;
+                    $('reApply').hidden = [...document.querySelectorAll('.re-waive:checked')].map(c => c.value).sort().join(',') === start;
+                });
+                $('reApply').addEventListener('click', () => {
+                    const f = $('reForm');
+                    f.querySelectorAll('input[name="waive[]"]').forEach(i => i.remove());
+                    document.querySelectorAll('.re-waive:checked').forEach(c => { const i = document.createElement('input'); i.type = 'hidden'; i.name = 'waive[]'; i.value = c.value; f.append(i); });
+                    f.requestSubmit();
+                });
+            }
+            // rule set modal
+            const m = $('setModal');
+            if (m) m.addEventListener('show.bs.modal', e => {
+                const s = JSON.parse(e.relatedTarget.dataset.set || '{}');
+                $('sTitle').textContent = s.id ? 'Edit rule set' : 'Add rule set';
+                $('sId').value = s.id || ''; $('sName').value = s.name || ''; $('sAtt').value = s.min_attendance ?? 75;
+                document.querySelectorAll('.s-plan').forEach(c => c.checked = (s.plans || []).includes(c.value));
+                $('sFees').checked = s.id ? !!s.require_fees : true; $('sId2').checked = s.id ? !!s.require_id_card : true;
+            });
+        })();
+    </script>
+</body>
+
+</html>

@@ -970,7 +970,17 @@ class MenuConfig
                 'section' => 'Work',
                 'sidebar_id' => 'work',
                 'pages' => [
-                    'ams.php' => ['title' => 'Announcement', 'show_in_menu' => true]
+                    'ams.php' => ['title' => 'Announcement', 'show_in_menu' => true],
+                    'notice_compose.php' => ['title' => 'Write notice', 'show_in_menu' => false]
+                ]
+            ],
+
+            // Monthly ration eligibility and its notice (util/ration_util.php)
+            'rationLink' => [
+                'section' => 'Work',
+                'sidebar_id' => 'work',
+                'pages' => [
+                    'ration_eligibility.php' => ['title' => 'Ration Eligibility', 'show_in_menu' => true]
                 ]
             ],
 
