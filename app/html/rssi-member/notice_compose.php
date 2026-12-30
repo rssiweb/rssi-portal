@@ -172,9 +172,8 @@ if ($preKey !== '' && !empty($_SESSION['nt_prefill'][$preKey])) $pre = array_mer
         .sg-h { font-weight: 600; font-size: .92rem; margin-bottom: 6px; color: #1f2937; }
         .sg-size { display: flex; align-items: center; gap: 10px; margin-top: 8px; font-size: .85rem; color: #4b5563; }
         .sg-size .form-range { flex: 1; } .sg-size span { width: 48px; text-align: right; font-variant-numeric: tabular-nums; }
-        .sg-paper { background: #fff; border: 1px solid var(--rm-line); border-radius: 10px; padding: 10px; overflow: hidden; height: 300px; }
-        .sg-inner { transform: scale(.5); transform-origin: top left; width: 200%; display: flex; align-items: flex-end; justify-content: space-between; font-family: 'Times New Roman', serif; font-size: 12pt; line-height: 1.35; }
-        .sg-inner img { display: block; margin-bottom: 1mm; } .sg-inner .des { font-weight: 700; }
+        .sg-paper { background: #fff; border: 1px solid var(--rm-line); border-radius: 10px; padding: 10px; overflow: hidden; height: 230px; }
+        .sg-inner { transform: scale(.5); transform-origin: top left; width: 200%; font-family: 'Times New Roman', serif; color: #111; }
         .nc-frame-wrap { position: relative; }
         .nc-loading { position: absolute; top: 18px; right: 18px; background: rgba(255,255,255,.92); border-radius: 20px; padding: 4px 12px; font-size: .8rem; color: #4b5563; box-shadow: 0 1px 4px rgba(0,0,0,.08); display: flex; gap: 6px; align-items: center; z-index: 2; }
         .nc-done { padding: 22px; text-align: center; }
@@ -286,7 +285,7 @@ if ($preKey !== '' && !empty($_SESSION['nt_prefill'][$preKey])) $pre = array_mer
                                 <button type="button" class="btn btn-sm btn-light text-danger" id="ownDel" <?= empty($sig['seal_image']) ? 'hidden' : '' ?>>Remove</button>
                             </div>
                             <div class="sg-size"><label for="ownH">Size</label><input type="range" class="form-range" id="ownH" min="12" max="40" step="1" value="<?= $sz($sig, 'seal_height', 'own_seal') ?>"><span id="ownHv"></span></div>
-                            <div class="form-check mt-1" id="txtWrap"><input class="form-check-input" type="checkbox" id="sigText" <?= $showText ? 'checked' : '' ?>><label class="form-check-label small" for="sigText">Also print designation, name and place as text (untick if the seal already shows them)</label></div>
+                            <div class="ui-sub mt-1">Printed under the signature; your designation, name and place are printed below it.</div>
                         </div>
                         <div class="row g-2">
                             <div class="col-6"><label class="form-label" for="sigDes">Designation *</label><input class="form-control" id="sigDes" maxlength="80" value="<?= $h($sig['designation'] ?? ($meRow['position'] ?? '')) ?>" placeholder="e.g. Centre In-Charge"></div>
@@ -305,11 +304,11 @@ if ($preKey !== '' && !empty($_SESSION['nt_prefill'][$preKey])) $pre = array_mer
                             </div>
                         <?php endif; ?>
                     </div>
-                    <div class="col-lg-5">
+                    <div class="col-lg-5"><div style="position:sticky;top:0">
                         <div class="sg-h">How it prints</div>
                         <div class="sg-paper"><div class="sg-inner" id="sgLive"></div></div>
                         <div class="ui-sub mt-1">Shown at about half size. Sizes are the height on the A4 page.</div>
-                    </div>
+                    </div></div>
                 </div>
             </div>
             <div class="modal-footer">
@@ -451,14 +450,15 @@ if ($preKey !== '' && !empty($_SESSION['nt_prefill'][$preKey])) $pre = array_mer
             const thumb = (box, url, none) => { $(box).innerHTML = url ? '<img src="' + url + '" alt="">' : '<span class="ui-sub">' + none + '</span>'; };
             function live() {
                 ['sigH', 'ownH', 'orgH'].forEach(k => { if ($(k)) $(k + 'v').textContent = $(k).value + ' mm'; });
-                $('txtWrap').hidden = !st.own;
-                const txt = !st.own || $('sigText').checked;
                 const sh = mm('sigH'), oh = mm('ownH'), gh = mm('orgH') || <?= json_encode(nt_size($seal['sig_height'] ?? null, 'seal')) ?>;
-                $('sgLive').innerHTML = '<div>' +
-                    (st.image ? `<img src="${st.image}" style="max-height:${sh}mm;max-width:${(sh * 3.2).toFixed(1)}mm" alt="">` : '<div style="height:16mm"></div>') +
-                    (st.own ? `<img src="${st.own}" style="max-height:${oh}mm;max-width:${(oh * 2.6).toFixed(1)}mm" alt="">` : '') +
-                    (txt ? `<div class="des">${esc($('sigDes').value)}</div><div>${esc($('sigName').value)}</div><div><?= $h(NT_ORG) ?></div><div>${esc($('sigPlace').value)}</div>` : '') +
-                    '</div>' + (st.org ? `<img src="${st.org}" style="max-height:${gh}mm;max-width:${gh}mm;margin-right:18mm;opacity:.92" alt="">` : '');
+                const name = esc($('sigName').value), des = esc($('sigDes').value), place = esc($('sigPlace').value);
+                $('sgLive').innerHTML = '<div class="nt-end" style="margin:0"><div class="l"><div class="by">By Order of<br><?= $h(NT_ORG) ?></div>' +
+                    (st.image ? `<img class="sig" src="${st.image}" style="max-height:${sh}mm;max-width:${(sh * 3.2).toFixed(1)}mm" alt="">` : '<div class="sig-space"></div>') +
+                    (st.own ? `<img class="own" src="${st.own}" style="max-height:${oh}mm;max-width:${(oh * 2.6).toFixed(1)}mm" alt="">` : '') +
+                    (des ? `<div class="des">${des}</div>` : '') + (name ? `<div>${name}</div>` : '') + (place ? `<div>${place}</div>` : '') +
+                    '</div><div class="r">' +
+                    (st.org ? `<img class="org" src="${st.org}" style="max-height:${gh}mm;max-width:${gh}mm" alt="">` : '') +
+                    '<div class="cc"><b>Copy to:</b><ol><li>Notice Board</li><li>Announcement Portal</li></ol></div></div></div>';
             }
             function pick(input, box, maxW, maxH, done) {
                 $(input).addEventListener('change', e => {
@@ -477,7 +477,7 @@ if ($preKey !== '' && !empty($_SESSION['nt_prefill'][$preKey])) $pre = array_mer
                 $('orgDel').addEventListener('click', () => { st.org = ''; st.orgChanged = true; thumb('orgPrev', '', 'No seal'); $('orgDel').hidden = true; live(); });
                 $('orgH').addEventListener('input', () => st.orgChanged = true);
             }
-            ['sigH', 'ownH', 'orgH', 'sigText', 'sigDes', 'sigName', 'sigPlace'].forEach(k => $(k) && $(k).addEventListener('input', live));
+            ['sigH', 'ownH', 'orgH', 'sigDes', 'sigName', 'sigPlace'].forEach(k => $(k) && $(k).addEventListener('input', live));
             $('sigModal').addEventListener('shown.bs.modal', live);
             live();
 
@@ -485,7 +485,7 @@ if ($preKey !== '' && !empty($_SESSION['nt_prefill'][$preKey])) $pre = array_mer
                 $('sigErr').textContent = '';
                 if (!st.image) { $('sigErr').textContent = 'Please choose your signature image.'; return; }
                 if (!$('sigDes').value.trim() || !$('sigName').value.trim()) { $('sigErr').textContent = 'Please give your name and designation.'; return; }
-                const body = { action: 'sign_save', image: st.image, sig_h: mm('sigH'), own_seal: st.own, own_seal_h: mm('ownH'), show_text: $('sigText').checked ? 1 : 0,
+                const body = { action: 'sign_save', image: st.image, sig_h: mm('sigH'), own_seal: st.own, own_seal_h: mm('ownH'), show_text: 1,
                     name: $('sigName').value, designation: $('sigDes').value, place: $('sigPlace').value };
                 if (st.orgChanged) body.org = { image: st.org, h: mm('orgH') };
                 busy($('sigSave'), true, 'Saving…');

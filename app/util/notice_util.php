@@ -79,7 +79,7 @@ function nt_signature($con, string $who): ?array
 }
 
 /** Sizes (mm) allowed on the printed notice. */
-const NT_SIZES = ['sig' => [10, 35, 18], 'own_seal' => [12, 40, 22], 'seal' => [15, 45, 28]];
+const NT_SIZES = ['sig' => [10, 35, 16], 'own_seal' => [12, 40, 20], 'seal' => [15, 45, 24]];
 function nt_size($v, string $kind): float
 {
     [$lo, $hi, $def] = NT_SIZES[$kind];
@@ -93,7 +93,7 @@ function nt_sign_block(?array $sig, ?array $org): array
     return ['name' => $sig['display_name'], 'designation' => $sig['designation'], 'place' => $sig['place_line'], 'image' => $sig['image'],
             'sig_h' => nt_size($sig['sig_height'] ?? null, 'sig'), 'own_seal' => $sig['seal_image'] ?? '', 'own_seal_h' => nt_size($sig['seal_height'] ?? null, 'own_seal'),
             'show_text' => !isset($sig['show_text']) || $sig['show_text'] === 't' || $sig['show_text'] === true,
-            'seal' => $org['image'] ?? '', 'seal_h' => nt_size($org['sig_height'] ?? null, 'seal')];
+            'seal' => $org['image'] ?? '', 'seal_h' => nt_size($org['sig_height'] ?? null, 'seal'), 'layout' => 3];
 }
 
 /** A signature or seal image coming from the page: a PNG/JPEG/WebP data URL, at most ~400 KB. Returns it, or null. */
@@ -137,24 +137,24 @@ function nt_render(array $n): string
     </div>
     <h1 class="nt-title">NOTICE</h1>
     <div class="nt-body"><?= $n['body'] ?? '' ?></div>
-    <div class="nt-sign">
-        <div class="who">
-            <?php if (!empty($s['image'])): ?><img class="sig" src="<?= $e($s['image']) ?>" alt="Signature" style="max-height:<?= (float)($s['sig_h'] ?? 18) ?>mm;max-width:<?= round((float)($s['sig_h'] ?? 18) * 3.2, 1) ?>mm"><?php else: ?><div class="sig-space"></div><?php endif; ?>
-            <?php if (!empty($s['own_seal'])): ?><img class="own-seal" src="<?= $e($s['own_seal']) ?>" alt="Seal" style="max-height:<?= (float)($s['own_seal_h'] ?? 22) ?>mm;max-width:<?= round((float)($s['own_seal_h'] ?? 22) * 2.6, 1) ?>mm"><?php endif; ?>
-            <?php if (empty($s['own_seal']) || !empty($s['show_text'])): ?>
-                <?php if (!empty($s['designation'])): ?><div class="des"><?= $e($s['designation']) ?></div><?php endif; ?>
-                <?php if (!empty($s['name'])): ?><div><?= $e($s['name']) ?></div><?php endif; ?>
-                <div><?= $e(NT_ORG) ?></div>
-                <?php if (!empty($s['place'])): ?><div><?= $e($s['place']) ?></div><?php endif; ?>
-            <?php endif; ?>
+    <?php // closing: By Order first (the foundation issues every notice), then who signs it; organisation seal and Copy to on the right.
+          // Used for every composed notice; older snapshots without sizes get the standard sizes.
+        $sh = (float)($s['sig_h'] ?? 16); $oh = (float)($s['own_seal_h'] ?? 20); $gh = (float)($s['seal_h'] ?? 24);
+        $seal = ($s['seal'] ?? '') !== '' ? $s['seal'] : ($n['seal'] ?? ''); ?>
+    <div class="nt-end">
+        <div class="l">
+            <div class="by">By Order of<br><?= $e(NT_ORG) ?></div>
+            <?php if (!empty($s['image'])): ?><img class="sig" src="<?= $e($s['image']) ?>" alt="Signature" style="max-height:<?= $sh ?>mm;max-width:<?= round($sh * 3.2, 1) ?>mm"><?php else: ?><div class="sig-space"></div><?php endif; ?>
+            <?php if (!empty($s['own_seal'])): ?><img class="own" src="<?= $e($s['own_seal']) ?>" alt="Seal" style="max-height:<?= $oh ?>mm;max-width:<?= round($oh * 2.6, 1) ?>mm"><?php endif; ?>
+            <?php if (!empty($s['designation'])): ?><div class="des"><?= $e($s['designation']) ?></div><?php endif; ?>
+            <?php if (!empty($s['name'])): ?><div><?= $e($s['name']) ?></div><?php endif; ?>
+            <?php if (!empty($s['place'])): ?><div><?= $e($s['place']) ?></div><?php endif; ?>
         </div>
-        <?php $seal = $n['seal'] ?? ($s['seal'] ?? ''); $sh = (float)($s['seal_h'] ?? 28); ?>
-        <?php if ($seal): ?><img class="seal" src="<?= $e($seal) ?>" alt="Organisation seal" style="max-height:<?= $sh ?>mm;max-width:<?= $sh ?>mm"><?php endif; ?>
+        <div class="r">
+            <?php if ($seal): ?><img class="org" src="<?= $e($seal) ?>" alt="Organisation seal" style="max-height:<?= $gh ?>mm;max-width:<?= $gh ?>mm"><?php endif; ?>
+            <?php if ($copy): ?><div class="cc"><b>Copy to:</b><ol><?php foreach ($copy as $c): ?><li><?= $e($c) ?></li><?php endforeach; ?></ol></div><?php endif; ?>
+        </div>
     </div>
-    <div class="nt-order">By Order<br><?= $e(NT_ORG) ?></div>
-    <?php if ($copy): ?>
-        <div class="nt-copy">Copy to:<ol><?php foreach ($copy as $c): ?><li><?= $e($c) ?></li><?php endforeach; ?></ol></div>
-    <?php endif; ?>
     <footer class="nt-foot">
         <?php if (!empty($n['qr_url'])): ?>
             <img class="qr" src="https://api.qrserver.com/v1/create-qr-code/?size=160x160&margin=0&data=<?= urlencode($n['qr_url']) ?>" alt="QR code to verify this notice">
@@ -188,16 +188,15 @@ function nt_styles(bool $screen = true): string
     .nt-body table { border-collapse: collapse; margin: 2mm 0 4mm; font-family: Arial, "Noto Sans Devanagari", sans-serif; font-size: 10.5pt; width: auto; min-width: 70%; }
     .nt-body th, .nt-body td { border: 1px solid #333; padding: 2px 8px; vertical-align: top; }
     .nt-body th { font-weight: 700; text-align: center; }
-    .nt-sign { display: flex; justify-content: space-between; align-items: flex-end; margin-top: 8mm; break-inside: avoid; }
-    .nt-sign .who { line-height: 1.3; }
-    .nt-sign .sig { max-height: 18mm; max-width: 58mm; display: block; margin-bottom: 1mm; }
-    .nt-sign .own-seal { display: block; max-height: 22mm; max-width: 58mm; margin: 0 0 1mm; }
-    .nt-sign .sig-space { height: 16mm; }
-    .nt-sign .des { font-weight: 700; }
-    .nt-sign .seal { max-height: 28mm; max-width: 28mm; margin-right: 18mm; opacity: .92; }
-    .nt-order { margin-top: 5mm; line-height: 1.5; }
-    .nt-copy { margin-top: 4mm; }
-    .nt-copy ol { margin: 1mm 0 0; padding-left: 9mm; }
+    .nt-end { display: flex; justify-content: space-between; align-items: flex-end; gap: 10mm; margin-top: 6mm; font-size: 11.5pt; line-height: 1.3; break-inside: avoid; }
+    .nt-end .l { flex: 1; min-width: 0; }
+    .nt-end .l .sig, .nt-end .l .own { display: block; margin-bottom: 1mm; }
+    .nt-end .sig-space { height: 14mm; }
+    .nt-end .des { font-weight: 700; }
+    .nt-end .by { margin-bottom: 2mm; }
+    .nt-end .r { width: 62mm; flex: none; display: flex; flex-direction: column; align-items: flex-start; gap: 4mm; }
+    .nt-end .r .org { align-self: center; opacity: .92; }
+    .nt-end .cc { font-size: 10.5pt; } .nt-end .cc ol { margin: 1mm 0 0; padding-left: 6mm; }
     .nt-foot { display: flex; gap: 10px; align-items: center; margin-top: 8mm; padding-top: 3mm; border-top: 1px solid #d1d5db; font-size: 8.5pt; color: #555; font-family: Arial, sans-serif; break-inside: avoid; }
     .nt-foot .qr { width: 20mm; height: 20mm; flex: none; }
     .nt-foot .qr-box { width: 20mm; height: 20mm; flex: none; border: 1px dashed #9aa3af; display: flex; align-items: center; justify-content: center; color: #9aa3af; }

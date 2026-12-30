@@ -42,6 +42,26 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         ams_back($r && pg_affected_rows($r) ? 'Notice ' . $p('noticeid') . ' updated.' : 'Could not update the notice.', $r && pg_affected_rows($r));
     }
 
+    if (($_POST['form-type'] ?? '') === 'deletenotice') {
+        if (!$canEdit) ams_back('Only an Admin can delete notices.', false);
+        $id = $p('noticeid'); $reason = mb_substr($p('reason'), 0, 500);
+        if (!ctype_digit($id) || $reason === '') ams_back('Please give the reason for deleting the notice.', false);
+        $t = @pg_query($con, "SELECT to_regclass('public.notice_deleted') IS NOT NULL");
+        if (!$t || pg_fetch_result($t, 0, 0) !== 't') ams_back('Please run migrations/notice_delete.sql first.', false);
+        pg_query($con, 'BEGIN');
+        // keep a copy (the share link then says "withdrawn"), then remove the notice everywhere it is listed
+        $hasTok = ($c = @pg_query($con, "SELECT 1 FROM information_schema.columns WHERE table_name = 'notice' AND column_name = 'verify_token'")) && pg_num_rows($c) > 0;
+        $ok = pg_query_params($con, "INSERT INTO notice_deleted (noticeid, refnumber, subject, category, issued_on, verify_token, data, reason, deleted_by)
+            SELECT n.noticeid, n.refnumber, n.subject, n.category, n.date, " . ($hasTok ? 'n.verify_token' : 'NULL') . ", to_jsonb(n), $2, $3 FROM notice n WHERE n.noticeid = $1::int
+            ON CONFLICT (noticeid) DO NOTHING", [$id, $reason, $associatenumber]);
+        $del = $ok ? pg_query_params($con, "DELETE FROM notice WHERE noticeid = $1::int", [$id]) : false;
+        $ok = $del && pg_affected_rows($del) === 1;
+        if ($ok && ($t = @pg_query($con, "SELECT to_regclass('public.ration_runs') IS NOT NULL")) && pg_fetch_result($t, 0, 0) === 't')
+            $ok = (bool)pg_query_params($con, "UPDATE ration_runs SET notice_id = NULL WHERE notice_id = $1::int", [$id]);
+        pg_query($con, $ok ? 'COMMIT' : 'ROLLBACK');
+        ams_back($ok ? "Notice $id deleted." : 'Could not delete the notice. Nothing was changed.', $ok);
+    }
+
     if (($_POST['form-type'] ?? '') === 'addnotice') {
         if (!$canAdd) ams_back('Only Admins and Offline Managers can add notices.', false);
         if ($p('refnumber') === '' || $p('noticesub') === '' || !in_array($p('category'), $CATEGORIES, true)) ams_back('Reference number, category and subject are required.', false);
@@ -109,6 +129,7 @@ $byCat = array_count_values(array_column($rows, 'category'));
         .am-side { display: flex; gap: 6px; align-items: flex-start; }
         .am-icon { width: 32px; height: 31px; border: 1px solid var(--rm-line); border-radius: 8px; background: #fff; color: #5f6368; display: inline-flex; align-items: center; justify-content: center; text-decoration: none; }
         .am-icon:hover { color: var(--rm-brand); background: var(--rm-brand-soft); }
+        .am-icon.am-del:hover { color: #b3261e; background: #fdeeec; }
         .am-modal .form-label { font-size: .82rem; font-weight: 600; }
         .am-src { display: inline-flex; background: var(--rm-soft); border-radius: 9px; padding: 3px; }
         .am-src label { padding: 4px 12px; border-radius: 7px; font-size: .84rem; font-weight: 600; color: #5f6368; cursor: pointer; margin: 0; }
@@ -165,7 +186,9 @@ $byCat = array_count_values(array_column($rows, 'category'));
                             </div>
                             <div class="am-side">
                                 <?php if (!empty($n['url'])): ?><a class="am-icon" href="<?= $h($n['url']) ?>" target="_blank" rel="noopener" title="<?= !empty($n['composed']) && $n['composed'] !== 'f' ? 'Open notice (share link)' : 'Open document' ?>"><i class="bi <?= !empty($n['composed']) && $n['composed'] !== 'f' ? 'bi-patch-check' : 'bi-file-earmark-text' ?>"></i></a><?php endif; ?>
-                                <?php if ($canEdit): ?><button type="button" class="am-icon js-edit" title="Edit details" data-id="<?= $h($n['noticeid']) ?>" data-subject="<?= $h($plain($n['subject'])) ?>" data-body="<?= $h($body) ?>"><i class="bi bi-pencil"></i></button><?php endif; ?>
+                                <?php if ($canEdit): ?><button type="button" class="am-icon js-edit" title="Edit details" data-id="<?= $h($n['noticeid']) ?>" data-subject="<?= $h($plain($n['subject'])) ?>" data-body="<?= $h($body) ?>"><i class="bi bi-pencil"></i></button>
+                                    <button type="button" class="am-icon am-del js-del" title="Delete notice" data-id="<?= $h($n['noticeid']) ?>" data-ref="<?= $h($n['refnumber']) ?>" data-subject="<?= $h($plain($n['subject'])) ?>"
+                                        data-composed="<?= !empty($n['composed']) && $n['composed'] !== 'f' ? '1' : '' ?>" data-drive="<?= !empty($n['url']) && stripos($n['url'], 'drive.google') !== false ? '1' : '' ?>"><i class="bi bi-trash3"></i></button><?php endif; ?>
                             </div>
                             <?php if ($body !== ''): ?>
                                 <div class="am-body <?= mb_strlen($body) > 260 || substr_count($body, "\n") > 2 ? 'clip' : '' ?>"><?= $h($body) ?></div>
@@ -225,6 +248,28 @@ $byCat = array_count_values(array_column($rows, 'category'));
                 </form>
             </div>
         </div>
+        <div class="modal fade am-modal" id="delModal" tabindex="-1" aria-hidden="true">
+            <div class="modal-dialog modal-dialog-centered">
+                <form method="POST" class="modal-content" id="delForm">
+                    <div class="modal-header"><h5 class="modal-title">Delete notice</h5><button type="button" class="btn-close" data-bs-dismiss="modal"></button></div>
+                    <div class="modal-body">
+                        <input type="hidden" name="form-type" value="deletenotice">
+                        <input type="hidden" name="noticeid" id="d_id">
+                        <p class="mb-1 fw-semibold" id="d_subject"></p>
+                        <p class="rm-meta mb-3" id="d_ref"></p>
+                        <ul class="small text-secondary ps-3 mb-3">
+                            <li>It is removed from the Announcement portal, the website and the student portal.</li>
+                            <li id="d_link" hidden>Its share link and QR code will say the notice was withdrawn.</li>
+                            <li id="d_drive" hidden>The uploaded document stays in Google Drive.</li>
+                            <li>This can't be undone from the portal.</li>
+                        </ul>
+                        <label class="form-label" for="d_reason">Reason *</label>
+                        <textarea class="form-control" name="reason" id="d_reason" rows="2" maxlength="500" required placeholder="e.g. Published by mistake / replaced by a new notice"></textarea>
+                    </div>
+                    <div class="modal-footer"><button type="button" class="btn btn-light" data-bs-dismiss="modal">Cancel</button><button class="btn btn-danger" id="d_go"><i class="bi bi-trash3"></i> Delete notice</button></div>
+                </form>
+            </div>
+        </div>
     <?php endif; ?>
 
     <a href="#" class="back-to-top d-flex align-items-center justify-content-center"><i class="bi bi-arrow-up-short"></i></a>
@@ -241,6 +286,14 @@ $byCat = array_count_values(array_column($rows, 'category'));
             f.required = !url; u.required = url; document.getElementById('useUrl').value = url ? '1' : '';
             if (url) f.value = ''; else u.value = '';
         }));
+        document.querySelectorAll('.js-del').forEach(b => b.addEventListener('click', () => {
+            const g = id => document.getElementById(id);
+            g('d_id').value = b.dataset.id; g('d_subject').textContent = b.dataset.subject;
+            g('d_ref').textContent = '#' + b.dataset.id + ' · Ref. ' + b.dataset.ref;
+            g('d_link').hidden = !b.dataset.composed; g('d_drive').hidden = !b.dataset.drive; g('d_reason').value = '';
+            bootstrap.Modal.getOrCreateInstance(g('delModal')).show();
+        }));
+        document.getElementById('delForm')?.addEventListener('submit', () => { const b = document.getElementById('d_go'); b.disabled = true; b.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>Deleting…'; });
         document.querySelectorAll('.js-edit').forEach(b => b.addEventListener('click', () => {
             document.getElementById('e_id').textContent = '#' + b.dataset.id;
             document.getElementById('e_noticeid').value = b.dataset.id;

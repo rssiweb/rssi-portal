@@ -26,6 +26,7 @@ CREATE TABLE IF NOT EXISTS ration_runs (
     att_from       date NOT NULL,
     att_to         date NOT NULL,
     fees_through   text NOT NULL,                          -- YYYY-MM
+    fees_paid_by   date,                                   -- fees had to be paid on or before this date
     centre         text,                                   -- office_locations.id, NULL = all centres
     waived_id_card text[] NOT NULL DEFAULT '{}',           -- students whose unpaid ID card was not held against them
     eligible       jsonb NOT NULL DEFAULT '[]',            -- [{id, name, class, type, attendance}]
@@ -35,3 +36,8 @@ CREATE TABLE IF NOT EXISTS ration_runs (
     created_at     timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS ration_runs_month_idx ON ration_runs (ration_month);
+
+-- added later: the "paid by" date of the fees check (safe to run again)
+ALTER TABLE ration_runs ADD COLUMN IF NOT EXISTS fees_paid_by date;
+-- added later: students marked eligible by hand, with remarks {student_id: {remark, by, at}}
+ALTER TABLE ration_runs ADD COLUMN IF NOT EXISTS overrides jsonb;

@@ -17,7 +17,12 @@ if (preg_match('/^[a-f0-9]{16,64}$/', $t) && nt_ready($con)) {
             m.fullname AS issuer FROM notice n LEFT JOIN rssimyaccount_members m ON m.associatenumber = n.issuedby
         WHERE n.verify_token = $1 AND n.composed LIMIT 1", [$t]);
     $row = $r && pg_num_rows($r) ? pg_fetch_assoc($r) : null;
+    if (!$row) {   // deleted by an Admin (migrations/notice_delete.sql): say so instead of "not valid"
+        $d = @pg_query_params($con, "SELECT refnumber, subject, issued_on, deleted_at FROM notice_deleted WHERE verify_token = $1 LIMIT 1", [$t]);
+        $gone = $d && pg_num_rows($d) ? pg_fetch_assoc($d) : null;
+    }
 }
+$gone = $gone ?? null;
 $sign = $row ? (json_decode((string)$row['sign_snapshot'], true) ?: []) : [];
 ?>
 <!doctype html>
@@ -48,7 +53,13 @@ $sign = $row ? (json_decode((string)$row['sign_snapshot'], true) ?: []) : [];
 </head>
 
 <body>
-    <?php if (!$row): ?>
+    <?php if (!$row && $gone): ?>
+        <div class="nv-top">
+            <div class="nv-card nv-bad"><span class="ic"><i class="bi bi-slash-circle"></i></span>
+                <div><h1>This notice has been withdrawn</h1><p>Ref. <b><?= $e($gone['refnumber']) ?></b><?= $gone['issued_on'] ? ' · issued ' . $e(date('j F Y', strtotime($gone['issued_on']))) : '' ?> · withdrawn on <?= $e(date('j F Y', strtotime($gone['deleted_at']))) ?>.<br>
+                    It was issued by Rina Shiksha Sahayak Foundation but is no longer in force. For questions, contact info@rssi.in.</p></div></div>
+        </div>
+    <?php elseif (!$row): ?>
         <div class="nv-top">
             <div class="nv-card nv-bad"><span class="ic"><i class="bi bi-x-lg"></i></span>
                 <div><h1>Not a valid notice</h1><p>This link or QR code does not match any notice issued by Rina Shiksha Sahayak Foundation. Please check the link, or contact info@rssi.in.</p></div></div>

@@ -63,13 +63,39 @@ function ra_plans($con): array
 /** Students with an ID card order still waiting for payment: student_id => "Unpaid (New, Ordered)". */
 function ra_unpaid_id_cards($con, array $ids): array
 {
+    // Same as the ID card order page (icom.php): a card marked Reissue, payment Unpaid, in a batch that is still open
+    // (status Pending). New cards, paid / part-paid / waived cards and batches already ordered are not counted.
     if (!$ids) return [];
     $out = [];
-    foreach (ra_q($con, "SELECT student_id, COALESCE(NULLIF(payment_status, ''), 'Not paid') AS pay, order_type, status FROM id_card_orders
-            WHERE student_id = ANY($1::text[]) AND LOWER(COALESCE(payment_status, '')) <> ALL($2::text[])
-              AND LOWER(COALESCE(status, '')) NOT IN ('cancelled', 'canceled', 'rejected')
-            ORDER BY order_date DESC NULLS LAST", [fl_pg_array($ids), fl_pg_array(RA_ID_PAID)]) as $x)
-        $out[$x['student_id']] = $out[$x['student_id']] ?? ($x['pay'] . ' (' . trim($x['order_type'] . ', ' . $x['status'], ', ') . ')');
+    foreach (ra_q($con, "SELECT o.student_id, COALESCE(NULLIF(b.batch_name, ''), b.batch_id) AS batch FROM id_card_orders o
+            JOIN id_card_batches b ON b.batch_id = o.batch_id
+            WHERE o.student_id = ANY($1::text[]) AND b.status = 'Pending'
+              AND LOWER(TRIM(COALESCE(o.order_type, ''))) = 'reissue' AND LOWER(TRIM(COALESCE(o.payment_status, ''))) = 'unpaid'
+            ORDER BY b.created_date DESC NULLS LAST", [fl_pg_array($ids)]) as $x)
+        $out[$x['student_id']] = $out[$x['student_id']] ?? ('Reissue unpaid · ' . $x['batch']);
+    return $out;
+}
+
+/**
+ * Monthly Fee / Admission Fee paid AFTER $paidBy for months that count towards the due up to $feesYm
+ * (the month itself and the earlier months it carries). Adding this back gives the due as it stood on $paidBy.
+ */
+function ra_paid_after($con, array $students, string $feesYm, string $paidBy): array
+{
+    if (!$students) return [];
+    $doa = [];
+    foreach ($students as $s) $doa[$s['student_id']] = date('Y-m', strtotime($s['doa']));
+    $from = fl_carry_start($feesYm);
+    $out = [];
+    foreach (ra_q($con, "SELECT p.student_id, p.month, p.academic_year, p.amount FROM fee_payments p JOIN fee_categories fc ON fc.id = p.category_id
+            WHERE p.student_id = ANY($1::text[]) AND fc.category_name = ANY($2::text[]) AND p.collection_date::date > $3::date",
+            [fl_pg_array(array_keys($doa)), fl_pg_array(FL_CORE), $paidBy]) as $p) {
+        $t = strtotime('1 ' . $p['month'] . ' ' . $p['academic_year']);
+        if (!$t) continue;
+        $ym = date('Y-m', $t);
+        if ($ym < $from || $ym > $feesYm || $ym < $doa[$p['student_id']]) continue;
+        $out[$p['student_id']] = ($out[$p['student_id']] ?? 0) + (float)$p['amount'];
+    }
     return $out;
 }
 
@@ -79,7 +105,7 @@ function ra_unpaid_id_cards($con, array $ids): array
  *   rule (rule set name or null), status: eligible | not_eligible_category | no_rule | attendance | plan | fees | id_card,
  *   fails (every check that failed), id_only (true when the ID card is the only thing that stops the student)
  */
-function ra_check($con, string $rationYm, string $attFrom, string $attTo, string $feesYm, string $centre = '', array $waived = []): array
+function ra_check($con, string $rationYm, string $attFrom, string $attTo, string $feesYm, string $centre = '', array $waived = [], ?string $paidBy = null, array $overrides = []): array
 {
     $sets = ra_rule_sets($con);
     $catRule = ra_category_rules($con);
@@ -98,20 +124,27 @@ function ra_check($con, string $rationYm, string $attFrom, string $attTo, string
         $dueRows = [];
         foreach (fl_compute($con, $students, $fy, $fm) as $r) $dueRows[$r['student_id']] = $r;
     }
+    $late = $paidBy ? ra_paid_after($con, $students, $feesYm, $paidBy) : [];   // paid after the "paid by" date: still counted as due
     $idc = ra_unpaid_id_cards($con, $ids);
     $waived = array_flip($waived);
-    $rows = []; $counts = ['all' => 0, 'eligible' => 0, 'attendance' => 0, 'plan' => 0, 'fees' => 0, 'id_card' => 0, 'not_eligible_category' => 0, 'no_rule' => 0, 'id_only' => 0, 'waived' => 0];
+    $rows = []; $counts = ['all' => 0, 'eligible' => 0, 'overridden' => 0, 'attendance' => 0, 'plan' => 0, 'fees' => 0, 'id_card' => 0, 'not_eligible_category' => 0, 'no_rule' => 0, 'id_only' => 0, 'waived' => 0];
     foreach ($students as $s) {
         $sid = $s['student_id'];
         $pr = $planRows[$sid] ?? [];
         $row = ['id' => $sid, 'name' => $s['studentname'], 'class' => $s['class'], 'category' => $s['category'],
                 'type' => !empty($pr['no_active_plan']) ? '' : html_entity_decode((string)($pr['student_type'] ?? ''), ENT_QUOTES, 'UTF-8'),
-                'plan' => $pr['plan_type'] ?? '', 'att' => null, 'due' => round((float)($dueRows[$sid]['due_amount'] ?? 0), 2),
-                'idcard' => $idc[$sid] ?? '', 'rule' => null, 'fails' => [], 'id_only' => false, 'waived' => isset($waived[$sid])];
+                'plan' => $pr['plan_type'] ?? '', 'att' => null, 'due' => round((float)($dueRows[$sid]['due_amount'] ?? 0) + ($late[$sid] ?? 0), 2), 'paid_late' => round($late[$sid] ?? 0, 2),
+                'idcard' => $idc[$sid] ?? '', 'rule' => null, 'fails' => [], 'id_only' => false, 'waived' => isset($waived[$sid]), 'override' => null, 'was' => null];
+        // marked eligible by hand (with remarks): the checks still run and are shown, the result becomes eligible
+        $mark = function (array $row) use ($overrides, &$counts) {
+            if ($row['status'] === 'eligible' || !isset($overrides[$row['id']])) return $row;
+            $counts[$row['status']]--; $counts['eligible']++; $counts['overridden']++;
+            return ['override' => $overrides[$row['id']], 'was' => $row['status'], 'status' => 'eligible'] + $row;
+        };
         $counts['all']++;
-        if (!array_key_exists($s['category'], $catRule)) { $row['status'] = 'no_rule'; $counts['no_rule']++; $rows[] = $row; continue; }
+        if (!array_key_exists($s['category'], $catRule)) { $row['status'] = 'no_rule'; $counts['no_rule']++; $rows[] = $mark($row); continue; }
         $set = $catRule[$s['category']] !== null ? ($sets[$catRule[$s['category']]] ?? null) : null;
-        if (!$set) { $row['status'] = 'not_eligible_category'; $counts['not_eligible_category']++; $rows[] = $row; continue; }
+        if (!$set) { $row['status'] = 'not_eligible_category'; $counts['not_eligible_category']++; $rows[] = $mark($row); continue; }
         $row['rule'] = $set['name'];
         [$pct] = rc_attendance($con, $sid, $attFrom, $attTo);
         $row['att'] = $pct;
@@ -125,7 +158,7 @@ function ra_check($con, string $rationYm, string $attFrom, string $attTo, string
         if ($idFail && $row['waived'] && !array_diff($row['fails'], ['id_card'])) $counts['waived']++;
         $row['status'] = $row['fails'] ? $row['fails'][0] : 'eligible';
         $counts[$row['status']]++;
-        $rows[] = $row;
+        $rows[] = $mark($row);
     }
     usort($rows, fn($a, $b) => [$a['status'] !== 'eligible', $a['class'], $a['name']] <=> [$b['status'] !== 'eligible', $b['class'], $b['name']]);
     return ['rows' => $rows, 'counts' => $counts];
