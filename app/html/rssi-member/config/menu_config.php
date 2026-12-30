@@ -953,7 +953,8 @@ class MenuConfig
                 'section' => 'Work',
                 'sidebar_id' => 'work',
                 'pages' => [
-                    'pms.php' => ['title' => 'PMS', 'show_in_menu' => true]
+                    'pms.php' => ['title' => 'PMS', 'show_in_menu' => true],
+                    'twofa_reset.php' => ['title' => '2FA Reset', 'show_in_menu' => true]
                 ]
             ],
 
