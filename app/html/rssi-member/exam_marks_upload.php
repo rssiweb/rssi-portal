@@ -89,6 +89,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 }
 
 $exam_id = trim((string)($_GET['exam_id'] ?? ''));
+// "Back to exams": the Exam allotment list the person came from (keeps its filters), else the plain page
+$backUrl = 'exam_allotment.php';
+$ref = (string)($_SERVER['HTTP_REFERER'] ?? '');
+if ($ref !== '' && parse_url($ref, PHP_URL_HOST) === parse_url('//' . ($_SERVER['HTTP_HOST'] ?? ''), PHP_URL_HOST)
+    && preg_match('~/exam_allotment\.php(\?[^#]*)?$~', (string)parse_url($ref, PHP_URL_PATH) . (parse_url($ref, PHP_URL_QUERY) ? '?' . parse_url($ref, PHP_URL_QUERY) : ''), $m)) {
+    $backUrl = 'exam_allotment.php' . ($m[1] ?? '');
+    $_SESSION['emu_back'] = $backUrl;
+} elseif (!empty($_SESSION['emu_back'])) {
+    $backUrl = $_SESSION['emu_back'];   // after saving, the address no longer comes from the list
+}
 $results = [];
 $exam = null;
 if ($exam_id !== '') {
@@ -178,7 +188,7 @@ $gotV = count(array_filter($results, fn($r) => $r['viva_marks'] !== null));
                 <label class="form-label m-0" for="exam_id">Exam ID</label>
                 <input type="text" class="form-control" id="exam_id" name="exam_id" value="<?= $h($exam_id) ?>" placeholder="e.g. 6b348fd068cbb" required>
                 <button type="submit" class="btn btn-primary"><i class="bi bi-search"></i> Open</button>
-                <a href="exam_allotment.php" class="btn btn-link ms-auto"><i class="bi bi-list-ul"></i> My exams / Exam allotment</a>
+                <a href="<?= $h($backUrl) ?>" class="btn btn-light ms-auto"><i class="bi bi-arrow-left"></i> Back to exams</a>
             </form>
 
             <?php if (isset($_GET['saved'])): ?>
