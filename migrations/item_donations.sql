@@ -18,6 +18,8 @@ CREATE TABLE IF NOT EXISTS item_donations (
     delivery        text NOT NULL DEFAULT 'drop',      -- drop (donor brings it) / pickup (we collect)
     pickup_date     date,
     pickup_address  text,
+    branch          int,                               -- office_locations.id: the centre the donor chose
+    received_branch int,                               -- office_locations.id: the centre where the items were received
     signature_name  text NOT NULL,                     -- typed full name, with the confirmation tick
     profile_updated boolean NOT NULL DEFAULT false,    -- returning donor changed their saved details (after the email code)
     review_note     text,                              -- what the donor has to change
@@ -37,6 +39,9 @@ CREATE TABLE IF NOT EXISTS item_donations (
 );
 CREATE INDEX IF NOT EXISTS item_donations_status_idx ON item_donations (status, created_at DESC);
 CREATE INDEX IF NOT EXISTS item_donations_phone_idx ON item_donations (phone);
+-- added later (safe to run again on a table that already exists)
+ALTER TABLE item_donations ADD COLUMN IF NOT EXISTS branch int;
+ALTER TABLE item_donations ADD COLUMN IF NOT EXISTS received_branch int;
 
 -- captcha answers and per-IP limits for the public form
 CREATE TABLE IF NOT EXISTS item_donation_guard (
@@ -51,3 +56,12 @@ CREATE TABLE IF NOT EXISTS item_donation_guard (
 );
 CREATE INDEX IF NOT EXISTS item_donation_guard_idx ON item_donation_guard (kind, ip, created_at);
 CREATE INDEX IF NOT EXISTS item_donation_guard_token_idx ON item_donation_guard (token);
+
+-- settings for the public form (one row), changed on rssi-member/item_donation_settings.php
+CREATE TABLE IF NOT EXISTS item_donation_settings (
+    id         int PRIMARY KEY DEFAULT 1 CHECK (id = 1),
+    settings   jsonb NOT NULL DEFAULT '{}',
+    updated_by text,
+    updated_at timestamp,
+    history    jsonb NOT NULL DEFAULT '[]'                -- [{"at", "by", "changes"}], latest 100
+);

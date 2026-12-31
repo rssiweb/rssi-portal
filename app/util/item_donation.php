@@ -26,8 +26,81 @@ function idn_get($con, int $id): ?array
 {
     $r = pg_query_params($con, "SELECT * FROM item_donations WHERE id = $1", [$id]);
     $x = $r ? pg_fetch_assoc($r) : null;
-    if ($x) { $x['items'] = json_decode($x['items'] ?: '[]', true) ?: []; $x['history'] = json_decode($x['history'] ?: '[]', true) ?: []; }
+    if ($x) {
+        $x['items'] = json_decode($x['items'] ?: '[]', true) ?: []; $x['history'] = json_decode($x['history'] ?: '[]', true) ?: [];
+        $x['branch'] = $x['branch'] ?? null; $x['received_branch'] = $x['received_branch'] ?? null;   // before the migration adds them
+        $names = idn_centres($con);
+        $x['branch_name'] = $names[(string)$x['branch']] ?? '';
+        $x['received_branch_name'] = $names[(string)$x['received_branch']] ?? '';
+    }
     return $x ?: null;
+}
+
+/**
+ * Settings for the public form (item_donation_settings), with defaults for anything not set yet:
+ *   open, closed_message          accept item donations, and the message shown when closed
+ *   notice                        short message at the top of the form ('' = none)
+ *   pickup, pickup_off_message    offer "Please pick them up", and what to say when it is off
+ *   centres                       centre ids shown on the form ([] = all active centres)
+ *   pickup_centres                centres that offer pick-up ([] = all shown centres)
+ *   pickup_min_days, pickup_max_days   earliest pick-up date (days from today) and how far ahead
+ *   max_items, conditions         most items on one form, conditions donors can choose
+ *   notify_emails                 staff emailed for each new or corrected form
+ */
+function idn_settings_defaults(): array
+{
+    return ['open' => true, 'closed_message' => 'We are not accepting item donations right now. Please check back soon, or contact us.',
+            'notice' => '', 'pickup' => true, 'pickup_off_message' => 'Pick-up is not available right now – please drop the items at the centre.',
+            'centres' => [], 'pickup_centres' => [], 'pickup_min_days' => 1, 'pickup_max_days' => 60,
+            'max_items' => 40, 'conditions' => IDN_CONDITIONS, 'notify_emails' => []];
+}
+
+function idn_settings($con): array
+{
+    static $cache = null;
+    if ($cache !== null) return $cache;
+    $d = idn_settings_defaults(); $s = [];
+    $r = @pg_query($con, "SELECT settings FROM item_donation_settings WHERE id = 1");
+    if ($r && pg_num_rows($r)) $s = json_decode((string)pg_fetch_result($r, 0, 0), true) ?: [];
+    $out = array_merge($d, array_intersect_key($s, $d));
+    $out['conditions'] = array_values(array_intersect(IDN_CONDITIONS, (array)$out['conditions'])) ?: IDN_CONDITIONS;
+    return $cache = $out;
+}
+
+/** Centres a donor can choose (id => name), and the ones that offer pick-up. */
+function idn_form_centres($con): array
+{
+    $s = idn_settings($con);
+    $all = idn_centres($con, true);
+    $shown = $s['centres'] ? array_intersect_key($all, array_flip(array_map('strval', $s['centres']))) : $all;
+    if (!$shown) $shown = $all;                                     // never an empty list
+    $pick = $s['pickup_centres'] ? array_intersect_key($shown, array_flip(array_map('strval', $s['pickup_centres']))) : $shown;
+    return ['shown' => $shown, 'pickup' => $s['pickup'] ? $pick : []];
+}
+
+/** Email the staff listed in the settings about a new or corrected form. */
+function idn_notify_staff($con, array $d, string $what = 'new'): void
+{
+    $to = array_values(array_filter(idn_settings($con)['notify_emails'], fn($e) => filter_var($e, FILTER_VALIDATE_EMAIL)));
+    if (!$to) return;
+    require_once __DIR__ . '/email.php';
+    $e = fn($v) => htmlspecialchars((string)$v, ENT_QUOTES, 'UTF-8');
+    sendEmail('item_donation_staff', ['what' => $what === 'new' ? 'New item donation' : 'Corrected item donation', 'ref' => $e($d['ref']), 'name' => $e($d['name']),
+        'phone' => $e($d['phone']), 'items' => $e(idn_items_text($d['items'])), 'centre' => $e($d['branch_name'] ?: '–'),
+        'delivery' => $e($d['delivery'] === 'pickup' ? 'Pick-up' . ($d['pickup_date'] ? ' on ' . date('j M Y', strtotime($d['pickup_date'])) : '') : 'Drop at the centre'),
+        'link' => $e(IDN_PORTAL . '/rssi-member/item_donations.php?id=' . (int)$d['id'])], implode(',', $to), true);
+}
+
+/** Centres (office_locations) id => name. $activeOnly for the donor's choice on the form. */
+function idn_centres($con, bool $activeOnly = false): array
+{
+    static $all = null, $active = null;
+    if ($all === null) {
+        $all = []; $active = [];
+        $r = @pg_query($con, "SELECT id, name, is_active FROM office_locations ORDER BY name");
+        while ($r && ($x = pg_fetch_assoc($r))) { $all[(string)$x['id']] = $x['name']; if ($x['is_active'] === 't') $active[(string)$x['id']] = $x['name']; }
+    }
+    return $activeOnly ? $active : $all;
 }
 
 function idn_by(string $col, $con, string $val): ?array
@@ -108,6 +181,8 @@ function idn_token(): string { return bin2hex(random_bytes(16)); }
 function idn_track_url(array $d): string { return IDN_SITE . '?track=' . rawurlencode($d['ref']); }
 function idn_edit_url(array $d): string { return IDN_SITE . '?edit=' . rawurlencode((string)$d['edit_token']); }
 function idn_pdf_url(array $d): string { return IDN_PORTAL . '/item_donation_pdf.php?t=' . rawurlencode((string)$d['pdf_token']); }
+/** Public page that confirms the PDF is genuine (the QR code on the PDF opens it). */
+function idn_verify_url(array $d): string { return IDN_PORTAL . '/item_donation_pdf.php?v=' . rawurlencode((string)$d['pdf_token']); }
 
 function idn_items_text(array $items): string
 {
@@ -212,6 +287,7 @@ function idn_pdf(array $d, string $receivedByName = '', string $approvedByName =
 
     $sec('Restrictions, timeline and delivery');
     $row('Restrictions & timeline', (string)$d['restrictions']);
+    $row('Centre', (string)($d['branch_name'] ?? ''));
     $row('Delivery / pick-up', $d['delivery'] === 'pickup'
         ? 'Pick-up requested' . ($d['pickup_date'] ? ' on ' . $date($d['pickup_date']) : '') . (!empty($d['pickup_address']) ? ' from ' . $d['pickup_address'] : '')
         : 'Donor will drop the items at the centre');
@@ -221,10 +297,24 @@ function idn_pdf(array $d, string $receivedByName = '', string $approvedByName =
     $row('Declaration', 'The donor confirmed online that these details are correct.');
 
     $sec('Received by (office use)');
+    if ($pdf->GetY() > 228) { $pdf->AddPage(); }
+    $qrY = $pdf->GetY();
+    $pdf->SetRightMargin(52);                                        // the QR code sits on the right of these lines
     $row('Received by', $receivedByName !== '' ? $receivedByName : (string)$d['received_by']);
+    $row('Received at', (string)(($d['received_branch_name'] ?? '') !== '' ? $d['received_branch_name'] : ($d['branch_name'] ?? '')));
     $row('Received on', $date($d['received_on']));
     $row('Approved by', $approvedByName . ($d['approved_at'] ? ' on ' . $date($d['approved_at']) : ''));
-    $pdf->Ln(4);
+    $pdf->SetRightMargin(15);
+    // QR code to check that this copy is genuine
+    require_once __DIR__ . '/qr_util.php';
+    if (!empty($d['pdf_token']) && qr_fpdf($pdf, idn_verify_url($d), 163, $qrY - 1, 32)) {
+        $pdf->SetXY(150, $qrY + 31); $pdf->SetFont('Helvetica', '', 7); $pdf->SetTextColor(110, 110, 110);
+        $pdf->MultiCell(45, 3.4, idn_t('Scan to verify this copy'), 0, 'R');
+        $pdf->SetY(max($pdf->GetY(), $qrY + 36));
+    }
+    $pdf->SetFont('Helvetica', '', 7.5); $pdf->SetTextColor(110, 110, 110);
+    $pdf->MultiCell(0, 4, idn_t('To check this copy, scan the QR code or open ' . idn_verify_url($d)), 0, 'L');
+    $pdf->Ln(3);
     $pdf->SetFont('Helvetica', 'I', 8.5);
     $pdf->SetTextColor(110, 110, 110);
     $pdf->MultiCell(0, 5, idn_t('Thank you for your support! This copy was issued by ' . IDN_ORG . ' for reference ' . $d['ref'] . '. A Section 8 non-profit organisation, registered under Sections 12A and 80G of the Income Tax Act.'), 0, 'C');

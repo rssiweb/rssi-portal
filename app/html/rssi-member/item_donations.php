@@ -88,9 +88,11 @@ if ($ready && $_SERVER['REQUEST_METHOD'] === 'POST') {
         if ($d['status'] !== 'pending') $back('Only forms waiting for review can be approved.', false);
         $rb = $isAdmin ? trim((string)($_POST['received_by'] ?? '')) : $me; $ro = (string)($_POST['received_on'] ?? '');
         if ($rb === '' || !preg_match('/^\d{4}-\d{2}-\d{2}$/', $ro) || $ro > date('Y-m-d')) $back('Please choose who received the items and when (not a future date).', false);
+        $rbr = preg_replace('/\D/', '', (string)($_POST['received_branch'] ?? ''));
+        if ($rbr === '' || !isset(idn_centres($con)[$rbr])) $back('Please choose the centre where the items were received.', false);
         pg_query($con, 'BEGIN');
         $ok = pg_query_params($con, "UPDATE item_donations SET status = 'approved', received_by = $2, received_on = $3, approved_by = $4, approved_at = now(), edit_token = NULL,
-                pdf_token = COALESCE(pdf_token, $5) WHERE id = $1 AND status = 'pending'", [$id, $rb, $ro, $me, idn_token()]);
+                pdf_token = COALESCE(pdf_token, $5), received_branch = $6::int WHERE id = $1 AND status = 'pending'", [$id, $rb, $ro, $me, idn_token(), $rbr]);
         // the donor is saved for next time (money and item donations share donation_userdata)
         $addr = trim($d['address'] . ', ' . implode(', ', array_filter([$d['city'], $d['state']])) . ($d['pin'] ? ' - ' . $d['pin'] : ''), ', ');
         $ex = pg_query_params($con, "SELECT 1 FROM donation_userdata WHERE right(regexp_replace(tel::text, '\\D', '', 'g'), 10) = $1 LIMIT 1", [$d['phone']]);
@@ -241,9 +243,10 @@ $actLabel = ['submitted' => 'Form submitted', 'resubmitted' => 'Donor sent the c
                         <div class="idn-sec"><h3>Timeline and delivery</h3>
                             <div class="idn-kv">
                                 <span>Restrictions & timeline</span><div><?= $d['restrictions'] ? nl2br($h($d['restrictions'])) : '–' ?></div>
+                                <span>Centre</span><div><?= $d['branch_name'] !== '' ? $h($d['branch_name']) : '<span class="meta">Not given</span>' ?></div>
                                 <span>Delivery</span><div><?= $d['delivery'] === 'pickup' ? '<b>Pick-up requested</b> on ' . $h($dd($d['pickup_date'])) . ($d['pickup_address'] ? '<br>' . $h($d['pickup_address']) : '') : 'Donor will drop the items' ?></div>
                                 <span>Signature</span><div><?= $h($d['signature_name']) ?> <span class="meta">(typed, details confirmed)</span></div>
-                                <?php if ($d['status'] === 'approved'): ?><span>Received</span><div><?= $h($names[$d['received_by']] ?? $d['received_by']) ?> on <?= $h($dd($d['received_on'])) ?> · approved by <?= $h($names[$d['approved_by']] ?? $d['approved_by']) ?></div><?php endif; ?>
+                                <?php if ($d['status'] === 'approved'): ?><span>Received</span><div><?= $h($names[$d['received_by']] ?? $d['received_by']) ?><?= $d['received_branch_name'] !== '' ? ' at ' . $h($d['received_branch_name']) : '' ?> on <?= $h($dd($d['received_on'])) ?> · approved by <?= $h($names[$d['approved_by']] ?? $d['approved_by']) ?></div><?php endif; ?>
                             </div></div>
                     </div>
 
@@ -281,6 +284,7 @@ $actLabel = ['submitted' => 'Form submitted', 'resubmitted' => 'Donor sent the c
                             <p class="small text-secondary">The donor gets an email with the PDF copy of the form, including these details.</p>
                             <div class="row g-2"><div class="col-7"><label class="form-label">Received by *</label><?php if ($isAdmin): ?><select class="form-select" name="received_by" required><option value="">Choose…</option><?php foreach ($people as $p): ?><option value="<?= $h($p['associatenumber']) ?>" <?= $p['associatenumber'] === $me ? 'selected' : '' ?>><?= $h($p['fullname']) ?></option><?php endforeach; ?></select><?php else: ?><input type="text" class="form-control" value="<?= $h($people[0]['fullname'] ?? $me) ?>" readonly><input type="hidden" name="received_by" value="<?= $h($me) ?>"><?php endif; ?></div>
                                 <div class="col-5"><label class="form-label">Received on *</label><input type="date" class="form-control" name="received_on" value="<?= date('Y-m-d') ?>" max="<?= date('Y-m-d') ?>" required></div>
+                                <div class="col-12"><label class="form-label">Received at (centre) *</label><select class="form-select" name="received_branch" required><option value="">Choose…</option><?php foreach (idn_centres($con) as $cid => $cn): ?><option value="<?= $h($cid) ?>" <?= (string)$d['branch'] === (string)$cid ? 'selected' : '' ?>><?= $h($cn) ?><?= (string)$d['branch'] === (string)$cid ? ' (chosen by the donor)' : '' ?></option><?php endforeach; ?></select></div>
                                 <div class="col-12"><label class="form-label">Remarks <span class="ui-sub">(optional, kept in history)</span></label><input class="form-control" name="note" maxlength="300"></div></div>
                             <?php if (count($d['items'])): ?><p class="small mt-2 mb-0">Items: <?= $h(idn_items_text($d['items'])) ?>. If something is different, close this and use <b>Edit items</b> first.</p><?php endif; ?></div>
                         <div class="modal-footer"><button type="button" class="btn btn-light" data-bs-dismiss="modal">Cancel</button><button class="btn btn-success js-busy">Approve and email PDF</button></div>
@@ -306,6 +310,7 @@ $actLabel = ['submitted' => 'Form submitted', 'resubmitted' => 'Donor sent the c
                         <?php foreach (['pending' => 'Waiting for review', 'changes' => 'Changes requested', 'approved' => 'Approved', 'rejected' => 'Not accepted', 'all' => 'All'] as $k => $l): ?>
                             <a href="?tab=<?= $k ?>" class="<?= $tab === $k ? 'on' : '' ?>"><?= $l ?> <span class="ui-sub"><?= $cnt[$k] ?></span></a>
                         <?php endforeach; ?>
+                        <?php require_once __DIR__ . '/config/menu_config.php'; if (MenuConfig::canAccessPage('item_donation_settings.php')): ?><a href="item_donation_settings.php" class="ms-auto" title="What the public form offers"><i class="bi bi-gear"></i> Settings</a><?php endif; ?>
                     </div>
                     <form method="get" class="idn-bar"><input type="hidden" name="tab" value="<?= $h($tab) ?>">
                         <input type="search" class="form-control" name="q" value="<?= $h($find) ?>" placeholder="Ref, donor, phone, email or item">
@@ -315,13 +320,14 @@ $actLabel = ['submitted' => 'Form submitted', 'resubmitted' => 'Donor sent the c
                     <?php if (!$rows): ?><div class="rm-empty py-5"><i class="bi bi-box-seam d-block mb-2" style="font-size:2rem"></i>No item donations here.</div>
                     <?php else: ?>
                         <div class="table-responsive"><table class="ui-t">
-                            <thead><tr><th>Ref</th><th>Received</th><th>Donor</th><th>Items</th><th>Delivery</th><th>Status</th><th></th></tr></thead>
+                            <thead><tr><th>Ref</th><th>Received</th><th>Donor</th><th>Items</th><th>Centre</th><th>Delivery</th><th>Status</th><th></th></tr></thead>
                             <tbody>
                                 <?php foreach ($rows as $d): ?>
                                     <tr><td><a href="?id=<?= (int)$d['id'] ?>"><b><?= $h($d['ref']) ?></b></a></td>
                                         <td><?= $h($dd($d['created_at'])) ?></td>
                                         <td><?= $h($d['name']) ?><div class="meta"><?= $h($d['phone']) ?> · <?= $h($d['city'] ?: '') ?></div></td>
                                         <td class="idn-items"><?= $h(mb_strimwidth(idn_items_text($d['items']), 0, 90, '…')) ?></td>
+                                        <td><?= $h(($d['received_branch_name'] ?: $d['branch_name']) ?: '–') ?></td>
                                         <td><?= $d['delivery'] === 'pickup' ? 'Pick-up · ' . $h($dd($d['pickup_date'])) : 'Drop-off' ?></td>
                                         <td><span class="rm-pill <?= IDN_STATUS[$d['status']][1] ?>"><?= IDN_STATUS[$d['status']][0] ?></span></td>
                                         <td><a class="btn btn-sm btn-light" href="?id=<?= (int)$d['id'] ?>">Open</a></td></tr>
