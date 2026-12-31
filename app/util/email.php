@@ -115,6 +115,7 @@ function sendEmail($template, $data, $emails, $bcc = true, $cc = '', $attachment
 
         // Email content setup
         $mail->isHTML(true);
+        $mail->CharSet = 'UTF-8';   // subjects and text with ₹, – or Hindi were garbled (PHPMailer's default is ISO-8859-1)
         $mail->Subject = $subject;  // Set email subject
         $mail->Body    = $content;  // Set HTML body
         $mail->AltBody = $alt_body; // Set plain-text body

@@ -26,7 +26,8 @@ if (!function_exists('att_my_open_items')) {
     }
 
     /**
-     * Open items for one associate in the current month, soonest deadline first.
+     * Open items for one associate in the current month, soonest deadline first. In the first days of a month the last
+     * days of the previous month are checked too, while their exception window is still open.
      * Each item: date, key, label, sev, action, exc_type, leave, deadline (Y-m-d|null), days_left (int|null), open (bool)
      */
     function att_my_open_items($con, string $aid): array
@@ -35,23 +36,27 @@ if (!function_exists('att_my_open_items')) {
         if (isset($cache[$aid])) return $cache[$aid];
         $issues = att_issue_defs();
         $acts = att_self_actions();
-        $month = date('Y-m');
         $today = date('Y-m-d');
         $items = [];
+        $prevFrom = date('Y-m-d', strtotime($today . ' -' . ATT_EXCEPTION_WINDOW . ' days'));   // oldest day still fixable
+        $months = substr($prevFrom, 0, 7) < date('Y-m') ? [substr($prevFrom, 0, 7), date('Y-m')] : [date('Y-m')];
 
-        $res = @pg_query($con, att_month_query($con, $month, 'Active', '', [$aid]));
-        if (!$res) {
-            error_log('[attendance_alerts] ' . pg_last_error($con));
-            return $cache[$aid] = [];
-        }
         $days = [];
-        while ($r = pg_fetch_assoc($res)) {
-            foreach (classifyDay($r, $today) as $key) $days[] = [$r['attendance_date'], $key];
+        foreach ($months as $month) {
+            $res = @pg_query($con, att_month_query($con, $month, 'Active', '', [$aid]));
+            if (!$res) {
+                error_log('[attendance_alerts] ' . pg_last_error($con));
+                return $cache[$aid] = [];
+            }
+            while ($r = pg_fetch_assoc($res)) {
+                if ($month !== date('Y-m') && $r['attendance_date'] < $prevFrom) continue;   // last month: only days still fixable
+                foreach (classifyDay($r, $today) as $key) $days[] = [$r['attendance_date'], $key];
+            }
         }
         if (!$days) return $cache[$aid] = [];
 
         // Days with a request already waiting for approval
-        $start = date('Y-m-01');
+        $start = min(date('Y-m-01'), $prevFrom);
         $end = date('Y-m-t');
         $pending = [];
         $lr = @pg_query_params($con, "SELECT fromdate, todate FROM leavedb_leavedb
