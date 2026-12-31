@@ -468,7 +468,7 @@ $waMsg = "You have been marked as a timesheet defaulter in the system due to one
 $wa = fn($r) => 'https://api.whatsapp.com/send?phone=91' . rawurlencode((string)$r['phone']) . '&text=' . rawurlencode("Dear {$r['name']} ({$r['id']}),\n\n$waMsg\n\n--RSSI\n\n**This is a system generated message.");
 $h = fn($v) => htmlspecialchars((string)($v ?? ''), ENT_QUOTES, 'UTF-8');
 $fmt = fn($n) => rtrim(rtrim(number_format((float)$n, 1, '.', ''), '0'), '.');
-$chips = fn($list, $cls = '') => $list ? '<span class="mt-days ' . $cls . '">' . implode(', ', $list) . '</span>' : '<span class="mt-none">—</span>';
+$chips = fn($list, $cls = '') => $list ? '<span class="mt-days ' . $cls . '">' . implode(', ', $list) . '</span>' : '<span class="mt-none">–</span>';
 ?>
 <!doctype html>
 <html lang="en">
@@ -658,11 +658,11 @@ $chips = fn($list, $cls = '') => $list ? '<span class="mt-days ' . $cls . '">' .
 
             // ---------- shared document content ----------
             const n1 = v => String(Math.round(v * 10) / 10);
-            const dl = l => l && l.length ? l.join(', ') : '—';
+            const dl = l => l && l.length ? l.join(', ') : '–';
             const today = new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' });
             const SUM_HEAD = ['Associate no.', 'Name', 'Work schedule', 'Scheduled days', 'Days worked', 'Leave', 'Late', 'Grace (W)', 'Exceptions', 'Leave dates', 'Half day dates', 'Late dates', 'Grace (W) dates', 'Exception dates', 'Holidays'];
             const sumRow = r => [r.id, r.name, r.schedule, String(r.sched), n1(r.worked), n1(r.leave), String(r.late), String(r.grace), String(r.exc), dl(r.d_leave), dl(r.d_half), dl(r.d_late), dl(r.d_grace), dl(r.d_exc), dl(r.d_hol)];
-            const details = r => [['Associate number', r.id], ['Name', r.name], ['Position', r.position || '—'], ['Engagement', r.engagement || '—'], ['Work schedule', r.schedule]];
+            const details = r => [['Associate number', r.id], ['Name', r.name], ['Position', r.position || '–'], ['Engagement', r.engagement || '–'], ['Work schedule', r.schedule]];
             const counts = r => [['Scheduled workdays', String(r.sched)], ['Days worked', n1(r.worked)], ['Leave taken', n1(r.leave)], ['Late entries', String(r.late)], ['Grace entries (W)', String(r.grace)], ['Exceptions', String(r.exc)]];
             const dates = r => [['Leave', dl(r.d_leave)], ['Half day', dl(r.d_half)], ['Late', dl(r.d_late)], ['Grace entry (W)', dl(r.d_grace)], ['Exception', dl(r.d_exc)], ['Holiday', dl(r.d_hol)]];
             const gapText = r => r.short ? `Short of schedule by ${n1(r.sched - r.worked - r.leave)} day(s): days worked + leave are below the scheduled workdays.` : '';

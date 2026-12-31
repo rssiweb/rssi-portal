@@ -116,7 +116,7 @@
             new Table({ width: { size: 100, type: WidthType.PERCENTAGE }, borders: grid, rows: [
                 ['Reference no.', M.ref, 'Date of issue', M.generated],
                 ['Centre', M.location, 'Compared with', M.prev ? `${M.prev} Examination ${M.year}` : 'First examination of the year'],
-                ['Prepared by', M.by || '—', 'Pass mark', `Above ${Number(M.pass_mark).toFixed(2)}%`],
+                ['Prepared by', M.by || '–', 'Pass mark', `Above ${Number(M.pass_mark).toFixed(2)}%`],
             ].map(r => new TableRow({ children: r.map((v, i) => cell(v, { bold: i % 2 === 0, fill: i % 2 === 0 ? FILL : undefined, color: i % 2 === 0 ? NAVY : undefined, w: i % 2 === 0 ? 17 : 33 })) })) }),
         ];
 
@@ -136,7 +136,7 @@
         body.push(h1('Strategy and action plan'));
         body.push(h2(`Priorities for ${M.next}`), ...R.priorities.map(x => p(x, { bullet: true, after: 50 })));
         R.classes.forEach(cl => {
-            body.push(h2(`${cl.class} — ${cl.status}`),
+            body.push(h2(`${cl.class} – ${cl.status}`),
                 p([t('Target for ' + M.next + ': ', { bold: true, size: 19 }), t(`average ${cl.target_avg}% (now ${f2(cl.avg)}), pass rate ${cl.target_pass}% (now ${f1(cl.pass)}).`, { size: 19 })], { after: 50 }),
                 ...cl.actions.map(a => p(a, { bullet: true, after: 40 })));
         });
@@ -146,7 +146,7 @@
             (c.ai.school_priorities || []).forEach(x => body.push(p(x, { bullet: true, after: 40 })));
             (c.ai.classes || []).forEach(cl => {
                 if (!(cl.actions || []).length) return;
-                body.push(p([t(cl.class, { bold: true, size: 20, color: NAVY }), t(cl.goal ? '  —  ' + cl.goal : '', { size: 18, color: '4B5563' })], { before: 120, after: 50, keepNext: true }),
+                body.push(p([t(cl.class, { bold: true, size: 20, color: NAVY }), t(cl.goal ? '  –  ' + cl.goal : '', { size: 18, color: '4B5563' })], { before: 120, after: 50, keepNext: true }),
                     table([['Action', 'Responsibility', 'Timeline'], ...cl.actions.map(a => [a.action, a.who, a.when])], { widths: [60, 22, 18] }));
                 if (cl.check) body.push(note('Monitoring: ' + cl.check));
             });
@@ -220,7 +220,7 @@
         y += 11;
         doc.setFont('helvetica', 'bold'); doc.setFontSize(16); doc.setTextColor(...navy); doc.setCharSpace(0.6); doc.text(title.toUpperCase(), W / 2, y, { align: 'center' }); doc.setCharSpace(0);
         y += 6; doc.setFont('helvetica', 'normal'); doc.setFontSize(10.5); doc.setTextColor(55, 65, 81); doc.text(subtitle, W / 2, y, { align: 'center' }); y += 6;
-        doc.autoTable({ ...T, startY: y, body: [['Reference no.', M.ref, 'Date of issue', M.generated], ['Centre', M.location, 'Compared with', M.prev ? `${M.prev} Examination ${M.year}` : 'First examination of the year'], ['Prepared by', M.by || '—', 'Pass mark', `Above ${Number(M.pass_mark).toFixed(2)}%`]],
+        doc.autoTable({ ...T, startY: y, body: [['Reference no.', M.ref, 'Date of issue', M.generated], ['Centre', M.location, 'Compared with', M.prev ? `${M.prev} Examination ${M.year}` : 'First examination of the year'], ['Prepared by', M.by || '–', 'Pass mark', `Above ${Number(M.pass_mark).toFixed(2)}%`]],
             columnStyles: { 0: { fontStyle: 'bold', fillColor: [238, 242, 249], textColor: navy, cellWidth: 30 }, 2: { fontStyle: 'bold', fillColor: [238, 242, 249], textColor: navy, cellWidth: 30 } } });
         y = doc.lastAutoTable.finalY + 2;
 
@@ -235,12 +235,12 @@
 
         h1('Strategy and action plan');
         h2(`Priorities for ${M.next}`); R.priorities.forEach(x => text(x, { bullet: true, size: 9.5 }));
-        R.classes.forEach(cl => { h2(`${cl.class} — ${cl.status}`); text(`Target for ${M.next}: average ${cl.target_avg}% (now ${f2(cl.avg)}), pass rate ${cl.target_pass}% (now ${f1(cl.pass)}).`, { size: 9.5, bold: false }); cl.actions.forEach(a => text(a, { bullet: true, size: 9.5 })); });
+        R.classes.forEach(cl => { h2(`${cl.class} – ${cl.status}`); text(`Target for ${M.next}: average ${cl.target_avg}% (now ${f2(cl.avg)}), pass rate ${cl.target_pass}% (now ${f1(cl.pass)}).`, { size: 9.5, bold: false }); cl.actions.forEach(a => text(a, { bullet: true, size: 9.5 })); });
         if (c.ai) {
             h2('Additional suggestions (prepared with AI assistance and reviewed by the centre)');
             if (c.ai.summary) text(c.ai.summary, { size: 9.5, after: 2 });
             (c.ai.school_priorities || []).forEach(x => text(x, { bullet: true, size: 9.5 }));
-            (c.ai.classes || []).forEach(cl => { if (!(cl.actions || []).length) return; need(18); text(cl.class + (cl.goal ? '  —  ' + cl.goal : ''), { bold: true, size: 9.5, color: navy }); table([['Action', 'Responsibility', 'Timeline'], ...cl.actions.map(a => [a.action, a.who, a.when])], { widths: [60, 22, 18], size: 8.5 }); if (cl.check) text('Monitoring: ' + cl.check, { italic: true, size: 8.5, color: [107, 114, 128] }); });
+            (c.ai.classes || []).forEach(cl => { if (!(cl.actions || []).length) return; need(18); text(cl.class + (cl.goal ? '  –  ' + cl.goal : ''), { bold: true, size: 9.5, color: navy }); table([['Action', 'Responsibility', 'Timeline'], ...cl.actions.map(a => [a.action, a.who, a.when])], { widths: [60, 22, 18], size: 8.5 }); if (cl.check) text('Monitoring: ' + cl.check, { italic: true, size: 8.5, color: [107, 114, 128] }); });
             if (c.ai.parents) text('Working with parents: ' + c.ai.parents, { size: 9.5 });
             (c.ai.monitoring || []).forEach(x => text(x, { bullet: true, size: 9.5 }));
         }

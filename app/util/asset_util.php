@@ -25,7 +25,7 @@ if (!function_exists('as_h')) {
 
     function as_cat_label($c): string
     {
-        return ['fixed' => 'Fixed asset', 'consumable' => 'Consumable'][$c] ?? ($c ? ucfirst((string)$c) : '—');
+        return ['fixed' => 'Fixed asset', 'consumable' => 'Consumable'][$c] ?? ($c ? ucfirst((string)$c) : '–');
     }
 
     // Thumbnail through the image proxy (Google Drive links), or null

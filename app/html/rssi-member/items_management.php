@@ -173,7 +173,7 @@ $tf = fn($v) => $v === 't' || $v === true || $v === '1';
                                 <tr data-d="<?= $h(json_encode($d)) ?>" style="<?= $active ? '' : 'opacity:.6' ?>">
                                     <td><div class="d-flex gap-2 align-items-center"><?php if ($it['image_url']): ?><img class="st-img" src="<?= $h($it['image_url']) ?>" alt="" loading="lazy" onerror="this.outerHTML='<span class=&quot;st-img&quot;><i class=&quot;bi bi-image&quot;></i></span>'"><?php else: ?><span class="st-img"><i class="bi bi-box"></i></span><?php endif; ?>
                                         <div><b><?= $h($it['item_name']) ?></b><div class="st-sub">#<?= (int)$it['item_id'] ?><?= $it['description'] ? ' · ' . $h(mb_strimwidth($it['description'], 0, 60, '…')) : '' ?></div></div></div></td>
-                                    <td><?= $h($it['category']) ?: '—' ?></td>
+                                    <td><?= $h($it['category']) ?: '–' ?></td>
                                     <td><?= $h($it['access_scope']) ?></td>
                                     <td class="it-flags"><?= $tf($it['is_featured']) ? '<span class="rm-pill info"><i class="bi bi-star-fill"></i> featured</span>' : '' ?><?= $tf($it['is_ration']) ? '<span class="rm-pill ok">ration</span>' : '' ?><?= $tf($it['is_cashflow']) ? '<span class="rm-pill muted" title="' . $h($cashName[$it['cashflow_category_id']] ?? '') . '">cash flow</span>' : '' ?></td>
                                     <td class="num"><?= $left === null ? '<span class="st-sub">no stock yet</span>' : '<span class="st-' . ((float)$left <= 0 ? 'out' : ((float)$left <= 5 ? 'low' : 'ok')) . '">' . $h(st_num($left)) . '</span> <span class="st-sub">' . $h($it['units']) . '</span>' ?></td>

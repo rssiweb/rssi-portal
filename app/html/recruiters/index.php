@@ -3,6 +3,7 @@ require_once __DIR__ . "/../../bootstrap.php";
 include("../../util/login_util_recruiters.php");
 include("../../util/email.php");
 require_once __DIR__ . "/../../util/auth_guard.php";
+require_once __DIR__ . "/../../util/turnstile.php";
 
 // Simple math captcha function
 function generateMathCaptcha()
@@ -127,15 +128,10 @@ function checkLogin($con, $date)
 // Handle Registration
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['form_type']) && $_POST['form_type'] === 'register') {
 
-    // CAPTCHA Validation
-    if (empty($_SESSION['captcha_answer']) || empty($_POST['captcha'])) {
-        $registration_error = "Please complete the math verification.";
-        // Generate new captcha
-        generateMathCaptcha();
-    } elseif ((int)$_POST['captcha'] !== (int)$_SESSION['captcha_answer']) {
-        $registration_error = "Math verification failed. Please try again.";
-        // Generate new captcha
-        generateMathCaptcha();
+    // Security check (Cloudflare Turnstile, util/turnstile.php)
+    $ts = ts_verify($_POST['cf-turnstile-response'] ?? '', 'recruiter-register');
+    if (!$ts['ok']) {
+        $registration_error = $ts['message'];
     } else {
         // CAPTCHA passed - proceed with registration
         // Basic validation
@@ -785,21 +781,10 @@ if (isset($_GET['success']) && $_GET['success'] == '1') {
                                         </div>
                                     </div>
 
-                                    <!-- Add this in registration form section -->
+                                    <!-- Security check (Cloudflare Turnstile) -->
                                     <div class="col-md-6">
-                                        <label for="captcha" class="form-label required-field">Math Verification</label>
-                                        <div class="input-group">
-                                            <span class="input-group-text"><i class="bi bi-shield-check"></i></span>
-                                            <input type="text" class="form-control" id="captcha" name="captcha"
-                                                placeholder="Solve: <?php echo isset($_SESSION['captcha_question']) ? $_SESSION['captcha_question'] : generateMathCaptcha(); ?> = ?"
-                                                required>
-                                            <button type="button" class="btn btn-outline-secondary" id="refresh-captcha">
-                                                <i class="bi bi-arrow-clockwise"></i>
-                                            </button>
-                                        </div>
-                                        <div class="form-text">
-                                            Solve this simple math problem to prove you're human
-                                        </div>
+                                        <label class="form-label required-field">Security check</label>
+                                        <div class="cf-turnstile" data-sitekey="<?php echo htmlspecialchars(ts_site_key(), ENT_QUOTES); ?>" data-action="recruiter-register" data-theme="light" data-size="flexible"></div>
                                     </div>
 
                                     <div class="col-12">
@@ -975,6 +960,12 @@ if (isset($_GET['success']) && $_GET['success'] == '1') {
 
         // Register form handler
         document.getElementById('register-form')?.addEventListener('submit', function(e) {
+            const tsField = this.querySelector('[name="cf-turnstile-response"]');
+            if (!tsField || !tsField.value) {
+                e.preventDefault();
+                alert('Please wait for the security check to finish, then try again.');
+                return false;
+            }
             if (this.checkValidity()) {
                 const registerButton = document.getElementById('register-button');
                 const registerText = document.getElementById('register-text');
@@ -1127,31 +1118,9 @@ if (isset($_GET['success']) && $_GET['success'] == '1') {
         </div>
     <?php } ?>
     <script>
-        // Add this to your existing JavaScript
-        document.getElementById('refresh-captcha')?.addEventListener('click', function() {
-            fetch('refresh_captcha.php')
-                .then(response => response.json())
-                .then(data => {
-                    if (data.success) {
-                        const captchaInput = document.getElementById('captcha');
-                        captchaInput.placeholder = 'Solve: ' + data.question + ' = ?';
-                        captchaInput.value = '';
-                        captchaInput.focus();
-                    }
-                })
-                .catch(error => {
-                    console.error('Error refreshing captcha:', error);
-                });
-        });
-
-        // Initialize captcha when register tab is shown
-        document.getElementById('register-tab')?.addEventListener('shown.bs.tab', function() {
-            // Generate new captcha if not already set
-            if (!<?php echo isset($_SESSION['captcha_question']) ? 'true' : 'false'; ?>) {
-                fetch('refresh_captcha.php');
-            }
-        });
+        // Security check script (Cloudflare Turnstile)
     </script>
+    <script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>
 </body>
 
 </html>

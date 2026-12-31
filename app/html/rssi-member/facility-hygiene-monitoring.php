@@ -1004,7 +1004,7 @@ $stText = ['SUBMITTED' => ['Waiting · Level 1', 'wait'], 'LEVEL1_APPROVED' => [
                 drawMini(); summary();
             }
             const holChip = k => st.hol[k] ? `<div class="hol-chip" title="${esc(st.hol[k])}">${esc(st.hol[k])}</div>` : '';
-            const evCard = r => `<div class="ev ${kind(r.status)}" data-rec="${r.id}" data-day="${r.date}" title="${esc(tip(r))}">${r.issue ? '<span class="iss">!</span>' : ''}<div class="t">${esc(SHORT(r.loc))}</div><div class="b">${esc(tasks(r) || '—')}</div><div class="b">${esc(r.cleaner)}</div></div>`;
+            const evCard = r => `<div class="ev ${kind(r.status)}" data-rec="${r.id}" data-day="${r.date}" title="${esc(tip(r))}">${r.issue ? '<span class="iss">!</span>' : ''}<div class="t">${esc(SHORT(r.loc))}</div><div class="b">${esc(tasks(r) || '–')}</div><div class="b">${esc(r.cleaner)}</div></div>`;
 
             function drawMonth() {
                 const y = st.cur.getFullYear(), m = st.cur.getMonth(), [s, e] = span();
@@ -1039,7 +1039,7 @@ $stText = ['SUBMITTED' => ['Waiting · Level 1', 'wait'], 'LEVEL1_APPROVED' => [
                     const k = iso(d), rs = recsOn(k);
                     if (!rs.length && !st.hol[k]) continue;
                     html += `<div class="sc-day"><div class="sc-date ${k === TODAY ? 'today' : ''}" data-day="${k}"><div class="n">${d.getDate()}</div><div class="w">${d.toLocaleDateString('en-GB', { weekday: 'short', month: 'short' })}</div></div><div class="sc-list">${st.hol[k] ? holChip(k) : ''}`
-                        + rs.map(r => `<div class="sc-ev ${kind(r.status)}" data-rec="${r.id}" data-day="${k}"><span class="dot"></span><span class="tm">${esc(SHORT(r.loc))}</span><span class="br">${esc(tasks(r) || '—')} · ${esc(r.cleaner)}${r.issue ? ' · <span style="color:#b45309">' + esc(r.issue) + '</span>' : ''}</span><span class="pk">${esc((STAT[r.status] || [r.status])[0])}</span></div>`).join('') + '</div></div>';
+                        + rs.map(r => `<div class="sc-ev ${kind(r.status)}" data-rec="${r.id}" data-day="${k}"><span class="dot"></span><span class="tm">${esc(SHORT(r.loc))}</span><span class="br">${esc(tasks(r) || '–')} · ${esc(r.cleaner)}${r.issue ? ' · <span style="color:#b45309">' + esc(r.issue) + '</span>' : ''}</span><span class="pk">${esc((STAT[r.status] || [r.status])[0])}</span></div>`).join('') + '</div></div>';
                 }
                 view.innerHTML = html || '<div class="cal-empty"><i class="bi bi-calendar4"></i>Nothing recorded between these dates.</div>';
             }

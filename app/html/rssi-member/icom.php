@@ -165,7 +165,7 @@ $st = pg_fetch_assoc(pg_query_params($con, "SELECT
                     <input type="hidden" id="eId">
                     <div class="row g-2 mb-2">
                         <div class="col-6"><label class="form-label small fw-semibold" for="eType">Card</label><select class="form-select" id="eType"><option>New</option><option>Reissue</option></select></div>
-                        <div class="col-6"><label class="form-label small fw-semibold" for="ePay">Payment</label><select class="form-select" id="ePay"><option value="">—</option><option>Paid</option><option>Unpaid</option><option>Partial Payment</option><option>Fee Waived</option></select></div>
+                        <div class="col-6"><label class="form-label small fw-semibold" for="ePay">Payment</label><select class="form-select" id="ePay"><option value="">–</option><option>Paid</option><option>Unpaid</option><option>Partial Payment</option><option>Fee Waived</option></select></div>
                     </div>
                     <div class="mb-2"><label class="form-label small fw-semibold" for="ePid">Payment ID</label><input class="form-control" id="ePid" maxlength="60"></div>
                     <label class="form-label small fw-semibold" for="eRemarks">Remarks</label><textarea class="form-control" id="eRemarks" rows="2" maxlength="500"></textarea>
@@ -200,7 +200,7 @@ $st = pg_fetch_assoc(pg_query_params($con, "SELECT
         (function () {
             const API = 'id_process_order.php', ME = <?= json_encode($associatenumber) ?>, IS_ADMIN = <?= json_encode($isAdmin) ?>;
             const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-            const dt = s => s ? new Date(String(s).replace(' ', 'T')).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }) : '—';
+            const dt = s => s ? new Date(String(s).replace(' ', 'T')).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }) : '–';
             const get = p => fetch(API + '?' + new URLSearchParams(p)).then(r => r.json());
             const post = p => fetch(API, { method: 'POST', body: new URLSearchParams(p) }).then(r => r.json());
             const say = (m, t = 'success') => { const b = document.getElementById('alertBox'); b.innerHTML = `<div class="alert alert-${t} alert-dismissible fade show" style="white-space:pre-line">${esc(m)}<button type="button" class="btn-close" data-bs-dismiss="alert"></button></div>`; if (t === 'success') setTimeout(() => b.innerHTML = '', 6000); };
@@ -250,10 +250,10 @@ $st = pg_fetch_assoc(pg_query_params($con, "SELECT
                         ${items.map(i => `<tr data-id="${i.id}">
                             ${IS_ADMIN ? `<td><input type="checkbox" class="form-check-input pick" value="${i.id}"></td>` : ''}
                             <td><div class="d-flex gap-2 align-items-center">${i.photourl ? `<img class="ic-ph" src="${esc(i.photourl)}" alt="" loading="lazy" onerror="this.outerHTML='<span class=&quot;ic-ph&quot;><i class=&quot;bi bi-person&quot;></i></span>'">` : '<span class="ic-ph"><i class="bi bi-person"></i></span>'}
-                                <div><b>${esc(i.studentname || '—')}</b><div class="ic-sub">${esc(i.student_id)}${i.class ? ' · ' + esc(i.class) : ''}${i.filterstatus && i.filterstatus !== 'Active' ? ` · <span class="text-danger">${esc(i.filterstatus)}</span>` : ''}</div></div></div></td>
+                                <div><b>${esc(i.studentname || '–')}</b><div class="ic-sub">${esc(i.student_id)}${i.class ? ' · ' + esc(i.class) : ''}${i.filterstatus && i.filterstatus !== 'Active' ? ` · <span class="text-danger">${esc(i.filterstatus)}</span>` : ''}</div></div></div></td>
                             <td><span class="rm-pill ${i.order_type === 'New' ? 'info' : 'muted'}">${esc(i.order_type)}</span></td>
-                            <td>${esc(i.payment_status || '—')}${i.payment_id ? `<div class="ic-sub">${esc(i.payment_id)}</div>` : ''}</td>
-                            <td class="ic-sub" style="max-width:200px">${esc(i.remarks || '—')}</td>
+                            <td>${esc(i.payment_status || '–')}${i.payment_id ? `<div class="ic-sub">${esc(i.payment_id)}</div>` : ''}</td>
+                            <td class="ic-sub" style="max-width:200px">${esc(i.remarks || '–')}</td>
                             <td>${+i.times_issued ? `${+i.times_issued}×<div class="ic-sub">last ${dt(i.last_issued)}</div>` : '<span class="ic-sub">never</span>'}</td>
                             <td>${esc(i.order_placed_by_name)}<div class="ic-sub">${dt(i.order_date)}</div></td>
                             ${canEdit ? `<td class="text-end" style="white-space:nowrap"><button class="btn btn-sm btn-light js-edit" title="Edit"><i class="bi bi-pencil"></i></button> <button class="btn btn-sm btn-light js-rm" title="Remove"><i class="bi bi-trash"></i></button></td>` : ''}

@@ -97,7 +97,10 @@ $res = $run ? ra_check($con, $rationYm, $attFrom, $attTo, $feesYm, $centre, $wai
 if ($run && ($_POST['action'] ?? '') === 'notice') {
     $elig = array_values(array_filter($res['rows'], fn($r) => $r['status'] === 'eligible'));
     $dist = $isD($_POST['dist_date'] ?? '') ? $_POST['dist_date'] : date('Y-m-t', strtotime($rationYm . '-01'));
-    $time = trim(mb_substr((string)($_POST['dist_time'] ?? ''), 0, 20));
+    // time from the hour / minute / AM-PM pickers (all optional) -> "HH:MM"
+    $hh = (int)($_POST['dist_h'] ?? 0); $mm = (int)($_POST['dist_m'] ?? 0); $ap = ($_POST['dist_ap'] ?? 'PM') === 'AM' ? 'AM' : 'PM';
+    $time = ($hh >= 1 && $hh <= 12) ? sprintf('%02d:%02d', ($hh % 12) + ($ap === 'PM' ? 12 : 0), max(0, min(59, $mm))) : '';
+    $lang = ($_POST['lang'] ?? 'hi') === 'en' ? 'en' : 'hi';
     $keep = array_map(fn($r) => ['id' => $r['id'], 'name' => $r['name'], 'class' => $r['class'], 'type' => $r['type'], 'attendance' => $r['att']]
         + ($r['override'] ? ['marked_eligible' => $overrides[$r['id']] + ['was' => $r['was']]] : []), $elig);
     $rr = pg_query_params($con, "INSERT INTO ration_runs (ration_month, att_from, att_to, fees_through, fees_paid_by, centre, waived_id_card, eligible, summary, created_by, overrides)
@@ -106,8 +109,8 @@ if ($run && ($_POST['action'] ?? '') === 'notice') {
          $overrides ? $overJson : null]);
     $runId = $rr ? (int)pg_fetch_result($rr, 0, 0) : 0;
     $key = 'ration' . $runId . '_' . bin2hex(random_bytes(3));
-    $_SESSION['nt_prefill'][$key] = ['category' => 'Public', 'subject' => 'Ration distribution – ' . date('F Y', strtotime($rationYm . '-01')),
-        'body' => ra_notice_body($rationYm, $dist, $time, $elig), 'copy_to' => "Notice Board\nAnnouncement Portal", 'ration_run' => $runId];
+    $_SESSION['nt_prefill'][$key] = ['category' => 'Public', 'subject' => ($lang === 'en' ? 'Ration distribution – ' : 'राशन वितरण – ') . date('F Y', strtotime($rationYm . '-01')),
+        'body' => ra_notice_body($rationYm, $dist, $time, $elig, $lang), 'copy_to' => "Notice Board\nAnnouncement Portal", 'ration_run' => $runId];
     header('Location: notice_compose.php?prefill=' . urlencode($key));
     exit;
 }
@@ -151,6 +154,13 @@ $mLabel = fn($ym) => date('F Y', strtotime($ym . '-01'));
         .re-sel { display: inline-flex; gap: 8px; align-items: center; font-size: .85rem; color: #374151; }
         .re-mk { font-size: .8rem; color: #374151; background: #f3f6fb; border-left: 3px solid #3567d6; border-radius: 4px; padding: 4px 8px; max-width: 280px; }
         .re-undo { border: 0; background: none; padding: 0; color: #b3261e; font-size: .78rem; text-decoration: underline; }
+        .re-notice > div:nth-of-type(1) { flex: 1 1 240px; min-width: 0; }
+        .re-seg { display: inline-flex; background: #f1f4f8; border-radius: 9px; padding: 3px; }
+        .re-seg label { margin: 0; padding: 5px 12px; border-radius: 7px; font-size: .84rem; font-weight: 600; color: #4b5563; cursor: pointer; }
+        .re-seg input { display: none; }
+        .re-seg label:has(input:checked) { background: #fff; color: var(--rm-brand); box-shadow: 0 1px 2px rgba(15, 23, 42, .08); }
+        .re-time { display: flex; align-items: center; gap: 4px; }
+        .re-time .form-select { width: auto; padding-right: 26px; }
         .re-form .range { display: flex; gap: 6px; align-items: center; }
         .re-form .range .form-control { flex: 1 1 0; min-width: 0; }
         .re-form .range span { color: var(--rm-sub); font-size: .82rem; }
@@ -275,8 +285,13 @@ $mLabel = fn($ym) => date('F Y', strtotime($ym . '-01'));
                             <?php foreach ($waived as $w): ?><input type="hidden" name="waive[]" value="<?= $h($w) ?>"><?php endforeach; ?>
                             <input type="hidden" name="overrides" value="<?= $h($overJson) ?>">
                             <div><b>Ration notice</b><div class="ui-sub">Opens Write notice with the usual text and the <?= $c['eligible'] ?> eligible students – check it there and publish.</div></div>
-                            <div class="ms-auto"><label class="form-label" for="dd">Distribution date</label><input type="date" class="form-control" id="dd" name="dist_date" value="<?= $h(date('Y-m-t', strtotime($rationYm . '-01'))) ?>" required></div>
-                            <div><label class="form-label" for="dt">Time <span class="ui-sub">(optional)</span></label><input type="text" class="form-control" id="dt" name="dist_time" placeholder="e.g. 4:00" maxlength="20" style="width:110px"></div>
+                            <div><label class="form-label d-block">Language</label>
+                                <div class="re-seg"><label><input type="radio" name="lang" value="hi" checked>हिंदी</label><label><input type="radio" name="lang" value="en">English</label></div></div>
+                            <div><label class="form-label" for="dd">Distribution date</label><input type="date" class="form-control" id="dd" name="dist_date" value="<?= $h(date('Y-m-t', strtotime($rationYm . '-01'))) ?>" required></div>
+                            <div><label class="form-label" for="dth">Time <span class="ui-sub">(optional)</span></label>
+                                <div class="re-time"><select class="form-select" id="dth" name="dist_h" aria-label="Hour"><option value="">--</option><?php for ($i = 1; $i <= 12; $i++): ?><option><?= $i ?></option><?php endfor; ?></select>
+                                    <span>:</span><select class="form-select" name="dist_m" aria-label="Minutes"><?php foreach (['00', '15', '30', '45'] as $m): ?><option><?= $m ?></option><?php endforeach; ?></select>
+                                    <select class="form-select" name="dist_ap" aria-label="AM or PM"><option>AM</option><option selected>PM</option></select></div></div>
                             <div><button class="btn btn-primary" <?= $c['eligible'] ? '' : 'disabled' ?>><i class="bi bi-file-earmark-text"></i> Create ration notice</button></div>
                         </form>
                     </div>

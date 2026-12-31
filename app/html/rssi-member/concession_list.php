@@ -114,7 +114,7 @@ foreach ($rows as $r) {
     $c = $catLabel($r['concession_category']);
     $st['cats'][$c]['n'] = ($st['cats'][$c]['n'] ?? 0) + 1;
     $st['cats'][$c]['v'] = ($st['cats'][$c]['v'] ?? 0) + $r['value'];
-    $cl = $r['class'] !== null && $r['class'] !== '' ? (string)$r['class'] : '—';
+    $cl = $r['class'] !== null && $r['class'] !== '' ? (string)$r['class'] : '–';
     $st['classes'][$cl]['n'] = ($st['classes'][$cl]['n'] ?? 0) + 1;
     $st['classes'][$cl]['v'] = ($st['classes'][$cl]['v'] ?? 0) + $r['value'];
 }
@@ -394,7 +394,7 @@ $money = fn($v) => '₹' . number_format((float)$v, (abs($v - round($v)) > 0.004
                                                 </td>
                                                 <td data-order="<?= $h($r['created_at']) ?>">
                                                     <div style="white-space:nowrap"><?= date('d M Y', strtotime($r['created_at'])) ?></div>
-                                                    <div class="cl-sub"><?= $h($r['created_by_name'] ?: '—') ?></div>
+                                                    <div class="cl-sub"><?= $h($r['created_by_name'] ?: '–') ?></div>
                                                 </td>
                                                 <td class="text-end" style="white-space:nowrap">
                                                     <?php if ($isAdmin): ?><button type="button" class="cl-ic edit-concession" data-id="<?= (int)$r['id'] ?>" title="Edit"><i class="bi bi-pencil"></i></button><?php endif; ?>

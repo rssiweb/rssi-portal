@@ -936,7 +936,8 @@ class MenuConfig
                 'section' => 'Work',
                 'sidebar_id' => 'work',
                 'pages' => [
-                    'donationinfo_admin.php' => ['title' => 'Donation', 'show_in_menu' => true]
+                    'donationinfo_admin.php' => ['title' => 'Donation', 'show_in_menu' => true],
+                    'item_donations.php' => ['title' => 'Item Donations', 'show_in_menu' => true]
                 ]
             ],
 

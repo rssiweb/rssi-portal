@@ -1105,23 +1105,11 @@ if ($formtype === "attendance") {
 
 if ($_POST['form-type'] == "contact_Form") {
 
-  // =========== CAPTCHA VALIDATION ===========
-  // Check if CAPTCHA fields exist
-  if (!isset($_POST['captchaAnswer']) || !isset($_POST['captchaExpected'])) {
-    echo json_encode(array("error" => true, "errorMessage" => "Security verification failed. Please refresh and try again."));
-    exit;
-  }
-
-  $userAnswer = trim($_POST['captchaAnswer']);
-  $expectedAnswer = trim($_POST['captchaExpected']);
-
-  // Convert to integers for comparison
-  $userAnswerInt = intval($userAnswer);
-  $expectedAnswerInt = intval($expectedAnswer);
-
-  // Validate CAPTCHA answer
-  if ($userAnswerInt !== $expectedAnswerInt) {
-    echo json_encode(array("error" => true, "errorMessage" => "Incorrect verification answer. Please try again."));
+  // =========== SECURITY CHECK (Cloudflare Turnstile, util/turnstile.php) ===========
+  require_once __DIR__ . '/../../util/turnstile.php';
+  $ts = ts_verify($_POST['cf-turnstile-response'] ?? '', 'contact');
+  if (!$ts['ok']) {
+    echo json_encode(array("error" => true, "errorMessage" => $ts['message']));
     exit;
   }
 

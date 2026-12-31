@@ -192,7 +192,7 @@ unset($_SESSION['adj_msg']);
                                     <td><b><?= $h(lv_num($r['adj_day'])) ?></b></td>
                                     <td><?= $h($r['adj_leavetype']) ?><div class="lv-sub"><?= $h($r['adj_academicyear']) ?></div></td>
                                     <td style="white-space:nowrap"><?= $r['adj_fromdate'] ? $h(lv_range($r['adj_fromdate'], $r['adj_todate'])) : '<span class="lv-sub">by day count</span>' ?></td>
-                                    <td class="lv-sub" style="max-width:240px"><?= $h($r['adj_reason']) ?: '—' ?></td>
+                                    <td class="lv-sub" style="max-width:240px"><?= $h($r['adj_reason']) ?: '–' ?></td>
                                     <td style="white-space:nowrap"><?= $h($r['adj_appliedby_name'] ?: $r['adj_appliedby']) ?><div class="lv-sub"><?= $r['adj_regdate'] ? date('d M Y, h:i A', strtotime($r['adj_regdate'])) : '' ?></div></td>
                                     <?php if ($isAdmin): ?><td><?php if ($r['phone']): ?><a class="btn btn-sm btn-light" target="_blank" title="Send on WhatsApp"
                                         href="https://api.whatsapp.com/send?phone=91<?= $h(rawurlencode((string)$r['phone'])) ?>&text=<?= $h(rawurlencode("Dear " . ($r['person_name'] ?: '') . " ({$r['adj_applicantid']}),\n\nYour " . lv_num($r['adj_day']) . " day(s) {$r['adj_leavetype']} has been adjusted in the system.\n\n--RSSI")) ?>"><i class="bi bi-whatsapp text-success"></i></a><?php endif; ?></td><?php endif; ?>

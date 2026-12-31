@@ -155,7 +155,7 @@ if ($view === 'unsettled') {
         if ($r['is_settled'] === 't') { $sum['settled'] += $a; $sum['n_settled']++; } else $sum['unsettled'] += $a;
     }
 }
-$typeLabel = fn($t) => $t === '' ? '—' : ucfirst($t);
+$typeLabel = fn($t) => $t === '' ? '–' : ucfirst($t);
 $forMonth = fn($r) => trim(($r['month'] ?? '') . ' ' . ($r['academic_year'] ?? ''));
 $exportUrl = $view === 'unsettled' ? 'export_settlement.php?' . http_build_query(array_filter(['status' => 'unsettled', 'settlement_date' => date('Y-m-d'), 'location' => $location]))
     : 'export_settlement.php?' . http_build_query(array_filter(['status' => 'settled', 'date_from' => $dateFrom, 'date_to' => $dateTo, 'location' => $location]));
@@ -249,7 +249,7 @@ $exportUrl = $view === 'unsettled' ? 'export_settlement.php?' . http_build_query
                     <div class="rm-stat hl"><i class="bi bi-hourglass-split"></i><div class="k">Not settled</div><div class="v"><?= $inr($sum['total']) ?></div><div class="n"><?= $sum['n'] ?> payment<?= $sum['n'] === 1 ? '' : 's' ?><?= $location !== '' ? ' · ' . $h($locName[$location] ?? '') : '' ?></div></div>
                     <div class="rm-stat"><i class="bi bi-cash"></i><div class="k">Cash</div><div class="v"><?= $inr($sum['cash']) ?></div><div class="n">to hand over</div></div>
                     <div class="rm-stat"><i class="bi bi-phone"></i><div class="k">Online</div><div class="v"><?= $inr($sum['online']) ?></div><div class="n"><?= $sum['other'] > 0 ? $inr($sum['other']) . ' other modes' : 'received online' ?></div></div>
-                    <div class="rm-stat"><i class="bi bi-calendar-event"></i><div class="k">Oldest unsettled</div><div class="v" style="font-size:1.15rem"><?= $sum['oldest'] ? $h(date('j M Y', strtotime($sum['oldest']))) : '—' ?></div><div class="n"><?= $sum['oldest'] ? (int)floor((time() - strtotime($sum['oldest'])) / 86400) . ' days ago' : 'nothing waiting' ?></div></div>
+                    <div class="rm-stat"><i class="bi bi-calendar-event"></i><div class="k">Oldest unsettled</div><div class="v" style="font-size:1.15rem"><?= $sum['oldest'] ? $h(date('j M Y', strtotime($sum['oldest']))) : '–' ?></div><div class="n"><?= $sum['oldest'] ? (int)floor((time() - strtotime($sum['oldest'])) / 86400) . ' days ago' : 'nothing waiting' ?></div></div>
                 </div>
                 <div class="ui-card mb-3">
                     <div class="st-head"><h2>Payments waiting to be settled</h2>
@@ -267,7 +267,7 @@ $exportUrl = $view === 'unsettled' ? 'export_settlement.php?' . http_build_query
                                             <?php if ($isAdmin): ?><td class="ck"><input type="checkbox" class="form-check-input pk" value="<?= (int)$r['id'] ?>" aria-label="Select payment <?= (int)$r['id'] ?>"></td><?php endif; ?>
                                             <td>#<?= (int)$r['id'] ?><div class="meta"><?= $h($r['fee_category'] ?? '') ?><?= $r['order_number'] ? ' · e-Mart ' . $h($r['order_number']) : '' ?></div></td>
                                             <td data-order="<?= $h($r['collection_date']) ?>"><?= $h(date('j M Y', strtotime($r['collection_date']))) ?><div class="meta">entered <?= $h(date('j M, g:i a', strtotime($r['created_at']))) ?></div></td>
-                                            <td><?= $h($r['payer'] ?: '—') ?><div class="meta"><?= $h($r['student_id']) ?><?= $r['class'] ? ' · ' . $h($r['class']) : ($r['payer_type'] && $r['payer_type'] !== 'Student' ? ' · ' . $h($r['payer_type']) : '') ?></div></td>
+                                            <td><?= $h($r['payer'] ?: '–') ?><div class="meta"><?= $h($r['student_id']) ?><?= $r['class'] ? ' · ' . $h($r['class']) : ($r['payer_type'] && $r['payer_type'] !== 'Student' ? ' · ' . $h($r['payer_type']) : '') ?></div></td>
                                             <td><?= $h($forMonth($r)) ?></td>
                                             <td class="num" data-order="<?= (float)$r['amount'] ?>"><?= $inr($r['amount']) ?></td>
                                             <td><?= $h($typeLabel($r['payment_type'])) ?><?php if ($r['transaction_id']): ?><div><span class="st-id" title="Click to copy"><?= $h($r['transaction_id']) ?></span></div><?php endif; ?></td>
@@ -332,7 +332,7 @@ $exportUrl = $view === 'unsettled' ? 'export_settlement.php?' . http_build_query
                                             <td class="num"><?= $inr($s['cash_amount']) ?></td>
                                             <td class="num"><?= $inr($s['online_amount']) ?></td>
                                             <td><?= $h($s['settled_by_name']) ?></td>
-                                            <td><?= $h($s['centres'] ?: '—') ?></td>
+                                            <td><?= $h($s['centres'] ?: '–') ?></td>
                                             <td class="text-end text-nowrap"><button type="button" class="btn btn-sm btn-light js-view" data-id="<?= (int)$s['id'] ?>"><i class="bi bi-eye"></i> View</button>
                                                 <a class="btn btn-sm btn-light" href="print_settlement.php?settlement_id=<?= (int)$s['id'] ?>" target="_blank" rel="noopener" title="Print"><i class="bi bi-printer"></i></a></td>
                                         </tr>
@@ -367,7 +367,7 @@ $exportUrl = $view === 'unsettled' ? 'export_settlement.php?' . http_build_query
                                         <tr>
                                             <td>#<?= (int)$r['id'] ?><div class="meta"><?= $h($r['fee_category'] ?? '') ?><?= $r['order_number'] ? ' · e-Mart ' . $h($r['order_number']) : '' ?></div></td>
                                             <td data-order="<?= $h($r['collection_date']) ?>"><?= $h(date('j M Y', strtotime($r['collection_date']))) ?><div class="meta"><?= $h($r['collector'] ?? '') ?></div></td>
-                                            <td><?= $h($r['payer'] ?: '—') ?><div class="meta"><?= $h($r['student_id']) ?><?= $r['class'] ? ' · ' . $h($r['class']) : '' ?></div></td>
+                                            <td><?= $h($r['payer'] ?: '–') ?><div class="meta"><?= $h($r['student_id']) ?><?= $r['class'] ? ' · ' . $h($r['class']) : '' ?></div></td>
                                             <td><?= $h($forMonth($r)) ?></td>
                                             <td class="num" data-order="<?= (float)$r['amount'] ?>"><?= $inr($r['amount']) ?></td>
                                             <td><?= $h($typeLabel($r['payment_type'])) ?><?php if ($r['transaction_id']): ?><div><span class="st-id" title="Click to copy"><?= $h($r['transaction_id']) ?></span></div><?php endif; ?></td>
@@ -458,8 +458,8 @@ $exportUrl = $view === 'unsettled' ? 'export_settlement.php?' . http_build_query
                         ${s.notes ? `<p class="ui-sub mb-3"><b>Notes:</b> ${esc(s.notes)}</p>` : ''}
                         <div class="table-responsive"><table class="ui-t"><thead><tr><th>Payment</th><th>Collected</th><th>Payer</th><th>For</th><th class="num">Amount</th><th>Mode / transaction</th><th>Collected by</th></tr></thead><tbody>
                         ${d.payments.map(p => `<tr><td>#${p.id}<div class="meta">${esc(p.fee_category || '')}${p.order_number ? ' · e-Mart ' + esc(p.order_number) : ''}</div></td><td>${esc(day(p.collection_date))}</td>
-                            <td>${esc(p.payer || '—')}<div class="meta">${esc(p.student_id)}${p.class ? ' · ' + esc(p.class) : ''}</div></td><td>${esc(((p.month || '') + ' ' + (p.academic_year || '')).trim())}</td>
-                            <td class="num">${inr(p.amount)}</td><td>${esc(p.payment_type ? p.payment_type[0].toUpperCase() + p.payment_type.slice(1) : '—')}${p.transaction_id ? `<div><span class="st-id" title="Click to copy">${esc(p.transaction_id)}</span></div>` : ''}</td>
+                            <td>${esc(p.payer || '–')}<div class="meta">${esc(p.student_id)}${p.class ? ' · ' + esc(p.class) : ''}</div></td><td>${esc(((p.month || '') + ' ' + (p.academic_year || '')).trim())}</td>
+                            <td class="num">${inr(p.amount)}</td><td>${esc(p.payment_type ? p.payment_type[0].toUpperCase() + p.payment_type.slice(1) : '–')}${p.transaction_id ? `<div><span class="st-id" title="Click to copy">${esc(p.transaction_id)}</span></div>` : ''}</td>
                             <td>${esc(p.collector || '')}</td></tr>`).join('') || '<tr><td colspan="7"><div class="rm-empty">No payments in this settlement.</div></td></tr>'}
                         </tbody><tfoot><tr><th colspan="4">${d.payments.length} payment${d.payments.length === 1 ? '' : 's'}</th><th class="num">${inr(d.payments.reduce((a, p) => a + (+p.amount || 0), 0))}</th><th colspan="2"></th></tr></tfoot></table></div>`;
                 }).catch(() => $('vBody').innerHTML = '<div class="rm-empty py-4">Could not load the settlement. Please try again.</div>');

@@ -115,7 +115,7 @@ function io_row_html(array $r, bool $oneDay): string
         <td><div class="io-who"><span class="io-av <?= $r['kind'] === 'associate' ? 'as' : '' ?>"><?= $h(mb_strtoupper(mb_substr((string)($r['name'] ?: $r['user_id']), 0, 1))) ?></span>
             <div><b><?= $h($r['name'] ?: 'Unknown') ?></b><div class="meta"><?= $h($r['user_id']) ?><?= $who !== '' ? ' · ' . $h($who) : '' ?></div></div></div></td>
         <?php if (!$oneDay): ?><td data-order="<?= $h($r['d']) ?>"><?= $h(date('D, j M', strtotime($r['d']))) ?></td><?php endif; ?>
-        <td><?= $r['t_in'] ? '<span class="io-t">' . $h($fmtT($r['t_in'])) . '</span>' . ($r['in_manual'] === 't' ? ' ' . $manual($r, 'in') : '') : '<span class="meta">—</span>' ?></td>
+        <td><?= $r['t_in'] ? '<span class="io-t">' . $h($fmtT($r['t_in'])) . '</span>' . ($r['in_manual'] === 't' ? ' ' . $manual($r, 'in') : '') : '<span class="meta">–</span>' ?></td>
         <td><?= $r['t_out'] ? '<span class="io-t">' . $h($fmtT($r['t_out'])) . '</span>' . ($r['out_manual'] === 't' ? ' ' . $manual($r, 'out') : '') : ($r['d'] === date('Y-m-d') ? '<span class="rm-pill ok">In</span>' : '<span class="meta">No punch out</span>') ?></td>
         <td class="meta"><?= $h($dur($r['t_in'], $r['t_out'])) ?></td>
         <td><?= $r['status'] ? '<span class="meta">' . $h($r['status']) . '</span>' : '' ?></td>
@@ -130,7 +130,7 @@ function io_stats_html(array $s, bool $isToday): string
     <div class="rm-stats io4">
         <div class="rm-stat hl"><i class="bi bi-people"></i><div class="k">Present</div><div class="v" data-n="all"><?= $s['all'] ?></div><div class="n"><?= $s['student'] ?> students · <?= $s['associate'] ?> associates</div></div>
         <div class="rm-stat io-click" data-go="in" role="button" tabindex="0" title="Show only these people"><i class="bi bi-door-open"></i><div class="k"><?= $isToday ? 'Still in' : 'No punch out' ?></div><div class="v"><?= $s['in'] ?></div><div class="n"><?= $s['all'] - $s['in'] ?> punched out</div></div>
-        <div class="rm-stat"><i class="bi bi-clock-history"></i><div class="k">Last scan</div><div class="v" style="font-size:1.2rem"><?= $s['last'] ? $h($fmtT($s['last'])) : '—' ?></div><div class="n"><?= $s['last'] ? $h(date('j M', strtotime($s['last']))) : 'no scans yet' ?></div></div>
+        <div class="rm-stat"><i class="bi bi-clock-history"></i><div class="k">Last scan</div><div class="v" style="font-size:1.2rem"><?= $s['last'] ? $h($fmtT($s['last'])) : '–' ?></div><div class="n"><?= $s['last'] ? $h(date('j M', strtotime($s['last']))) : 'no scans yet' ?></div></div>
         <div class="rm-stat io-cats"><div class="k">By category</div>
             <?php if (!$s['cats']): ?><div class="n mt-1">Nobody yet</div><?php endif; ?>
             <?php foreach ($s['cats'] as $c => $x): ?>
@@ -336,7 +336,7 @@ $label = $oneDay ? ($isToday ? 'Today, ' . date('j F Y') : date('l, j F Y', strt
                 const b = e.target.closest('.io-man'); if (!b) return;
                 $('mUser').textContent = b.dataset.user; $('mType').textContent = b.dataset.type === 'in' ? 'Punch in' : 'Punch out';
                 $('mTime').textContent = new Date(b.dataset.time.replace(' ', 'T')).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' });
-                $('mBy').textContent = b.dataset.by || '—'; $('mRem').textContent = b.dataset.remarks || '—';
+                $('mBy').textContent = b.dataset.by || '–'; $('mRem').textContent = b.dataset.remarks || '–';
                 bootstrap.Modal.getOrCreateInstance($('manModal')).show();
             });
             const empty = () => { $('ioCount').textContent = body.querySelectorAll('tr').length; find(); };

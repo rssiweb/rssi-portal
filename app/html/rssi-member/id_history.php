@@ -163,7 +163,7 @@ $status = in_array($_GET['status'] ?? '', ['Pending', 'Ordered', 'Delivered', 'a
         (function () {
             const API = 'id_process_order.php', CAN = <?= json_encode($can_access) ?>, IS_ADMIN = <?= json_encode($isAdmin) ?>;
             const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-            const dt = (s, t) => s ? new Date(String(s).replace(' ', 'T')).toLocaleString('en-GB', t ? { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' } : { day: '2-digit', month: 'short', year: 'numeric' }) : '—';
+            const dt = (s, t) => s ? new Date(String(s).replace(' ', 'T')).toLocaleString('en-GB', t ? { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' } : { day: '2-digit', month: 'short', year: 'numeric' }) : '–';
             const get = p => fetch(API + '?' + new URLSearchParams(p)).then(r => r.json());
             const post = p => fetch(API, { method: 'POST', body: new URLSearchParams(p) }).then(r => r.json());
             const say = (m, t = 'success') => { const b = document.getElementById('alertBox'); b.innerHTML = `<div class="alert alert-${t} alert-dismissible fade show">${esc(m)}<button type="button" class="btn-close" data-bs-dismiss="alert"></button></div>`; if (t === 'success') setTimeout(() => b.innerHTML = '', 5000); };
@@ -224,10 +224,10 @@ $status = in_array($_GET['status'] ?? '', ['Pending', 'Ordered', 'Delivered', 'a
                                 ${IS_ADMIN ? `<a class="btn btn-sm btn-light" href="id_export_batch.php?batch_id=${encodeURIComponent(bid)}" title="Export this batch"><i class="bi bi-download"></i></a>` : ''}</div></div>
                         <table class="ih-t"><thead><tr><th>Person</th><th>Card</th><th>Payment</th><th>Requested</th><th>Status</th><th></th></tr></thead><tbody>
                         ${os.map(o => `<tr data-id="${o.id}">
-                            <td><div class="d-flex gap-2 align-items-center">${o.photourl ? `<img class="ih-ph" src="${esc(o.photourl)}" alt="" loading="lazy" onerror="this.outerHTML='<span class=&quot;ih-ph&quot;><i class=&quot;bi bi-person&quot;></i></span>'">` : '<span class="ih-ph"><i class="bi bi-person"></i></span>'}<div><b>${esc(o.studentname || '—')}</b><div class="ih-sub">${esc(o.student_id)}${o.class ? ' · ' + esc(o.class) : ''}</div></div></div></td>
-                            <td><span class="rm-pill ${o.order_type === 'New' ? 'info' : 'muted'}">${esc(o.order_type || '—')}</span></td>
-                            <td>${esc(o.payment_status || '—')}</td>
-                            <td>${esc(o.order_placed_by_name || '—')}<div class="ih-sub">${dt(o.order_date)}</div></td>
+                            <td><div class="d-flex gap-2 align-items-center">${o.photourl ? `<img class="ih-ph" src="${esc(o.photourl)}" alt="" loading="lazy" onerror="this.outerHTML='<span class=&quot;ih-ph&quot;><i class=&quot;bi bi-person&quot;></i></span>'">` : '<span class="ih-ph"><i class="bi bi-person"></i></span>'}<div><b>${esc(o.studentname || '–')}</b><div class="ih-sub">${esc(o.student_id)}${o.class ? ' · ' + esc(o.class) : ''}</div></div></div></td>
+                            <td><span class="rm-pill ${o.order_type === 'New' ? 'info' : 'muted'}">${esc(o.order_type || '–')}</span></td>
+                            <td>${esc(o.payment_status || '–')}</td>
+                            <td>${esc(o.order_placed_by_name || '–')}<div class="ih-sub">${dt(o.order_date)}</div></td>
                             <td>${pill(o.status)}${o.status === 'Delivered' && o.delivered_date ? `<div class="ih-sub">${dt(o.delivered_date)}</div>` : ''}</td>
                             <td class="text-end" style="white-space:nowrap"><button class="btn btn-sm btn-light js-det" title="Details"><i class="bi bi-info-circle"></i></button>
                                 ${CAN && o.status === 'Ordered' ? '<button class="btn btn-sm btn-light js-del" title="Mark delivered"><i class="bi bi-check2"></i></button>' : ''}

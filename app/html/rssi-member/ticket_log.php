@@ -461,7 +461,7 @@ $resolvedCount = (int)($resolution['n'] ?? 0);
                         <div class="help">Half of the <?= $resolvedCount ?> ticket<?= $resolvedCount === 1 ? '' : 's' ?> resolved in <?= $h($filter_academic_year) ?> were sorted out within this time.
                             <?php if ($resolvedCount >= 5): ?>9 in 10 within <b><?= $h(tl_human($resolution['p90_sec'])) ?></b>.<?php endif; ?></div>
                     <?php else: ?>
-                        <div class="n">&mdash;</div>
+                        <div class="n">&ndash;</div>
                         <div class="help">No tickets have been resolved in <?= $h($filter_academic_year) ?> yet.</div>
                     <?php endif; ?>
                 </div>

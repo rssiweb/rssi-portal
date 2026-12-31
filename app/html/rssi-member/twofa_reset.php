@@ -98,7 +98,7 @@ $recent = $logReady ? $q("SELECT r.*, m.fullname, COALESCE(b.fullname, r.reset_b
         ORDER BY r.reset_at DESC LIMIT 15") : [];
 $stat = $q("SELECT COUNT(*) FILTER (WHERE twofa_enabled AND twofa_secret IS NOT NULL) AS on, COUNT(*) FILTER (WHERE NOT COALESCE(twofa_enabled, false) OR twofa_secret IS NULL) AS off
     FROM rssimyaccount_members WHERE filterstatus = 'Active'")[0] ?? ['on' => 0, 'off' => 0];
-$dt = fn($d) => $d ? date('j M Y, g:i a', strtotime($d)) : '—';
+$dt = fn($d) => $d ? date('j M Y, g:i a', strtotime($d)) : '–';
 ?>
 <!doctype html>
 <html lang="en">

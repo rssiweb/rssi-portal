@@ -30,7 +30,7 @@ $h = fn($v) => htmlspecialchars((string)$v, ENT_QUOTES, 'UTF-8');
 /** Value or a dash, escaped */
 $v = function ($value) use ($h) {
     $value = trim((string)$value);
-    return $value === '' ? '<span class="af-empty">&mdash;</span>' : $h($value);
+    return $value === '' ? '<span class="af-empty">&ndash;</span>' : $h($value);
 };
 $date = fn($d) => !empty($d) && strtotime($d) ? date('d/m/Y', strtotime($d)) : '';
 /** Aadhaar shown as XXXX XXXX 1234 */

@@ -165,9 +165,37 @@ function ra_check($con, string $rationYm, string $attFrom, string $attTo, string
 }
 
 /** The ration notice text in the organisation's usual Hindi wording, with the eligible students' table. */
-function ra_notice_body(string $rationYm, string $distDate, string $distTime, array $eligible): string
+/** Time "HH:MM" (24 h) → "4:00 PM" / "शाम 4:00"; anything else is used as typed. */
+function ra_time_text(string $t, string $lang): string
+{
+    if (!preg_match('/^(\d{1,2}):(\d{2})$/', $t, $m) || (int)$m[1] > 23) return $t;
+    $H = (int)$m[1]; $h12 = $H % 12 ?: 12;
+    if ($lang === 'en') return $h12 . ':' . $m[2] . ' ' . ($H < 12 ? 'AM' : 'PM');
+    $part = $H < 12 ? 'सुबह' : ($H < 16 ? 'दोपहर' : ($H < 19 ? 'शाम' : 'रात'));
+    return $part . ' ' . $h12 . ':' . $m[2];
+}
+
+/** The ration notice text, in Hindi ('hi', the usual one) or English ('en'), with the table of eligible students. */
+function ra_notice_body(string $rationYm, string $distDate, string $distTime, array $eligible, string $lang = 'hi'): string
 {
     $e = fn($v) => htmlspecialchars((string)($v ?? ''), ENT_QUOTES, 'UTF-8');
+    $table = function () use ($eligible, $e) {
+        $t = '<table><thead><tr><th>Student ID</th><th>Name</th><th>Class</th><th>Type</th><th>Attendance</th></tr></thead><tbody>';
+        foreach ($eligible as $r) {
+            $att = $r['att'] === null ? '' : rtrim(rtrim(number_format((float)$r['att'], 2, '.', ''), '0'), '.') . '%';
+            $t .= '<tr><td>' . $e($r['id']) . '</td><td>' . $e($r['name']) . '</td><td>' . $e($r['class']) . '</td><td>' . $e($r['type']) . '</td><td style="text-align:right">' . $e($att) . '</td></tr>';
+        }
+        return $t . '</tbody></table>';
+    };
+    if ($lang === 'en') {
+        $ts = strtotime($distDate) ?: time();
+        $when = date('l, j F Y', $ts) . ($distTime !== '' ? ' at ' . ra_time_text($distTime, 'en') : '');
+        return '<p><b>Dear Parents,</b></p>'
+            . '<p>This is to inform all parents that the ration for the month of ' . $e(date('F Y', strtotime($rationYm . '-01'))) . ' will be distributed on <b>' . $e($when) . '</b>.</p>'
+            . '<p>The following students will receive the ration:</p>' . $table()
+            . '<p>All concerned parents are requested to be present on the given date and time to collect their child\'s ration.</p><p>Thank you.</p>';
+    }
+    $distTime = $distTime !== '' ? ra_time_text($distTime, 'hi') : '';
     $hiMonths = ['जनवरी', 'फरवरी', 'मार्च', 'अप्रैल', 'मई', 'जून', 'जुलाई', 'अगस्त', 'सितंबर', 'अक्टूबर', 'नवंबर', 'दिसंबर'];
     $hiDays = ['रविवार', 'सोमवार', 'मंगलवार', 'बुधवार', 'गुरुवार', 'शुक्रवार', 'शनिवार'];
     $mon = $hiMonths[(int)substr($rationYm, 5, 2) - 1];
@@ -177,12 +205,7 @@ function ra_notice_body(string $rationYm, string $distDate, string $distTime, ar
     $h = '<p><b>प्रिय अभिभावकगण,</b></p>';
     $h .= '<p>सभी अभिभावकों को सूचित किया जाता है कि ' . $mon . ' माह का राशन दिनांक ' . $e($dd) . $time . ' वितरित किया जाएगा।</p>';
     $h .= '<p>जिन बच्चों को राशन प्राप्त होगा, उनके नाम निम्नलिखित हैं:</p>';
-    $h .= '<table><thead><tr><th>Student ID</th><th>Name</th><th>Class</th><th>Type</th><th>Attendance</th></tr></thead><tbody>';
-    foreach ($eligible as $r) {
-        $att = $r['att'] === null ? '' : rtrim(rtrim(number_format((float)$r['att'], 2, '.', ''), '0'), '.') . '%';
-        $h .= '<tr><td>' . $e($r['id']) . '</td><td>' . $e($r['name']) . '</td><td>' . $e($r['class']) . '</td><td>' . $e($r['type']) . '</td><td style="text-align:right">' . $e($att) . '</td></tr>';
-    }
-    $h .= '</tbody></table>';
+    $h .= $table();
     $h .= '<p>सभी संबंधित अभिभावकों से अनुरोध है कि कृपया निर्धारित दिनांक एवं समय पर उपस्थित होकर अपने बच्चे का राशन प्राप्त करें।</p><p>धन्यवाद।</p>';
     return $h;
 }

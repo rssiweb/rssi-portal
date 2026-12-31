@@ -617,7 +617,7 @@ $detail = function ($r) use ($canProcess) {
                                             </td>
                                             <td>
                                                 <div class="tp-purpose" title="<?= $h($r['purpose']) ?>"><?= $h($r['purpose']) ?></div>
-                                                <div class="tp-sub"><?= $h($r['category'] ?: '—') ?><?= $r['bill_document_path'] ? ' · <i class="bi bi-paperclip"></i> bill' : ' · <span style="color:#b45309">no bill attached</span>' ?></div>
+                                                <div class="tp-sub"><?= $h($r['category'] ?: '–') ?><?= $r['bill_document_path'] ? ' · <i class="bi bi-paperclip"></i> bill' : ' · <span style="color:#b45309">no bill attached</span>' ?></div>
                                             </td>
                                             <td class="num fw-semibold"><?= $money($r['amount']) ?></td>
                                             <?php if ($tab === 'process'): ?><td><div><?= $h($r['submitted_name'] ?: $r['submitted_by']) ?></div><div class="tp-sub"><?= $h($r['submitted_by']) ?></div></td><?php endif; ?>
@@ -763,7 +763,7 @@ $detail = function ($r) use ($canProcess) {
                     ['Account', d.account ? '<span class="font-monospace">' + esc(d.account) + '</span>' : null, 1], ['Bank', d.bank], ['IFSC', d.ifsc ? '<span class="font-monospace">' + esc(d.ifsc) + '</span>' : null, 1]
                 ]) + '</div></div>';
                 if (d.utr || d.paid_on) html += '<div class="tp-dsec"><h6>Payment</h6>' + kv([['Paid on', d.paid_on], ['Mode', d.mode], ['Transaction ID', d.utr], ['Bank reference', d.ref], ['Result', d.pay_status], ['Proof', link(d.proof, 'Open the proof'), 1], ['Closed', d.closed_on ? d.closed_on + (d.closed_by ? ' by ' + d.closed_by : '') : null]]) + '</div>';
-                if (d.status === 'Rejected') html += '<div class="tp-dsec"><h6>Rejected</h6>' + kv([['Reason', d.reason || (d.ref && d.ref.startsWith('Rejected: ') ? d.ref.slice(10) : '—')], ['On', d.closed_on ? d.closed_on + (d.closed_by ? ' by ' + d.closed_by : '') : null]]) + '</div>';
+                if (d.status === 'Rejected') html += '<div class="tp-dsec"><h6>Rejected</h6>' + kv([['Reason', d.reason || (d.ref && d.ref.startsWith('Rejected: ') ? d.ref.slice(10) : '–')], ['On', d.closed_on ? d.closed_on + (d.closed_by ? ' by ' + d.closed_by : '') : null]]) + '</div>';
 
                 if (d.can && ['Pending', 'Approved'].includes(d.status)) {
                     html += `<div class="tp-act" id="payBox"><div class="fw-bold mb-2"><i class="bi bi-cash-coin"></i> Record the payment</div>

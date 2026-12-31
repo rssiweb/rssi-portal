@@ -1092,7 +1092,7 @@ $when = function ($from, $to) {
                 document.getElementById('dmTitle').textContent = 'Leave ' + d.id;
                 document.getElementById('dmPill').innerHTML = pill(d.status);
                 const rows = [['Applicant', `<b>${esc(d.name)}</b> <span class="la-sub">${esc(d.applicant)}${d.role ? ' · ' + esc(d.role) : ''}</span>`], ['Leave', esc(d.type) + (d.shift ? ' · ' + esc(d.shift) : '') + (d.halfday ? ' · half day' : '')],
-                    ['Dates', esc(d.dates) + ' · <b>' + esc(d.days) + '</b> day' + (d.days === '1' ? '' : 's')], ['Reason', esc(d.reason || '—')], ['Note', d.comment ? esc(d.comment) : null],
+                    ['Dates', esc(d.dates) + ' · <b>' + esc(d.days) + '</b> day' + (d.days === '1' ? '' : 's')], ['Reason', esc(d.reason || '–')], ['Note', d.comment ? esc(d.comment) : null],
                     ['Applied', esc(d.applied) + ' · ' + esc(d.by)], ['Document', d.doc ? `<a href="#" onclick="showpdf('${esc(d.doc)}');return false"><i class="bi bi-paperclip"></i> Open</a>` : null],
                     ['Reviewed by', d.reviewer ? esc(d.reviewer) : null], ['Remark', d.remark ? esc(d.remark) : null]].filter(r => r[1]);
                 document.getElementById('dmBody').innerHTML = '<div class="la-kv">' + rows.map(r => `<span class="k">${r[0]}</span><span>${r[1]}</span>`).join('') + '</div><div id="dmMore"><div class="la-box"><span class="spinner-border spinner-border-sm text-primary"></span> Loading balance and team…</div></div>';

@@ -1112,7 +1112,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['form_identifier']) &&
         <div class="container">
             <h1 id="xpTitle"><?= xp_h($h1) ?></h1>
             <p class="lead mb-4">
-                Pick your exam, see exactly what a test contains &mdash; duration, number of questions and topics &mdash; and start practising in a few clicks.
+                Pick your exam, see exactly what a test contains &ndash; duration, number of questions and topics &ndash; and start practising in a few clicks.
             </p>
 
             <form class="xp-search" role="search" onsubmit="return false;">

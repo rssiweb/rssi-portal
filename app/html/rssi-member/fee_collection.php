@@ -1089,6 +1089,8 @@ $filterQs = $_SERVER['QUERY_STRING'] ?? '';
             color: #8c1d18;
         }
 
+        .fx-sec { font-size: .72rem; text-transform: uppercase; letter-spacing: .05em; color: #6b7280; font-weight: 700; margin: 14px 0 6px; }
+        .fx-sec:first-of-type { margin-top: 0; }
         .fc-modal .modal-content {
             border: 0;
             border-radius: 16px;
@@ -1912,6 +1914,42 @@ $filterQs = $_SERVER['QUERY_STRING'] ?? '';
     <script src="../assets_new/js/text-refiner.js?v=1.2.0"></script>
 
     <!-- Score explanation -->
+    <!-- Export: what to download (export_monthly_fees.php) -->
+    <div class="modal fade fc-modal" id="exportModal" tabindex="-1" aria-hidden="true">
+        <div class="modal-dialog modal-dialog-centered">
+            <form class="modal-content" method="post" action="export_monthly_fees.php?<?= $h($filterQs) ?>" target="_blank" id="exportForm">
+                <div class="modal-header">
+                    <h5 class="modal-title">Export</h5>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                </div>
+                <div class="modal-body" style="font-size:14px">
+                    <input type="hidden" name="fx" value="1"><input type="hidden" name="ids" id="fxIds"><input type="hidden" name="view_label" id="fxLabel">
+                    <div class="fx-sec">Students</div>
+                    <div class="form-check"><input class="form-check-input" type="radio" name="rows" id="fxScreen" value="screen" checked><label class="form-check-label" for="fxScreen">As on screen – <b id="fxScreenN"></b> <span class="text-muted small" id="fxScreenWhat"></span></label></div>
+                    <div class="form-check"><input class="form-check-input" type="radio" name="rows" id="fxAll" value="all"><label class="form-check-label" for="fxAll">All <?= count($processedStudents ?? []) ?> students</label></div>
+                    <div class="fx-sec">What</div>
+                    <div class="form-check"><input class="form-check-input" type="radio" name="layout" id="fxReport" value="report" checked><label class="form-check-label" for="fxReport">Fee report</label></div>
+                    <div class="ms-4 mb-2" id="fxCols">
+                        <div class="form-check form-check-inline"><input class="form-check-input" type="checkbox" name="cols[]" id="fxDet" value="details" checked><label class="form-check-label" for="fxDet">Class, plan, contact, DOA, location</label></div>
+                        <div class="form-check form-check-inline"><input class="form-check-input" type="checkbox" name="cols[]" id="fxFee" value="fees" checked><label class="form-check-label" for="fxFee">Fee breakdown</label></div>
+                        <div class="form-check form-check-inline"><input class="form-check-input" type="checkbox" name="cols[]" id="fxPay" value="payment" checked><label class="form-check-label" for="fxPay">Paid and due</label></div>
+                        <div class="form-check form-check-inline"><input class="form-check-input" type="checkbox" name="cols[]" id="fxHab" value="habit"><label class="form-check-label" for="fxHab">Payment habit and year score</label></div>
+                    </div>
+                    <div class="form-check"><input class="form-check-input" type="radio" name="layout" id="fxFollow" value="followup"><label class="form-check-label" for="fxFollow">Follow-up list <span class="text-muted small">– only students who still owe: due, months not paid, last payment, why, and a blank Notes column for calls</span></label></div>
+                    <div class="fx-sec">Format</div>
+                    <div class="d-flex gap-3">
+                        <div class="form-check"><input class="form-check-input" type="radio" name="format" id="fxCsv" value="csv" checked><label class="form-check-label" for="fxCsv">CSV <span class="text-muted small">(Excel)</span></label></div>
+                        <div class="form-check"><input class="form-check-input" type="radio" name="format" id="fxPdf" value="pdf"><label class="form-check-label" for="fxPdf">PDF <span class="text-muted small">(to print)</span></label></div>
+                    </div>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-light" data-bs-dismiss="modal">Cancel</button>
+                    <button type="submit" class="btn btn-success"><i class="bi bi-download"></i> Download</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
     <div class="modal fade fc-modal" id="scoreInfoModal" tabindex="-1" aria-hidden="true">
         <div class="modal-dialog">
             <div class="modal-content">
@@ -3140,8 +3178,26 @@ $filterQs = $_SERVER['QUERY_STRING'] ?? '';
             });
 
             // ---------- Export ----------
+            // opens a window to choose rows, columns and format; "as on screen" sends the rows shown, in the order shown
+            const fxModal = new bootstrap.Modal(document.getElementById('exportModal'));
+            const fxShown = () => $('#feeTable tbody tr').filter(function() { return this.style.display !== 'none'; }).get();
+            const fxSync = () => $('#fxCols input').prop('disabled', !$('#fxReport').is(':checked'));
             $('#exportReport').on('click', function() {
-                window.open('export_monthly_fees.php?' + <?= json_encode($filterQs) ?>, '_blank');
+                const v = fxShown(), pill = $('#quickFilter .fc-pill.on');
+                const term = ($('#tableSearch').val() || '').trim();
+                const what = [pill.length && pill.data('q') !== 'all' ? pill.contents().first().text().trim() : '', band ? 'habit: ' + band : '', term ? 'search "' + term + '"' : ''].filter(Boolean).join(', ');
+                $('#fxScreenN').text(v.length + ' student' + (v.length === 1 ? '' : 's'));
+                $('#fxScreenWhat').text(what ? '(' + what + ')' : '');
+                $('#fxLabel').val(what);
+                if (['due', 'risk'].includes(pill.data('q'))) $('#fxFollow').prop('checked', true);
+                fxSync();
+                fxModal.show();
+            });
+            $('[name=layout]').on('change', fxSync);
+            $('#exportForm').on('submit', function(e) {
+                if ($('#fxReport').is(':checked') && !$('#fxCols input:checked').length) { e.preventDefault(); alert('Please choose at least one set of columns.'); return; }
+                $('#fxIds').val(JSON.stringify(fxShown().map(r => r.dataset.id)));
+                setTimeout(() => fxModal.hide(), 300);
             });
         });
 
@@ -3164,4 +3220,4 @@ $filterQs = $_SERVER['QUERY_STRING'] ?? '';
     </script>
 </body>
 
-</html>
+</html>

@@ -264,7 +264,7 @@ $scan = isset($_GET['scan']);
                         <div class="sa-sub"><span class="sa-mono">${esc(a.id)}</span> · ${esc(a.cat)} · ${esc(a.type || '')}</div>
                         <div class="d-flex gap-2 flex-wrap mt-2">${pill(a.status, a.status === 'Active' ? 'ok' : 'muted')} ${pill(a.due, a.dtone)} ${a.open ? pill(a.open + ' report waiting for review', 'wait') : ''}</div>
                         <div class="kv"><span class="k">With</span><span>${a.with ? esc(a.with) + (a.mine ? ' <span class="sa-sub">(you)</span>' : '') : '<span class="sa-sub">Not tagged</span>'}</span>
-                            <span class="k">Location</span><span>${esc(a.loc || '—')}</span><span class="k">Quantity</span><span>${a.qty}</span><span class="k">Issued by</span><span>${esc(a.by || '—')}</span>
+                            <span class="k">Location</span><span>${esc(a.loc || '–')}</span><span class="k">Quantity</span><span>${a.qty}</span><span class="k">Issued by</span><span>${esc(a.by || '–')}</span>
                             ${a.pdate ? `<span class="k">Purchased</span><span>${esc(a.pdate)}</span>` : ''}<span class="k">Photo · bill</span><span>${a.photo ? 'photo ✓' : '<span style="color:#b45309">no photo</span>'} · ${a.bill ? 'bill ✓' : '<span class="sa-sub">no bill</span>'}</span></div>
                     </div></div>
                     <div class="sa-acts">

@@ -206,7 +206,7 @@ $recent = pg_fetch_all(pg_query($con, "SELECT s.applicant_name, s.application_nu
                                 <div class="col-md-7">
                                     <dl class="rt-kv">
                                         <dt>Applicant</dt><dd><b><?= $h($done['name']) ?></b><div class="rt-sub"><?= $h($done['app']) ?><?= $done['post'] ? ' · ' . $h($done['post']) : '' ?></div></dd>
-                                        <dt>Email</dt><dd><?= $h($done['email']) ?: '—' ?></dd>
+                                        <dt>Email</dt><dd><?= $h($done['email']) ?: '–' ?></dd>
                                         <dt>Exam</dt><dd><?= $h($x['name'] ?? '') ?><div class="rt-sub"><?= (int)$done['questions'] ?> questions · <?= (int)($x['total_duration'] ?? 0) ?> minutes · <?= $h($x['language'] ?? '') ?></div></dd>
                                         <dt>Session ID</dt><dd class="fw-semibold"><?= $h($done['session']) ?></dd>
                                     </dl>

@@ -51,7 +51,7 @@ $st = array_merge($st, $q("SELECT COUNT(*) AS rec, COUNT(*) FILTER (WHERE is_ver
 $newRec = $q("SELECT id, full_name, company_name, email, created_at FROM recruiters WHERE is_verified IS NOT TRUE ORDER BY created_at DESC LIMIT 4");
 if ($hasSeekers) $st = array_merge($st, $q("SELECT COUNT(*) AS seekers, COUNT(*) FILTER (WHERE created_at >= now() - interval '30 days') AS seekers30 FROM job_seeker_data")[0] ?? []);
 $st = array_map('intval', $st);
-$dt = fn($d) => $d ? date('j M Y', strtotime($d)) : '—';
+$dt = fn($d) => $d ? date('j M Y', strtotime($d)) : '–';
 $ago = function ($d): string {
     if (!$d) return '';
     $n = (int)floor((strtotime(date('Y-m-d')) - strtotime(date('Y-m-d', strtotime($d)))) / 86400);

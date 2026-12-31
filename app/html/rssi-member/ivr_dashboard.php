@@ -237,18 +237,18 @@ $url = fn(array $o) => 'ivr_dashboard.php?' . http_build_query(array_filter(arra
                             <thead><tr><th>Applicant</th><th>Recorded</th><th>Status</th><th>Reviewed</th><th>Remarks</th><th></th></tr></thead>
                             <tbody>
                                 <?php foreach ($rows as $r):
-                                    $d = ['id' => (int)$r['id'], 'app' => $r['application_number'], 'name' => $r['applicant_name'] ?: '—', 'email' => $r['email'], 'phone' => $r['telephone'],
+                                    $d = ['id' => (int)$r['id'], 'app' => $r['application_number'], 'name' => $r['applicant_name'] ?: '–', 'email' => $r['email'], 'phone' => $r['telephone'],
                                         'post' => $r['post_select'], 'appst' => $r['application_status'], 'status' => $r['st'], 'remarks' => $r['remarks'], 'video' => $driveId($r['drive_file_link']),
                                         'when' => $r['timestamp'] ? date('d M Y, h:i A', strtotime($r['timestamp'])) : '', 'takes' => (int)$r['takes'],
                                         'reviewer' => $r['reviewer'], 'reviewed' => $r['reviewed_on'] ? date('d M Y', strtotime($r['reviewed_on'])) : '']; ?>
                                     <tr data-d="<?= $h(json_encode($d)) ?>">
                                         <td><div class="d-flex align-items-center gap-2">
                                             <?php if ($r['applicant_photo']): ?><img class="iv-ph" src="<?= $h($r['applicant_photo']) ?>" alt="" loading="lazy" onerror="this.outerHTML='<span class=&quot;iv-ph&quot;><i class=&quot;bi bi-person&quot;></i></span>'"><?php else: ?><span class="iv-ph"><i class="bi bi-person"></i></span><?php endif; ?>
-                                            <div><div class="fw-semibold"><?= $h($r['applicant_name'] ?: '—') ?></div><div class="iv-sub"><span class="iv-mono"><?= $h($r['application_number']) ?></span><?= $r['post_select'] ? ' · ' . $h($r['post_select']) : '' ?></div></div></div></td>
-                                        <td style="white-space:nowrap"><?= $r['timestamp'] ? date('d M Y', strtotime($r['timestamp'])) : '—' ?><div class="iv-sub"><?= $r['timestamp'] ? date('h:i A', strtotime($r['timestamp'])) : '' ?><?= (int)$r['takes'] > 1 ? ' · ' . (int)$r['takes'] . ' recordings' : '' ?></div></td>
+                                            <div><div class="fw-semibold"><?= $h($r['applicant_name'] ?: '–') ?></div><div class="iv-sub"><span class="iv-mono"><?= $h($r['application_number']) ?></span><?= $r['post_select'] ? ' · ' . $h($r['post_select']) : '' ?></div></div></div></td>
+                                        <td style="white-space:nowrap"><?= $r['timestamp'] ? date('d M Y', strtotime($r['timestamp'])) : '–' ?><div class="iv-sub"><?= $r['timestamp'] ? date('h:i A', strtotime($r['timestamp'])) : '' ?><?= (int)$r['takes'] > 1 ? ' · ' . (int)$r['takes'] . ' recordings' : '' ?></div></td>
                                         <td><span class="rm-pill <?= $tone[$r['st']] ?? 'muted' ?>"><?= $h($STATUSES[$r['st']] ?? ucfirst($r['st'])) ?></span></td>
-                                        <td><?php if ($r['reviewed_on']): ?><?= $h($r['reviewer'] ?: '—') ?><div class="iv-sub"><?= date('d M Y', strtotime($r['reviewed_on'])) ?></div><?php else: ?><span class="iv-sub">—</span><?php endif; ?></td>
-                                        <td class="iv-sub" style="max-width:260px"><?= $h(mb_strimwidth((string)$r['remarks'], 0, 90, '…')) ?: '—' ?></td>
+                                        <td><?php if ($r['reviewed_on']): ?><?= $h($r['reviewer'] ?: '–') ?><div class="iv-sub"><?= date('d M Y', strtotime($r['reviewed_on'])) ?></div><?php else: ?><span class="iv-sub">–</span><?php endif; ?></td>
+                                        <td class="iv-sub" style="max-width:260px"><?= $h(mb_strimwidth((string)$r['remarks'], 0, 90, '…')) ?: '–' ?></td>
                                         <td class="text-end"><button type="button" class="btn btn-sm <?= $r['st'] === 'pending' ? 'btn-primary' : 'btn-light' ?> js-review"><i class="bi <?= $r['st'] === 'pending' ? 'bi-play-circle' : 'bi-lock' ?>"></i> <?= $r['st'] === 'pending' ? 'Review' : 'View' ?></button></td>
                                     </tr>
                                 <?php endforeach; ?>
@@ -366,12 +366,12 @@ $url = fn(array $o) => 'ivr_dashboard.php?' . http_build_query(array_filter(arra
                 const d = JSON.parse(b.closest('tr').dataset.d);
                 document.getElementById('rvTitle').textContent = d.name;
                 document.getElementById('rvSub').innerHTML = `<span class="iv-mono">${esc(d.app)}</span> · recorded ${esc(d.when)}`;
-                document.getElementById('rvInfo').innerHTML = [d.post && `Applied for: ${esc(d.post)}`, d.email && `<i class="bi bi-envelope"></i> ${esc(d.email)}`, d.phone && `<i class="bi bi-telephone"></i> ${esc(d.phone)}`, d.appst && `Application: ${esc(d.appst)}`].filter(Boolean).join('<br>') || '—';
+                document.getElementById('rvInfo').innerHTML = [d.post && `Applied for: ${esc(d.post)}`, d.email && `<i class="bi bi-envelope"></i> ${esc(d.email)}`, d.phone && `<i class="bi bi-telephone"></i> ${esc(d.phone)}`, d.appst && `Application: ${esc(d.appst)}`].filter(Boolean).join('<br>') || '–';
                 video(d.video); show(d.id, d, true);
                 const box = document.getElementById('rvTakes'); box.textContent = 'Loading…';
                 panel.show();
                 fetch('ivr_dashboard.php?ajax=history&app=' + encodeURIComponent(d.app)).then(r => r.json()).then(list => {
-                    box.innerHTML = list.map((t, i) => `<div class="iv-take ${t.id === d.id ? 'on' : ''}" data-i="${i}"><span><b>${esc(t.when)}</b>${i === 0 ? ' <span class="rm-pill info">latest</span>' : ''}<br>${t.reviewer ? 'by ' + esc(t.reviewer) + (t.reviewed ? ', ' + esc(t.reviewed) : '') : 'not reviewed'}${t.remarks ? '<br><i>“' + esc(t.remarks) + '”</i>' : ''}</span><span class="rm-pill ${TONE[t.status] || 'muted'}">${esc(ST[t.status] || t.status)}</span></div>`).join('') || '—';
+                    box.innerHTML = list.map((t, i) => `<div class="iv-take ${t.id === d.id ? 'on' : ''}" data-i="${i}"><span><b>${esc(t.when)}</b>${i === 0 ? ' <span class="rm-pill info">latest</span>' : ''}<br>${t.reviewer ? 'by ' + esc(t.reviewer) + (t.reviewed ? ', ' + esc(t.reviewed) : '') : 'not reviewed'}${t.remarks ? '<br><i>“' + esc(t.remarks) + '”</i>' : ''}</span><span class="rm-pill ${TONE[t.status] || 'muted'}">${esc(ST[t.status] || t.status)}</span></div>`).join('') || '–';
                     box.querySelectorAll('.iv-take').forEach(el => el.onclick = () => {
                         const t = list[+el.dataset.i];
                         box.querySelectorAll('.iv-take').forEach(x => x.classList.toggle('on', x === el));

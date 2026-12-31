@@ -13,6 +13,26 @@ validation();
 $h = fn($v) => htmlspecialchars((string)$v, ENT_QUOTES, 'UTF-8');
 $isAdmin = ($role == 'Admin');
 
+/* ------------------------------------------------------------------ save a review (moved here from the public api/donation.php,
+   so only a signed-in associate with access to this page can approve or reject; the reviewer is the signed-in person) */
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['form-type'] ?? '') === 'donation_review') {
+    header('Content-Type: application/json; charset=utf-8');
+    $donationid = trim((string)($_POST['donationid'] ?? ''));
+    $status = (string)($_POST['reviewer_status'] ?? '');
+    $receipt = trim((string)($_POST['bank_receipt_date'] ?? ''));
+    $remarks = trim((string)($_POST['reviewer_remarks'] ?? ''));
+    if ($donationid === '' || !in_array($status, ['Approved', 'Under review', 'Rejected'], true)) {
+        http_response_code(400); echo json_encode(['error' => true, 'message' => 'Missing fields']); exit;
+    }
+    if ($receipt !== '' && !preg_match('/^\d{4}-\d{2}-\d{2}$/', $receipt)) {
+        http_response_code(400); echo json_encode(['error' => true, 'message' => 'Please check the bank receipt date.']); exit;
+    }
+    $r = pg_query_params($con, "UPDATE donation_paymentdata SET reviewedby = $1, status = $2, reviewer_remarks = $3, reviewedon = $4, bank_receipt_date = NULLIF($5, '')::date WHERE donationid = $6",
+        [$associatenumber, $status, $remarks === '' ? null : $remarks, date('Y-m-d H:i:s'), $receipt, $donationid]);
+    if (!$r || pg_affected_rows($r) !== 1) { http_response_code(500); echo json_encode(['error' => true, 'message' => 'Update failed']); exit; }
+    echo json_encode(['status' => 'success']); exit;
+}
+
 /* ------------------------------------------------------------------ filters */
 // Financial year runs April to March, e.g. 2026-2027
 $curStart = (int)date('m') >= 4 ? (int)date('Y') : (int)date('Y') - 1;
@@ -533,7 +553,7 @@ $pill = fn($g, $s) => '<span class="dn-pill ' . $g . '">' . $h($g === 'review' ?
                 bootstrap.Modal.getOrCreateInstance(document.getElementById('myModal')).show();
             };
 
-            // save the review (same endpoint as before)
+            // save the review (handled at the top of this page; needs the login)
             const form = document.getElementById('donation_review');
             const btn = document.getElementById('donationupdate');
             const reset = () => { btn.disabled = false; label.textContent = 'Update'; spin.classList.add('d-none'); };
@@ -541,7 +561,7 @@ $pill = fn($g, $s) => '<span class="dn-pill ' . $g . '">' . $h($g === 'review' ?
                 e.preventDefault();
                 if (form.classList.contains('locked')) return;
                 btn.disabled = true; label.textContent = 'Updating…'; spin.classList.remove('d-none');
-                fetch('/api/donation.php', { method: 'POST', body: new FormData(form) })
+                fetch('donationinfo_admin.php', { method: 'POST', body: new FormData(form), credentials: 'same-origin' })
                     .then((r) => r.json())
                     .then((res) => {
                         if (res.status === 'success') { label.textContent = 'Saved'; spin.classList.add('d-none'); alert('Record has been updated.'); location.reload(); return; }

@@ -92,7 +92,7 @@ $low = count(array_filter($rows, fn($r) => (float)$r['in_stock'] > 0 && (float)$
                             <?php foreach ($rows as $r): $left = (float)$r['in_stock']; $added = (float)$r['added']; $lvl = $left <= 0 ? 'out' : ($left <= $LOW ? 'low' : 'ok'); $last = max((string)$r['last_in'], (string)$r['last_out']); ?>
                                 <tr data-name="<?= $h(strtolower($r['item_name'])) ?>" data-cat="<?= $h($r['category']) ?>" data-lvl="<?= $lvl ?>" data-added="<?= $added ?>" data-given="<?= (float)$r['given'] ?>" data-left="<?= $left ?>" data-last="<?= $h($last) ?>">
                                     <td><b><?= $h($r['item_name']) ?></b><?= $r['is_active'] === 't' ? '' : ' <span class="rm-pill muted">inactive</span>' ?><div class="st-sub">#<?= (int)$r['item_id'] ?></div></td>
-                                    <td><?= $h($r['category']) ?: '—' ?></td>
+                                    <td><?= $h($r['category']) ?: '–' ?></td>
                                     <td><?= $h($r['unit_name']) ?></td>
                                     <td class="num"><?= $h(st_num($added)) ?></td>
                                     <td class="num"><?= $h(st_num($r['given'])) ?></td>

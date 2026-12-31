@@ -64,7 +64,11 @@ if ($formtype === "get_details") {
   $row = pg_fetch_assoc($result);
 
   if ($row) {
-    jsonResponse(['status' => 'success', 'data' => $row]);
+    // masked only: the donation portal now uses api/donor_profile.php; full details need the email code there
+    $maskName = implode(' ', array_map(fn($w) => mb_substr($w, 0, 1) . str_repeat('*', max(2, mb_strlen($w) - 1)), preg_split('/\s+/', trim((string)$row['fullname'])) ?: []));
+    $em = (string)$row['email'];
+    $maskEmail = str_contains($em, '@') ? (function ($e) { [$u, $d] = explode('@', $e, 2); return mb_substr($u, 0, min(2, mb_strlen($u))) . str_repeat('*', max(3, mb_strlen($u) - 2)) . '@' . $d; })($em) : '';
+    jsonResponse(['status' => 'success', 'data' => ['fullname' => $maskName, 'email' => $maskEmail, 'tel' => $row['tel']]]);
   }
 
   jsonResponse([
@@ -77,6 +81,13 @@ if ($formtype === "get_details") {
    DONATION FORM
 ======================= */
 if ($formtype === "donation_form") {
+
+  // Cloudflare Turnstile security check (util/turnstile.php)
+  require_once __DIR__ . "/../../util/turnstile.php";
+  $ts = ts_verify($_POST['cf-turnstile-response'] ?? '', 'money-donation');
+  if (!$ts['ok']) {
+    jsonResponse(['error' => true, 'errorMessage' => $ts['message'], 'message' => $ts['message']], 422);
+  }
 
   $donationType   = $_POST['donationType'] ?? null;
   $currency       = $_POST['currency'] ?? null;
@@ -230,42 +241,8 @@ if ($formtype === "donation_form") {
    DONATION REVIEW
 ======================= */
 if ($formtype === "donation_review") {
-
-  $reviewer_id       = $_POST['reviewer_id'] ?? null;
-  $donationid        = $_POST['donationid'] ?? null;
-  $bank_receipt_date = $_POST['bank_receipt_date'] ?? null;
-  $reviewer_status   = $_POST['reviewer_status'] ?? null;
-  $reviewer_remarks  = $_POST['reviewer_remarks'] ?? null;
-  $now               = date('Y-m-d H:i:s');
-
-  if (!$reviewer_id || !$donationid || !$reviewer_status) {
-    jsonResponse(['error' => true, 'message' => 'Missing fields'], 400);
-  }
-
-  $sql = "
-        UPDATE donation_paymentdata
-        SET reviewedby = $1,
-            status = $2,
-            reviewer_remarks = $3,
-            reviewedon = $4,
-            bank_receipt_date = $5
-        WHERE donationid = $6
-    ";
-
-  $result = pg_query_params($con, $sql, [
-    $reviewer_id,
-    $reviewer_status,
-    $reviewer_remarks,
-    $now,
-    $bank_receipt_date,
-    $donationid
-  ]);
-
-  if (!$result || pg_affected_rows($result) !== 1) {
-    jsonResponse(['error' => true, 'message' => 'Update failed'], 500);
-  }
-
-  jsonResponse(['status' => 'success']);
+  // Reviews are saved by rssi-member/donationinfo_admin.php, which needs a signed-in associate with access to it.
+  jsonResponse(['error' => true, 'message' => 'Please review donations from the member portal.'], 403);
 }
 
 /* =======================
