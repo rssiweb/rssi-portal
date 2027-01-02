@@ -75,6 +75,12 @@ $today = date('Y-m-d');
 $okDate = fn($v) => preg_match('/^\d{4}-\d{2}-\d{2}$/', (string)$v) && strtotime($v) ? $v : null;
 $from = $okDate($_GET['from'] ?? '') ?? $today;
 $to = $okDate($_GET['to'] ?? '') ?? $from;
+// ?id=<entry> (the link in an alert email): show that entry's day, all statuses, and open it
+$openId = 0;
+if ($hasTable && ctype_digit((string)($_GET['id'] ?? ''))) {
+    $dr = pg_query_params($con, "SELECT day FROM app_error_log WHERE id = $1", [(int)$_GET['id']]);
+    if ($dr && pg_num_rows($dr)) { $openId = (int)$_GET['id']; $from = $to = (string)pg_fetch_result($dr, 0, 0); $_GET['status'] = 'all'; }
+}
 if ($to < $from) [$from, $to] = [$to, $from];
 $portal = array_key_exists($_GET['portal'] ?? '', $PORTALS) ? $_GET['portal'] : '';
 $kind = array_key_exists($_GET['kind'] ?? '', $KINDS) ? $_GET['kind'] : '';
@@ -147,6 +153,8 @@ if ($hasTable) {
         </div>
 
         <section class="section">
+            <?php $canSettings = ($role ?? '') === 'Admin' || ((function () use ($con) { $r = @pg_query_params($con, "SELECT 1 FROM pages WHERE page_name = $1", ['error_log_settings.php']); return $r && pg_num_rows($r) > 0; })() && MenuConfig::canAccessPage('error_log_settings.php'));
+            if ($canSettings): ?><div class="d-flex justify-content-end mb-2"><a href="error_log_settings.php" class="btn btn-sm btn-light"><i class="bi bi-bell"></i> Email alerts</a></div><?php endif; ?>
             <?php if (!$hasTable): ?>
                 <div class="alert alert-warning">Please run <code>migrations/app_error_log.sql</code> first. Errors are recorded from then on.</div>
             <?php else: ?>
@@ -322,6 +330,9 @@ if ($hasTable) {
                     acts.querySelectorAll('[data-act]').forEach(b => b.addEventListener('click', () => ask(b.dataset.act, [e.id], label)));
                 }).catch(() => { body.innerHTML = '<div class="text-danger">Could not load the details – check the connection.</div>'; });
             }));
+            // opened from an alert email (?id=…)
+            const want = <?= (int)$openId ?>;
+            if (want) { const tr = document.querySelector('.el-row[data-id="' + want + '"]'); if (tr) { tr.scrollIntoView({ block: 'center' }); tr.click(); } }
         })();
     </script>
 </body>

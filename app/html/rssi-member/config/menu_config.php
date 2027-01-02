@@ -1032,7 +1032,8 @@ class MenuConfig
                 'section' => 'Work',
                 'sidebar_id' => 'work',
                 'pages' => [
-                    'error_log.php' => ['title' => 'Error Log', 'show_in_menu' => true]
+                    'error_log.php' => ['title' => 'Error Log', 'show_in_menu' => true],
+                    'error_log_settings.php' => ['title' => 'Error Log Alerts', 'show_in_menu' => false]
                 ]
             ],
 

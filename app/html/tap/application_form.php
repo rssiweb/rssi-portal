@@ -502,7 +502,7 @@ $ro = [
                                             <div class="small text-muted"><?php
                                                 $need = $x['docs_needed'];
                                                 $have = count(array_filter($need, fn($d) => !empty($x['docs'][$d])));
-                                                echo $need ? "$have of " . count($need) . ' uploaded: ' . tj_e(implode(', ', array_map(fn($d) => TJ_DOC_NAMES[$d], $need))) : 'Uploaded on the Document Verification page';
+                                                echo $need ? "$have of " . count($need) . ' uploaded: ' . tj_e(implode(', ', array_map(fn($d) => TJ_DOC_NAMES[$d] ?? ucfirst(str_replace('_', ' ', (string)$d)), $need))) : 'Uploaded on the Document Verification page';
                                                 echo $a['identity_verification'] !== 'Approved' ? '. Opens after your identity is verified.' : '';
                                             ?></div>
                                         </div>

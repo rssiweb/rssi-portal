@@ -61,6 +61,8 @@ const TJ_DOC_NAMES = [
     'graduation' => 'Graduation certificate',
     'post_graduation' => 'Post-graduation certificate',
     'pan_card' => 'PAN card',
+    'aadhar_card' => 'Aadhaar card',
+    'offer_letter' => 'Offer letter (signed)',
     'additional_certificate' => 'Additional certificate',
     'previous_employment_information' => 'Previous employment information',
 ];

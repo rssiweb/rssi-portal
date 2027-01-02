@@ -26,10 +26,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $message = "Invalid email address.";
     } elseif (!preg_match('/^\d{10}$/', $contact)) {
         $message = "Contact number must be a valid 10-digit number.";
+    } elseif (($dup = pg_query_params($con, "SELECT 1 FROM test_users WHERE lower(email) = lower($1) LIMIT 1", [$email])) && pg_num_rows($dup) > 0) {
+        $message = "Error: The email address is already in use.";   // checked first, so the database is not asked to save a duplicate
     } else {
         // If no errors, insert the data into the database
         $query = "INSERT INTO test_users (id, name, email, password,user_type,contact) VALUES ($1, $2, $3, $4,'iexplore',$5)";
-        $result = pg_query_params($con, $query, array($userId, $name, $email, $password,$contact));
+        $result = @pg_query_params($con, $query, array($userId, $name, $email, $password,$contact));   // a duplicate at the same moment is handled below
 
         if ($result) {
             sendEmail("register_user", [
@@ -45,6 +47,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             if (strpos($errorMessage, 'duplicate key value violates unique constraint') !== false) {
                 $message = "Error: The email address is already in use.";
             } else {
+                error_log('[register_user] ' . $errorMessage);   // other database errors still reach the log
                 $message = "Error: " . htmlspecialchars($errorMessage);
             }
         }
